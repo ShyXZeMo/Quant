@@ -188,7 +188,7 @@ function renderFactorSummary(){
     ["开仓信号",Object.entries(groupNames).slice(1,3).map(([k,name])=>name+" "+groupSummary(m.groups[k])).join(" · ")],
     ["仓位与退出",PositionSizing.routeTitle(state.sizing)+" · "+(sizing.shared?"":sizing.method.title+" · ")+(staged?positionDescription(positionFor(draft)):m.leverage+"× 目标 · "+(m.hedge?"双向":"单向")+" · 加仓上限 "+m.max_adds+" · "+(draft.rules.sizing?PositionSizing.describe(draft.rules.sizing):"可开数量的 "+r.size+"%")+" · "+r.tighten.length+" 个收紧阶段"+
       (r.trailing?" · 净浮盈 "+r.activation+"% 激活，回吐 "+r.giveback+"%":" · 跟踪关闭")+" · 多仓止损 "+r.stop_long+"% · 空仓止损 "+r.stop_short+"% · 平多 "+groupSummary(m.groups.exit_long)+" · 平空 "+groupSummary(m.groups.exit_short))],
-    ["历史假设",(history.start_month??202212)+" – "+(history.end_month??202611)+" UTC · 期初 "+(history.normalized?100:history.capital_usdt)+" USDT · 单边费 "+history.fee_per_side_pct+"% · 单边滑点 "+
+    ["历史假设",(history.start_month??202212)+" – "+(history.end_month??202611)+" UTC · 单边费 "+history.fee_per_side_pct+"% · 单边滑点 "+
       history.slippage_per_side_pct+"% · 点差 "+history.spread_full_pct+"% · 维持保证金率 "+history.maintenance_pct+"% · 历史资金费"],
     ["版本","策略库 v"+state.profiles.revision+" · "+(state.dirty?"当前修改未保存":"已保存")+" · 运行任务保持原版本"]
   ];

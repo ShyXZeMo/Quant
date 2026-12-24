@@ -24,6 +24,20 @@ async fn direct_snapshots_bind_workspace_account_and_launch_without_reports() ->
     let cfg = direct(&cat["revision"]);
     let view = post(&app, &user, "runner/preview", cfg.clone(), true).await;
     assert_eq!(view["result"]["position_mode"], "dual");
+    let original = cat["factor_profiles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "A3-1")
+        .unwrap();
+    assert_eq!(
+        view["result"]["capital"],
+        original["rules"]["replay"]["capital_usdt"]
+    );
+    assert_ne!(
+        view["result"]["capital"],
+        cat["research_defaults"]["A3-1"]["initial_usdt"]
+    );
     let mut invalid = cfg.clone();
     invalid["revision"] = json!(999);
     post(&app, &user, "runner/preview", invalid, false).await;
@@ -233,6 +247,38 @@ async fn direct_remote_restart_needs_fresh_consent_and_a_new_task() -> Result<()
     )
     .await;
     cfg["source"] = json!("public");
+    let over = post(
+        &app,
+        &user,
+        "runner/prepare",
+        json!({"direct":cfg,"targets":[
+            {"account_id":"demo","revision":1,"initial_usdt":100000.01}
+        ]}),
+        false,
+    )
+    .await;
+    assert!(over.to_string().contains("可用 USDT 余额"), "{over}");
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM desk_direct")
+        .fetch_one(&db.app)
+        .await?;
+    assert_eq!(count, 0);
+    let exact = post(
+        &app,
+        &user,
+        "runner/prepare",
+        json!({"direct":cfg,"targets":[
+            {"account_id":"demo","revision":1,"initial_usdt":100000.0,"max_notional_usdt":150000.0}
+        ]}),
+        true,
+    )
+    .await;
+    let detail = read(
+        &app,
+        &user,
+        &format!("job?id={}", exact[0]["job_id"].as_str().unwrap()),
+    )
+    .await;
+    assert_eq!(detail["result"]["capital"], 100000.);
     let preview = post(
         &app,
         &user,
@@ -333,6 +379,7 @@ async fn upgrade_preserves_report_tasks_dispatch_receipts_and_uniqueness() -> Re
         assert_eq!(old.generation, 5);
         assert_eq!(old.touched, 12345);
         assert_eq!(old.error.as_deref(), Some("pending"));
+        assert!(old.feed_state.is_none());
         let count:i64=sqlx::query_scalar("SELECT count(*) FROM desk_dispatch WHERE task_id='task' AND sequence=9 AND client_id='order' AND state='accepted' AND created=6789")
             .fetch_one(&upgraded.app).await?;
         assert_eq!(count, 1);

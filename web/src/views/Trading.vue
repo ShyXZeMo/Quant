@@ -61,8 +61,8 @@ onMounted(loadAccounts)
 <template>
   <div class="terminal-bar glass">
     <h2 class="marked">
-      交易运行
-      <span class="tag completed">模拟环境</span>
+      模拟账本
+      <span class="tag completed">历史回放</span>
     </h2>
     <span class="grow"></span>
     <button class="link" @click="loadAccounts">
@@ -74,10 +74,7 @@ onMounted(loadAccounts)
     <MarketPanel :job-id="choice || undefined" />
     <div class="stack">
       <section class="panel">
-        <div class="row">
-          <h2 class="marked">运行面板</h2>
-          <span class="tag">真实下单关闭</span>
-        </div>
+        <h2 class="marked">按回测快照重放</h2>
         <p>使用已完成回测的策略、行情和成本重放模拟订单。重复运行同一任务会核对账本，不会重复成交。</p>
         <template v-if="completed.length">
           <label class="spaced">

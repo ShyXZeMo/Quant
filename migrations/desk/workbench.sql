@@ -78,6 +78,7 @@ CREATE TABLE IF NOT EXISTS desk_tasks(
     follow INTEGER NOT NULL CHECK(follow IN (0,1)),
     touched INTEGER NOT NULL DEFAULT (unixepoch()),
     error TEXT,
+    feed_state TEXT,
     remote INTEGER NOT NULL DEFAULT 0 CHECK(remote IN(0,1)),
     CHECK((job_id IS NULL) <> (direct_id IS NULL)),
     CHECK(direct_id IS NULL OR follow=1),

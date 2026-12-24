@@ -1,14 +1,4 @@
-export type Page =
-  | 'overview'
-  | 'market'
-  | 'indicators'
-  | 'strategies'
-  | 'editor'
-  | 'jobs'
-  | 'reports'
-  | 'trading'
-  | 'settings'
-  | 'events'
+export type Page = 'settings' | 'market' | 'templates' | 'indicators' | 'jobs' | 'reports' | 'ledger'
 export interface Space {
   workspace: string
   username: string

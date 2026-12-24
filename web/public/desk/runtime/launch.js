@@ -55,10 +55,28 @@ const QuantLaunch=(()=>{
     else if(detail&&!chosen().length&&targets.every(t=>t.check.disabled))issues.push("请查看账户旁的限制原因。");
     return issues;
   }
+  // Budget is collateral. The notional cap and order size can legitimately
+  // exceed the available collateral when leverage is used.
+  function checkBalance(item){
+    if(!item.funds)return false;
+    const {a,capital,check,funds}=item;
+    const amount=capital.valueAsNumber;
+    const available=QuantAccounts.isFresh(a)?a.snapshot.available:null;
+    const known=Number.isFinite(available);
+    const over=check.checked&&known&&Number.isFinite(amount)&&amount>available;
+    capital.setAttribute("aria-invalid",String(over));
+    funds.classList.toggle("conflict",over);
+    funds.hidden=!known;
+    const value=known?Math.max(0,available).toLocaleString("zh-CN",{maximumFractionDigits:over?12:6}):"";
+    funds.textContent=known?"可用 "+value+" USDT"+(over?" · 预算超限":""):"";
+    return over;
+  }
   function validate(){
     const n=chosen().length,issues=reasons();
-    let reading=false,conflict=false;
-    for(const {leverage,check,range,limits,waiting} of targets){
+    let reading=false,conflict=false,overBudget=false;
+    for(const item of targets){
+      const {leverage,check,range,limits,waiting}=item;
+      if(checkBalance(item))overBudget=true;
       if(!range)continue;
       const value=leverage.valueAsNumber;
       const invalid=!!(check.checked&&limits&&Number.isFinite(value)&&(value<limits.min||value>limits.max));
@@ -67,6 +85,7 @@ const QuantLaunch=(()=>{
       conflict||=invalid;
       reading||=!!(check.checked&&waiting);
     }
+    if(overBudget)issues.push(resume()?"原任务资金超出可用余额。请选择「直接运行 · 当前策略」后调整本次预算。":"请调低标红账户的资金预算，或刷新余额。");
     if(conflict)issues.push(resume()?"原任务杠杆超出合约范围。请选择「直接运行 · 当前策略」后调整本次参数。":"请调整标出的账户杠杆，使其符合该合约范围。");
     get("accounts-heading").textContent=ready&&real()?"本次账户":"选择账户";
     get("count").textContent="已选 "+n+" / "+targets.length;
@@ -130,13 +149,22 @@ const QuantLaunch=(()=>{
     check.type="checkbox";check.disabled=!!reason;check.checked=!reason&&(initial===a.id||resume());
     check.dataset.account=a.id;
     const text=el("span",a.label);
-    text.append(el("small",QuantDesk.platform(a.exchange)+" · "+(reason||(local()?"本地模拟":!fresh?"核对时刷新账户":modeName(a.snapshot.mode)+" · 可用 "+QuantAccounts.available(a)+" USDT"))));
+    const accountInfo=el("small",QuantDesk.platform(a.exchange)+" · "+(reason||(local()?"本地模拟":!fresh?"核对时刷新账户":modeName(a.snapshot.mode))));
+    text.append(accountInfo);
     title.append(check,QuantVisual.venue(a),text);box.append(title);
-    const capital=number(box,local()?"期初资金 · USDT":"资金预算 · USDT",r.capital,0.01,1e12);
+    const budget=!local()&&!resume()&&!direct()?r.strategy_capital??r.capital:r.capital;
+    const capital=number(box,local()?"期初资金 · USDT":"资金预算 · USDT",budget,0.01,1e12);
     const leverage=number(box,"杠杆 · 倍",r.leverage,1,200,1);
     const cap=number(box,"名义上限 · USDT",r.max_notional_usdt,0.01,1e12,"any",false);
     const fixed=r.sizing?.method==="fixed"?number(box,"每笔金额 · USDT",r.sizing.notional_usdt,0.01,1e12):null;
-    const item={a,check,capital,leverage,cap,fixed,note:el("p",null,"batch-result")};
+    const item={a,check,capital,leverage,cap,fixed,accountInfo,note:el("p",null,"batch-result")};
+    if(!local()&&!reason){
+      const funds=el("span","","batch-funds");
+      funds.id="batch-available-"+a.id;
+      capital.setAttribute("aria-describedby",funds.id);
+      item.funds=funds;
+      text.append(funds);
+    }
     if(!local()&&a.exchange==="bitget"&&!reason){
       const margin=el("span",bitgetMargin()+" · 启动时同步","bitget-setting");
       margin.classList.toggle("crossed",bitgetMargin()==="全仓");
@@ -281,12 +309,12 @@ const QuantLaunch=(()=>{
         if(id!==token)return;
         item.a=next;
         model.accounts=model.accounts.map(a=>a.id===next.id?next:a);
-        item.check.parentNode.querySelector("small").textContent=QuantDesk.platform(next.exchange)+" · "+modeName(next.snapshot.mode)+" · 可用 "+QuantAccounts.available(next)+" USDT";
+        item.accountInfo.textContent=QuantDesk.platform(next.exchange)+" · "+modeName(next.snapshot.mode);
         item.note.textContent="";
       }
       const a=item.a,s=a.snapshot;
-      const reason=!QuantAccounts.isFresh(a)?"账户快照未更新":s.mode!==detail.result.position_mode?"策略需要"+modeName(detail.result.position_mode)+"账户":
-        s.positions.length?"请先核对账户现有持仓":s.available<item.capital.valueAsNumber?"可用资金不足":"";
+      const reason=!QuantAccounts.isFresh(a)||!Number.isFinite(s.available)?"账户余额未更新，请刷新核验":s.mode!==detail.result.position_mode?"策略需要"+modeName(detail.result.position_mode)+"账户":
+        s.positions.length?"请先核对账户现有持仓":checkBalance(item)?"资金预算超出可用余额":"";
       if(reason)throw Error(a.label+" · "+reason);
     }
   }

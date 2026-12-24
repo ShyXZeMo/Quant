@@ -367,6 +367,14 @@ impl Projection {
             }
         }
         let mut out = basic(s);
+        // A historical amount belongs to that result, not to an exchange
+        // account. Resolve the original budget from this report's profile.
+        if run.research_settings.initial_usdt.is_some()
+            && let Ok((_, sim)) =
+                super::profile::compile(&run.profile, &run.symbol, &Default::default())
+        {
+            out["strategy_capital"] = json!(sim.capital);
+        }
         if let Some(risk) = &s.protection {
             out["risk_events"] = json!(risk.events);
             out["risk_events_count"] = json!(risk.count);

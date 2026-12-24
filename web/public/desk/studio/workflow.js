@@ -67,7 +67,7 @@ function workDiff(before,after){
     mode:"组合方式",threshold:"门槛",weight:"权重",formula:"公式",rows:"条件",group:"子组",expression:"表达式",contract:"合约",
     minutes:"周期",timing:"采样",first:"仅首个信号",hedge:"双向持仓",leverage:"杠杆",bitget_margin_mode:"Bitget 保证金模式",max_adds:"加仓上限",risk:"保护",
     sizing:"仓位算法",method:"算法",fraction:"凯利系数",win_rate_pct:"净胜率 %",reward_risk:"盈亏比",notional_usdt:"名义金额 USDT",
-    margin:"保证金预算",initial_usdt:"回测初始资金",pct:"比例 %",max_loss_pct:"单笔亏损预算 %",min_trades:"最少结算笔数",
+    margin:"保证金预算",initial_usdt:"策略启动资金",pct:"比例 %",max_loss_pct:"单笔亏损预算 %",min_trades:"最少结算笔数",
     size:"可开数量占比 %",trailing:"回吐止盈",activation:"激活门槛 %",giveback:"回吐比例 %",stop_long:"多仓止损",stop_short:"空仓止损",
     events:"事件因子",weight_mode:"权重口径",halt:"风险上限",match:"命中词",exclude:"排除词",score:"方向公式",confidence:"可信度",ttl:"有效分钟",half:"半衰期",delay:"接收延迟",source:"来源",
     event_policy:"新闻过滤",event_sources:"新闻来源",event_max_age_min:"有效期（分钟）",direction_score:"方向评分",regime_score:"市场评分",
@@ -234,6 +234,22 @@ $("strategy-date-replay")?.addEventListener("click",()=>{
     openResearchDraft(draft);
   }catch(error){txt("profile-message",error.message);}
 });
+// This is a research-only override. Keep it outside the editable profile.
+function refreshHistoryCapital(){
+  const value=$("history-capital").valueAsNumber;
+  for(const button of all("#history-equity [data-capital]")){
+    button.setAttribute("aria-pressed",String(Number(button.dataset.capital)===value));
+  }
+}
+for(const event of ["input","change"]){
+  $("history-capital").addEventListener(event,e=>{e.stopPropagation();refreshHistoryCapital();});
+}
+$("history-equity").onclick=e=>{
+  const button=e.target.closest("button[data-capital]");
+  if(!button)return;
+  $("history-capital").value=button.dataset.capital;
+  refreshHistoryCapital();
+};
 function dateReplayControl(locked){
   const button=$("strategy-date-replay");
   if(!button)return;

@@ -117,3 +117,17 @@ body.auth-required #workspace-user-title::before{content:"QuantXZeMo";display:bl
   .terminal-rail .rail-task-link{min-height:48px}
   .terminal-rail #terminal-list-body{padding:8px;scrollbar-width:thin}
 }
+
+.desk-user{position:relative;min-width:0}
+.desk-user .workspace-user{width:100%}
+.desk-user .workspace-user svg{flex:none;transition:transform .15s}
+.desk-user .workspace-user[aria-expanded=true]{background:#263126;color:var(--lime)}
+.desk-user .workspace-user[aria-expanded=true] svg{transform:rotate(180deg)}
+.desk-user-menu{position:absolute;right:0;top:calc(100% + 8px);z-index:20;width:164px;border:1px solid #465441;background:#192119;box-shadow:0 12px 36px #0007;border-radius:10px;padding:5px}
+.desk-user-menu[hidden]{display:none}
+.desk-user-menu button{display:flex;align-items:center;gap:10px;width:100%;padding:11px 12px;color:var(--ink);font-size:13px;font-weight:500;border:0;border-radius:6px;text-align:left;background:transparent}
+.desk-user-menu button svg{color:var(--muted)}
+.desk-user-menu button:is(:hover,:focus-visible){background:#a2d37a18;color:var(--lime)}
+.desk-user-menu button:is(:hover,:focus-visible) svg{color:inherit}
+#workspace-user-logout:is(:hover,:focus-visible){color:#f3a997;background:#e67f6915}
+#nav-drawer .desk-user-menu{width:100%;bottom:calc(100% + 6px);top:auto}

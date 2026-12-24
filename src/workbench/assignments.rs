@@ -173,8 +173,14 @@ pub async fn prepare(db: &Store, a: &Access, input: Prepare) -> Result<Vec<Prepa
                 .context("请先核验交易所账户")?;
             crate::exchange::private::PositionMode::required(plan.strategy.hedge).check(mode)?;
         }
+        if report.is_some() && account.environment != "paper" && target.initial_usdt.is_none() {
+            variant.research_settings.initial_usdt = None;
+        }
         target.apply(&mut variant, &plan.strategy, &sim);
         let (compiled, simulation) = variant.compile()?;
+        if account.environment != "paper" {
+            super::connected::check_budget(&account, simulation.capital)?;
+        }
         variants.push((account, variant, compiled.strategy, simulation));
     }
     drop(c);
@@ -322,7 +328,7 @@ pub(crate) async fn launch_reviewed(
         );
         let column = if direct { "direct_id" } else { "job_id" };
         let query = format!("INSERT INTO desk_tasks(id,{column},workspace,account_id,symbol,state,follow,remote) VALUES(?,?,?,?,?,'starting',?,?)
-          ON CONFLICT(account_id,{column}) WHERE remote=0 DO UPDATE SET state='starting',generation=generation+1,follow=excluded.follow,touched=unixepoch(),error=NULL
+          ON CONFLICT(account_id,{column}) WHERE remote=0 DO UPDATE SET state='starting',generation=generation+1,follow=excluded.follow,touched=unixepoch(),error=NULL,feed_state=NULL
           WHERE workspace=excluded.workspace AND state IN ('stopped','finished','failed') AND (follow=excluded.follow OR excluded.follow=1)
           RETURNING *");
         let task: Task = sqlx::query_as(&query)
@@ -409,7 +415,7 @@ pub async fn stop(db: &Store, a: &Access, q: Stop) -> Result<Task> {
         "reconcile"
     };
     let result = sqlx::query_as(
-        "UPDATE desk_tasks SET state=?,generation=generation+1,touched=unixepoch()
+        "UPDATE desk_tasks SET state=?,generation=generation+1,touched=unixepoch(),feed_state=NULL
         WHERE workspace=? AND id=? AND generation=? RETURNING *",
     )
     .bind(state)

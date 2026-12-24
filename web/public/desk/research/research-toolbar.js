@@ -52,7 +52,7 @@ window.ResearchToolbar=(()=>{
         field.disabled=defaults[key]==null;
         field.dataset.custom=String(v!==defaults[key]);
         field.title=field.disabled?"该策略按固定规则计算，不支持调整":
-          (key==="leverage"?"模拟杠杆，1 至 200 倍":"模拟初始资金，单位 USDT")+" · 策略默认 "+defaults[key];
+          (key==="leverage"?"模拟杠杆，1 至 200 倍 · 策略默认 ":"历史期初权益，单位 USDT · 回测默认 ")+defaults[key];
       }
     }
     function settings(){
@@ -73,14 +73,13 @@ window.ResearchToolbar=(()=>{
     function sync(){
       const p=profile(),pos=p?.custom_position||p?.rules||p?.a1_full;
       const wallet=state.defaults?.[p?.id]??{
-        initial_usdt:p?.execution_modules?.margin?.initial_usdt??p?.a1_full?.margin?.initial_usdt??
-          (p?.rules?.replay?.normalized?100:p?.rules?.replay?.capital_usdt)??null,
+        initial_usdt:10,
         leverage:pos?.leverage??null
       };
       const key=JSON.stringify([$("profile").value,p?.id,wallet]);
       if(source!==key){
         source=key;defaults=wallet;
-        inputs.initial_usdt.max=strategyType(p)==="因子策略"?"1000000":"1000000000000";
+        inputs.initial_usdt.max="1000000000000";
         restoreSettings();
       }
       $("profile").title=p?[p.name,researchSizingLabel(p)].filter(Boolean).join(" · "):"选择策略自动回测";
@@ -154,7 +153,7 @@ window.ResearchToolbar=(()=>{
           setExchange(job.exchange);
           useMarketAndDates(job.symbol,job.start,job.end,job.sample_seconds);
           updateHint();
-          restoreSettings(job.research_settings);
+          restoreSettings({initial_usdt:job.result?.capital,...job.research_settings});
           if(!$("research-win-rate").disabled)
             $("research-win-rate").value=job.profile.custom_position?.kelly?.win_rate_pct??"";
           QuantBasis.sync(saved);

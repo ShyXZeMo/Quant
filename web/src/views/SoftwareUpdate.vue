@@ -2,8 +2,7 @@
 import { onMounted, ref, computed } from 'vue'
 import { ArrowUpRight, CircleAlert, CircleCheck, Download, RefreshCw } from '@lucide/vue'
 import { api } from '../api'
-import { engineVersion, writable } from '../workspace'
-import { dirty } from '../studio'
+import { engineVersion, writable, hasDeskEdits } from '../workspace'
 interface Status {
   version: string
   engine: string
@@ -57,7 +56,7 @@ async function check(refresh = false) {
 async function install() {
   const target = latest.value
   if (!target || !available.value || pending.value || !software.value?.installable) return
-  if (dirty.value) {
+  if (hasDeskEdits()) {
     issue.value = '请先保存工作台中未提交的修改。'
     return
   }

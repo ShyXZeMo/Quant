@@ -24,10 +24,18 @@ pub(super) async fn get(
 ) -> Api<Json<Catalog>> {
     Ok(Json(Catalog::load(&db, &a, q.revision).await?))
 }
+#[derive(Deserialize)]
+pub(super) struct History {
+    strategy_id: Option<String>,
+}
 pub(super) async fn versions(
     State(db): State<Store>,
     Extension(a): Extension<Access>,
+    Query(q): Query<History>,
 ) -> Api<Json<Value>> {
+    if let Some(id) = q.strategy_id {
+        return Ok(Json(json!(Catalog::profile_versions(&db, &a, &id).await?)));
+    }
     let items:Vec<(i64,String,i64)>=sqlx::query_as("SELECT revision,changed,created FROM desk_versions WHERE workspace=? ORDER BY revision DESC LIMIT 100")
         .bind(&a.workspace).fetch_all(&db.app).await.map_err(anyhow::Error::from)?;
     let mut rows:Vec<_>=items.into_iter().map(|(revision,changed,created)|json!({"revision":revision,"changed":changed,"created":created})).collect();

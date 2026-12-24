@@ -115,7 +115,7 @@ function checkA3(input){
   return input;
 }
 function strategyFile(profile){
-  if(profile.a1_full||profile.rules&&(profile.execution_modules||profile.performance_risk))return {format:"gatequant.profile.v1",profile};
+  if(profile.a1_full||profile.rules)return {format:"gatequant.profile.v1",profile};
   const {id,name,decision_rules,...model}=profile;
   const rules=profile.rules||{format:"gatequant.decisions.v1",model,...(decision_rules||defaultDecisions(profile))};
   return {format:"gatequant.profile.v1",profile:{id,name,rules}};

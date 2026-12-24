@@ -134,6 +134,10 @@ $("market-symbol").addEventListener("input",()=>$("market-symbol").setCustomVali
 $("market-form").addEventListener("submit",e=>{e.preventDefault();const symbol=recognizedSymbol($("market-symbol"));if(symbol)selectMarket(symbol);});
 $("market-symbol").addEventListener("change",()=>{const value=$("market-symbol").value.trim();if(state.symbols.has(value))selectMarket(value);});
 $("refresh").addEventListener("click",async()=>{
+  if(location.hash.startsWith("#tools/")){
+    window.dispatchEvent(new Event("qx:panel-refresh"));
+    return;
+  }
   await refreshOverview();
   try{
     if(!state.csrf)setSession(await api("/api/session"));

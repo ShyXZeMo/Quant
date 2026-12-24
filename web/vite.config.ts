@@ -4,7 +4,7 @@ import { version } from './package.json'
 
 export default defineConfig({
   plugins: [
-    vue(),
+    vue({ features: { customElement: true } }),
     {
       name: 'version-workbench-assets',
       apply: 'build',

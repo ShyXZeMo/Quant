@@ -271,11 +271,7 @@ impl Runner<'_> {
             }
         }
         let mut notice = clock.notice(session.last());
-        if !self
-            .task
-            .status(self.db, "running", notice.map(str::to_owned))
-            .await?
-        {
+        if !self.task.feed(self.db, notice).await? {
             return Ok(());
         }
         let mut receipts = vec![];
@@ -291,11 +287,7 @@ impl Runner<'_> {
                 let current = clock.notice(cursor);
                 if current != notice {
                     notice = current;
-                    if !self
-                        .task
-                        .status(self.db, "running", notice.map(str::to_owned))
-                        .await?
-                    {
+                    if !self.task.feed(self.db, notice).await? {
                         return Ok(());
                     }
                 }
@@ -357,12 +349,7 @@ impl Runner<'_> {
                 clock.discard_pending();
             }
             notice = clock.notice(session.last());
-            if (closing || !orders.is_empty())
-                && !self
-                    .task
-                    .status(self.db, "running", notice.map(str::to_owned))
-                    .await?
-            {
+            if (closing || !orders.is_empty()) && !self.task.feed(self.db, notice).await? {
                 return Ok(());
             }
         }

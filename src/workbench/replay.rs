@@ -123,6 +123,10 @@ pub(crate) fn input_stamp(at: i64) -> Result<String> {
         .to_string())
 }
 
+/// Only new historical requests get this default. Restored reports and
+/// direct execution use their frozen or original simulation parameters.
+pub(super) const HISTORY_CAPITAL: f64 = 10.;
+
 impl Research {
     pub async fn resolve(
         db: &Store,
@@ -171,6 +175,8 @@ impl Research {
         } else {
             parse(&request.start)?
         };
+        let mut settings = request.research_settings.unwrap_or_default();
+        settings.initial_usdt.get_or_insert(HISTORY_CAPITAL);
         let mut run = Self {
             exchange,
             profile,
@@ -178,7 +184,7 @@ impl Research {
             symbol: request.symbol,
             start: request.start,
             end: request.end,
-            research_settings: request.research_settings.unwrap_or_default(),
+            research_settings: settings,
             sample_seconds: step,
             source: source.key().into(),
             rolling_snapshot: request.rolling_snapshot,

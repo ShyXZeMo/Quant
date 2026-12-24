@@ -3,6 +3,7 @@
   const byId=id=>document.getElementById("qx-"+id);
   const dialog=byId("sources"),source=byId("source"),info=byId("source-info");
   const platform=byId("source-venue");
+  dialog.addEventListener("click",e=>{if(e.target.closest("a[href]"))dialog.close();});
   for(const [id,name] of Object.entries(QuantDesk.venues))platform.add(new Option(name,id));
   const switcher=byId("source-confirm"),history=byId("history"),revisions=byId("revisions");
   const note=byId("revision-note"),restore=byId("restore");
@@ -67,7 +68,7 @@
   };
   restore.onclick=async()=>{
     const target=Number(revisions.value);
-    if(!editor||!confirm("将策略和指标恢复到 v"+target+"？当前版本会保留，未保存的草稿会丢失。"))return;
+    if(!editor||!confirm("将整个工作区的策略和指标恢复到 v"+target+"？当前版本会保留，未保存的草稿会丢失。"))return;
     try{
       await QuantDesk.read("profiles/restore",{revision:latest,target});
       location.reload();

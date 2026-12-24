@@ -889,7 +889,7 @@ async function requestDraftSizing(){
   }
 }
 function renderDraftOpeningBudget(){
-  txt("draft-opening-budget","按期初权益估算。各账户的可用资金、杠杆和限额以启动前的回测为准。");
+  txt("draft-opening-budget","按期初权益估算。启动前按账户核对余额、杠杆和限额。");
   syncDraftSizing();
 }
 function initStrategyFieldHints(){
@@ -907,7 +907,6 @@ function initStrategyFieldHints(){
     ["position-leverage","保存不会修改账户。启动 Bitget 任务时按本次参数同步合约杠杆。"],
     ["demo-roe","按保证金毛收益率设全平目标。数值越高，通常越晚止盈。先沿用原策略的目标。"],
     ["demo-multiple","止损距离 = 信号当时的 5 分钟 ATR(14) × 此倍数。新版本计入当前 K 线已发生的高低价，入场后固定本笔初始止损距离。"],
-    ["launch-mode","下一步选择各平台账户并核对回测。实盘默认关闭。"],
     ["paper-symbol","因子中的策略合约指这里选择的 USDT 永续合约。建议和回测标的一致。"],
   ];
   for(const [ids,text] of notes){

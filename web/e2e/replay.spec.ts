@@ -25,49 +25,68 @@ test('use a completed benchmark for Kelly sizing and re-open the published job',
     }
   })
   await connect(page)
-  await page.getByRole('link', { name: '回测研究' }).click()
-  await page.locator('input[type=file]').setInputFiles({
+  await page.locator('qx-utilities').getByRole('link', { name: '批量回测' }).click()
+  await page.locator('qx-utilities input[type=file]').setInputFiles({
     name: 'manual.json',
     mimeType: 'application/json',
     buffer: Buffer.from(JSON.stringify(job)),
   })
-  const gotoSizing = () => page.getByRole('button', { name: /^04.*仓位与风控/ }).click()
+  const gotoSizing = () =>
+    page
+      .locator('qx-utilities')
+      .getByRole('button', { name: /^04.*仓位与风控/ })
+      .click()
   await gotoSizing()
-  await page.getByLabel('仓位算法').selectOption('historical')
-  await page.getByLabel('最少结算样本').fill('20')
-  await page.getByRole('button', { name: /手基准回测/ }).click()
-  const select = page.getByLabel('选择样本回测')
+  await page.locator('qx-utilities').getByLabel('仓位算法').selectOption('historical')
+  await page.locator('qx-utilities').getByLabel('最少结算样本').fill('20')
+  await page
+    .locator('qx-utilities')
+    .getByRole('button', { name: /手基准回测/ })
+    .click()
+  const select = page.locator('qx-utilities').getByLabel('选择样本回测')
   await expect(select).toContainText('30 笔平仓', { timeout: 20000 })
   await select.selectOption({ index: 1 })
-  await expect(page.locator('.basis-panel .facts')).toContainText('30 笔')
+  await expect(page.locator('qx-utilities .basis-panel .facts')).toContainText('30 笔')
   await shot(page, 'basis')
-  await page.getByRole('button', { name: '保存版本' }).click()
-  await expect(page.locator('.editor-title .tag')).toContainText('已发布')
+  await page.locator('qx-utilities').getByRole('button', { name: '保存版本' }).click()
+  await expect(page.locator('qx-utilities .editor-title .tag')).toContainText('已发布')
   await page.reload()
   await gotoSizing()
-  await expect(page.locator('.basis-panel .facts')).toContainText('30 笔')
-  await page.getByRole('button', { name: /^05.*验证与运行/ }).click()
-  await page.getByRole('button', { name: '提交回测' }).click()
-  await expect(page.locator('.jobs-table .completed')).toHaveCount(2, { timeout: 20000 })
-  await page.getByRole('button', { name: '报告', exact: true }).first().click()
-  await expect(page.locator('tbody tr').first()).toBeVisible()
-  await expect(page.getByRole('heading', { name: '仓位依据' })).toBeVisible()
-  await page.getByRole('button', { name: /查看最近/ }).click()
-  await expect(page.locator('tbody tr').filter({ hasText: '样本不足' })).toHaveCount(20)
-  await expect(page.locator('tbody tr').filter({ hasText: '20 笔' }).last()).toContainText('%')
-  await page.getByRole('button', { name: '查看样本回测' }).click()
-  await expect(page.getByRole('heading', { name: '仓位依据' })).toHaveCount(0)
+  await expect(page.locator('qx-utilities .basis-panel .facts')).toContainText('30 笔')
+  await page
+    .locator('qx-utilities')
+    .getByRole('button', { name: /^05.*验证与运行/ })
+    .click()
+  await page.locator('qx-utilities').getByRole('button', { name: '提交回测' }).click()
+  await expect(page.locator('qx-utilities .jobs-table .completed')).toHaveCount(2, { timeout: 20000 })
+  await page.locator('qx-utilities').getByRole('button', { name: '报告', exact: true }).first().click()
+  await expect(page.locator('qx-utilities tbody tr').first()).toBeVisible()
+  await expect(page.locator('qx-utilities').getByRole('heading', { name: '仓位依据' })).toBeVisible()
+  await page
+    .locator('qx-utilities')
+    .getByRole('button', { name: /查看最近/ })
+    .click()
+  await expect(page.locator('qx-utilities tbody tr').filter({ hasText: '样本不足' })).toHaveCount(20)
+  await expect(page.locator('qx-utilities tbody tr').filter({ hasText: '20 笔' }).last()).toContainText(
+    '%',
+  )
+  await page.locator('qx-utilities').getByRole('button', { name: '查看样本回测' }).click()
+  await expect(page.locator('qx-utilities').getByRole('heading', { name: '仓位依据' })).toHaveCount(0)
   await fits(page)
 })
 
 test('compact layouts fit the viewport and all actions remain reachable', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 780 })
   await connect(page)
-  await page.getByRole('button', { name: /双均线趋势/ }).click()
+  await page.locator('qx-utilities').getByRole('button', { name: '切换模板', exact: true }).click()
+  await page
+    .locator('qx-utilities')
+    .getByRole('button', { name: /双均线趋势/ })
+    .click()
   for (const width of [320, 390, 768, 900, 1024, 1366]) {
     await page.setViewportSize({ width, height: 840 })
     for (const section of ['数据输入', '市场过滤', '信号与入场', '仓位与风控', '验证与运行']) {
-      const step = page.locator('.steps button').filter({ hasText: section })
+      const step = page.locator('qx-utilities .steps button').filter({ hasText: section })
       await step.click()
       await expect(step).toBeInViewport()
       await fits(page)

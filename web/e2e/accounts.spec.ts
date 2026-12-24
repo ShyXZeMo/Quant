@@ -4,57 +4,64 @@ import { startWorkspace, base, password, connect, fits, shot } from './harness'
 startWorkspace()
 
 test('browser-only onboarding, session, password rotation and logout', async ({ page, context }) => {
-  await page.goto(base + '/lab/#jobs')
+  await page.goto(base + '/')
   await expect(page.getByRole('heading', { name: '工作台账号' })).toBeVisible()
   await shot(page, 'login')
-  await expect(page.locator('body')).not.toContainText('密钥')
-  await expect(page.locator('.shell')).toHaveCount(0)
-  const enter = async (user: string, pass: string, button: string) => {
-    await page.getByLabel('用户名', { exact: true }).fill(user)
-    await page.getByLabel('密码', { exact: true }).fill(pass)
-    await page.getByRole('button', { name: button, exact: true }).click()
+  await expect(page.locator('#workspace-user-dialog')).not.toContainText('密钥')
+  await expect(page.locator('#view-overview')).toBeHidden()
+  const enter = async (user: string, pass: string) => {
+    await page.locator('#workspace-username').fill(user)
+    await page.locator('#workspace-password').fill(pass)
+    await page.locator('#workspace-user-submit').click()
   }
-  await page.getByRole('button', { name: '注册', exact: true }).click()
-  await enter('Tester甲', password, '注册并登录')
-  await expect(page.getByRole('heading', { name: '交易总览' })).toBeVisible()
+  await page.locator('#user-register-tab').click()
+  await enter('Tester甲', password)
+  await expect(page.locator('#view-overview')).toBeVisible()
+  await expect(page.locator('#workspace-user-dialog')).toBeHidden()
   const cookie = (await context.cookies()).find((c) => c.name === 'qx_session')
   expect(cookie?.httpOnly).toBe(true)
   expect(cookie?.sameSite).toBe('Strict')
+  // The editor restores one visual preference once its asynchronous catalog arrives.
+  await expect(page.locator('#factor-list button[aria-pressed=true]')).toHaveCount(1)
+  const { workspace } = await (await page.request.get(base + '/api/me')).json()
+  const { factor_groups } = await (await page.request.get(base + '/api/desk/profiles')).json()
   expect(
-    await page.evaluate(() => [document.cookie, localStorage.length, sessionStorage.length]),
-  ).toEqual(['', 0, 0])
+    await page.evaluate(() => [
+      document.cookie,
+      Object.keys(localStorage),
+      Object.entries(sessionStorage),
+    ]),
+  ).toEqual(['', [], [['gatequant.factor-selection.' + JSON.stringify(workspace), factor_groups[0].id]]])
   await page.reload()
-  await expect(page.locator('.account-trigger')).toContainText('Tester甲')
-  await page.getByLabel('工作台账号', { exact: true }).click()
-  await page.getByRole('button', { name: '账号设置' }).click()
+  await expect(page.locator('#workspace-user-open')).toContainText('Tester甲')
+  await page.locator('#workspace-user-open').click()
+  await page.locator('#workspace-user-gate').click()
   await page.getByRole('button', { name: '账号安全' }).click()
   await page.getByLabel('当前密码').fill(password)
   await page.getByLabel('新密码', { exact: true }).fill(password + '-new')
   await page.getByLabel('确认新密码').fill(password + '-new')
   await shot(page, 'account')
   await page.getByRole('button', { name: '保存并重新登录' }).click()
-  await expect(page.locator('.login-form')).toBeVisible()
-  await enter('tester甲', password, '登录工作台')
-  await expect(page.getByRole('alert')).toContainText('用户名或密码不正确')
-  await enter('tester甲', password + '-new', '登录工作台')
-  await page.locator('.account-trigger').click()
-  await page.getByRole('button', { name: '退出登录' }).click()
-  await expect(page.locator('.login-form')).toBeVisible()
+  await expect(page.locator('#workspace-user-form')).toBeVisible()
+  await enter('tester甲', password)
+  await expect(page.locator('#workspace-user-feedback')).toContainText('用户名或密码不正确')
+  await enter('tester甲', password + '-new')
+  await page.locator('#workspace-user-open').click()
+  await page.locator('#workspace-user-logout').click()
+  await expect(page.locator('#workspace-user-form')).toBeVisible()
   expect((await page.request.get(base + '/api/me')).status()).toBe(401)
 })
 test('an unavailable event feed does not lose a successful registration', async ({ page }) => {
-  await page.route('**/api/events?*', (route) =>
-    route.fulfill({
-      status: 422,
-      json: { error: '暂时无法读取事件' },
-    }),
+  await page.route('**/api/desk/events', (route) =>
+    route.fulfill({ status: 422, json: { error: '暂时无法读取事件' } }),
   )
   await connect(page)
-  await expect(page.getByRole('alert')).toContainText('暂时无法读取事件')
-  await page.unroute('**/api/events?*')
+  await page.locator('.workspace-sidebar [data-view=events]').click()
+  await expect(page.locator('#event-notice')).toContainText('暂时无法读取事件')
+  await page.unroute('**/api/desk/events')
   await page.reload()
-  await expect(page.getByRole('heading', { name: '交易总览' })).toBeVisible()
-  await expect(page.getByRole('alert')).toHaveCount(0)
+  await expect(page.locator('#event-notice')).toContainText('历史日历')
+  await expect(page.locator('#workspace-user-dialog')).toBeHidden()
 })
 
 test('retry loads the workspace after a temporary template outage', async ({ page }) => {
@@ -63,25 +70,27 @@ test('retry loads the workspace after a temporary template outage', async ({ pag
     route.fulfill({ status: 503, json: { error: '模板暂不可用' } }),
   )
   await page.reload()
-  await expect(page.getByRole('alert')).toContainText('模板暂不可用')
+  await expect(page.locator('qx-utilities').getByRole('alert')).toContainText('模板暂不可用')
   await page.unroute('**/api/templates')
   await page.getByRole('button', { name: '重试', exact: true }).click()
-  await expect(page.getByRole('heading', { name: '交易总览' })).toBeVisible()
+  await expect(page.locator('qx-utilities .tool-tabs')).toBeVisible()
 })
 
 test('launch a completed job in paper execution and inspect event filters', async ({ page }) => {
   await connect(page)
-  await page.getByRole('button', { name: '运行手算样例' }).click()
+  await page.locator('qx-utilities a[href="#tools/jobs"]').click()
+  await page.locator('qx-utilities').getByLabel('回测模板').selectOption({ index: 2 })
+  await page.locator('qx-utilities').getByRole('button', { name: '提交回测' }).click()
   await expect(page.locator('.jobs-table')).toContainText('已完成', { timeout: 20000 })
-  await page.getByRole('link', { name: '交易运行' }).click()
+  await page.locator('qx-utilities a[href="#tools/ledger"]').click()
   await page.getByRole('button', { name: '启动模拟回放' }).click()
-  await expect(page.locator('.balance')).toHaveText('1,016.3790')
-  await expect(page.locator('.terminal-grid')).toContainText('4 / 0')
-  await expect(page.locator('.terminal-grid .instrument h2')).toHaveText('DEMO / USDT')
+  await expect(page.locator('qx-utilities .balance')).toHaveText('1,016.3790')
+  await expect(page.locator('qx-utilities .terminal-grid')).toContainText('4 / 0')
+  await expect(page.locator('qx-utilities .terminal-grid .instrument h2')).toHaveText('DEMO / USDT')
   await shot(page, 'trading')
   await page.getByRole('link', { name: '事件情报' }).click()
-  await page.getByRole('button', { name: '查询' }).click()
-  await expect(page.getByText('当前范围内暂无公开事件')).toBeVisible()
+  await page.locator('#event-query').fill('no-events-possible-for-this-filter')
+  await expect(page.locator('#full-feed')).toContainText('当前筛选下暂无事件')
   await fits(page)
 })
 
@@ -91,12 +100,14 @@ test('two browser accounts can grant, switch and revoke read access', async ({ p
     const guest = await second.newPage()
     await connect(page)
     await connect(guest)
-    const ownerName = await page.locator('.account-trigger > span').first().innerText()
-    const guestName = await guest.locator('.account-trigger > span').first().innerText()
-    await page.getByRole('button', { name: '运行手算样例' }).click()
+    const ownerName = await page.locator('#workspace-user-open > span').first().innerText()
+    const guestName = await guest.locator('#workspace-user-open > span').first().innerText()
+    await page.locator('qx-utilities a[href="#tools/jobs"]').click()
+    await page.locator('qx-utilities').getByLabel('回测模板').selectOption({ index: 2 })
+    await page.locator('qx-utilities').getByRole('button', { name: '提交回测' }).click()
     await expect(page.locator('.jobs-table')).toContainText('已完成', { timeout: 20000 })
     const settings = async (p: typeof page) => {
-      await p.locator('.account-trigger').click()
+      await p.locator('#workspace-user-open').click()
       await p.getByRole('button', { name: '账号设置' }).click()
     }
     await settings(page)
@@ -105,15 +116,15 @@ test('two browser accounts can grant, switch and revoke read access', async ({ p
     await expect(page.getByText(guestName, { exact: true })).toBeVisible()
     await settings(guest)
     await guest.getByRole('button', { name: '进入 ↗', exact: true }).click()
-    await expect(guest.locator('.shared-note')).toContainText(ownerName)
+    await expect(guest.locator('#access-notice')).toContainText(ownerName)
+    await guest.goto(base + '/#tools/jobs')
     await expect(guest.locator('.jobs-table')).toContainText('已完成')
-    await guest.getByRole('link', { name: '回测研究' }).click()
-    await expect(guest.getByRole('button', { name: '提交回测' })).toHaveCount(0)
+    await expect(guest.locator('qx-utilities').getByRole('button', { name: '提交回测' })).toHaveCount(0)
     page.once('dialog', (d) => d.accept())
     await page.getByRole('button', { name: '撤销', exact: true }).click()
     await expect(page.getByText(guestName, { exact: true })).toHaveCount(0)
     await guest.reload()
-    await expect(guest.locator('.login-form')).toBeVisible()
+    await expect(guest.locator('#workspace-user-form')).toBeVisible()
   } finally {
     await second.close()
   }
@@ -126,13 +137,13 @@ test('logout clears the other tabs and blocks private content on history navigat
   const duplicate = await context.newPage()
   await duplicate.goto(base + '/lab/#overview')
   await duplicate.locator('nav a[href="#strategies"]').click()
-  await expect(duplicate.getByLabel('策略名称')).toBeVisible()
-  await page.locator('.account-trigger').click()
-  await page.getByRole('button', { name: '退出登录' }).click()
-  await expect(duplicate.locator('.login-form')).toBeVisible()
+  await expect(duplicate.locator('#copy-profile')).toBeVisible()
+  await page.locator('#workspace-user-open').click()
+  await page.locator('#workspace-user-logout').click()
+  await expect(duplicate.locator('#workspace-user-form')).toBeVisible()
   await duplicate.goBack()
-  await expect(duplicate.locator('.login-form')).toBeVisible()
-  await expect(duplicate.locator('.studio')).toHaveCount(0)
+  await expect(duplicate.locator('#workspace-user-form')).toBeVisible()
+  await expect(duplicate.locator('#view-strategies')).toBeHidden()
 })
 
 test('设置页区分工作区、安全和软件版本，非便携服务禁止安装', async ({ page }) => {

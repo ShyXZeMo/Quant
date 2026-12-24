@@ -1,25 +1,19 @@
 import { computed, ref, shallowRef } from 'vue'
-import { api, error, fail, notify, workspaceId, HttpError } from './api'
-import type { Access, Archive, Entry, Job, JobRow, Ledger, News, Page } from './types'
+import { api, error, notify, workspaceId } from './api'
+import type { Access, Archive, Entry, Job, JobRow, Ledger, Page } from './types'
 
 export const titles = {
-  overview: '交易总览',
-  market: '行情中心',
-  indicators: '因子库',
-  strategies: '策略工作台',
-  editor: '策略工作台',
-  jobs: '回测研究',
+  market: '行情导入',
+  templates: '任务模板',
+  indicators: '指标文件',
+  jobs: '批量回测',
   reports: '研究报告',
-  trading: '交易运行',
-  events: '事件情报',
-  settings: '账号设置',
-} satisfies Record<Page, string>
-function fromHash(): Page {
-  const route = location.hash.slice(1)
-  if (route === 'run') return 'trading'
-  if (route === 'backtest') return 'jobs'
-  if (Object.hasOwn(titles, route)) return route as Page
-  return 'overview'
+  ledger: '模拟账本',
+} satisfies Record<Exclude<Page, 'settings'>, string>
+export function fromHash(): Page {
+  if (location.hash === '#settings') return 'settings'
+  const route = location.hash.slice('#tools/'.length)
+  return Object.hasOwn(titles, route) ? (route as Page) : 'market'
 }
 export const page = ref<Page>(fromHash())
 export const user = ref<Access | null>(null)
@@ -37,28 +31,16 @@ export const completed = computed(() => jobs.value.filter((j) => j.status === 'c
 export const active = computed(() =>
   jobs.value.filter((j) => j.status === 'queued' || j.status === 'running'),
 )
-export const busy = ref(false)
-export const ready = ref(false)
-export const booting = ref(true)
-export const allowUpgrade = ref(false)
 export const accounts = shallowRef<Ledger[]>([])
-export const syncedAt = ref<Date>()
-export const news = shallowRef<News[]>([])
 export const online = ref(true)
-export const menu = ref(false)
 export const engineVersion = ref('')
 export const strategies = computed(() => assets.value.filter((a) => a.kind === 'strategy'))
 export const libraries = computed(() => assets.value.filter((a) => a.kind === 'indicators'))
 export function go(route: Page) {
-  menu.value = false
+  location.hash = route === 'settings' ? 'settings' : 'tools/' + route
   page.value = route
-  location.hash = route
   window.scrollTo(0, 0)
 }
-window.addEventListener('hashchange', () => {
-  page.value = fromHash()
-  menu.value = false
-})
 export function report(row: JobRow) {
   selectedReport.value = row.id
   go('reports')
@@ -110,92 +92,37 @@ export async function loadAccounts() {
   accounts.value = await api<Ledger[]>('/execution')
 }
 
-export async function loadNews() {
-  const to = Math.floor(Date.now() / 1000)
-  news.value = (
-    await api<News[]>(
-      '/events?from=' + Math.floor((Date.now() - 6 * 86400000) / 86400000) * 86400 + '&to=' + to,
-    )
-  ).reverse()
-}
-
-export async function refresh() {
-  await Promise.all([loadJobs(), loadAssets(), loadMarket(), loadAccounts(), loadNews()])
-  syncedAt.value = new Date()
-}
-
-async function enter(access: Access) {
-  workspaceId.value = access.workspace
-  user.value = access
+// The original trading desk owns authentication and page navigation.
+// Loading preferences must not fetch templates, quotes, accounts or reports.
+export async function preparePanel(workspace: string) {
+  if (!workspace) throw new Error('工作区已切换，请刷新页面。')
   error.value = ''
-  online.value = true
-  const panels = await Promise.allSettled([
-    api<Job[]>('/templates').then((rows) => (examples.value = rows)),
-    fetch('/health', { cache: 'no-store' })
-      .then((r) => r.json())
-      .then((health) => (engineVersion.value = health.version)),
-    refresh(),
-  ])
-  ready.value = true
-  for (const panel of panels) {
-    if (panel.status === 'rejected') {
-      fail(panel.reason)
-      break
-    }
+  workspaceId.value = workspace
+  if (user.value?.workspace !== workspace) {
+    const me = await api<Access>('/me')
+    if (me.workspace !== workspace) throw new Error('工作区已切换，请刷新页面。')
+    user.value = me
+  }
+  if (page.value !== 'settings') {
+    await Promise.all([
+      loadJobs(),
+      loadAssets(),
+      loadMarket(),
+      loadAccounts(),
+      api<Job[]>('/templates').then((rows) => {
+        examples.value = rows
+      }),
+    ])
   }
 }
-
-export async function bootstrap() {
-  booting.value = true
-  try {
-    const access = await api<Access>('/me')
-    await enter(access)
-  } catch (e) {
-    if (e instanceof HttpError && e.status === 401) {
-      const options = await api<{ import_local: boolean }>('/auth/options')
-      allowUpgrade.value = options.import_local
-    } else {
-      online.value = false
-      fail(e)
-    }
-  } finally {
-    booting.value = false
-  }
-}
-
 declare const QuantSession: { announce(): void; refresh(): void }
 window.addEventListener('qx:leaving-session', () => {
-  booting.value = true
-  ready.value = false
   workspaceId.value = ''
   user.value = null
-  history.replaceState(null, '', location.pathname)
 })
 window.addEventListener('session-expired', QuantSession.refresh)
-export async function authenticate(
-  mode: 'login' | 'register',
-  username: string,
-  password: string,
-  importLocal = false,
-) {
-  if (busy.value) return
-  busy.value = true
-  error.value = ''
-  try {
-    const access = await api<Access>('/auth/' + mode, 'POST', {
-      username,
-      password,
-      import_local: importLocal,
-    })
-    if (mode === 'login') sessionStorage.setItem('qx.verifyOnLogin', access.workspace)
-    QuantSession.announce()
-    go('overview')
-    await enter(access)
-  } catch (e) {
-    fail(e)
-  } finally {
-    busy.value = false
-  }
+export function hasDeskEdits() {
+  return !document.dispatchEvent(new Event('qx:unsaved', { cancelable: true }))
 }
 export async function endSession(path: 'logout' | 'spaces' | 'password', body?: object) {
   await api('/auth/' + path, 'POST', body)

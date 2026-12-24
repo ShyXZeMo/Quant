@@ -96,9 +96,13 @@ function node(tag,text,css){
   return item;
 }
 function deskOrigin(){return location.origin;}
+QuantUserMenu.connect(()=>location.assign("/#login/backtest"),async()=>{
+  try{await QuantDesk.read("user/logout",{});QuantSession.refresh();}
+  catch(error){$("message").textContent=error.message;}
+});
 function workspaceLinks(info){
   const origin=deskOrigin();
-  $("workspace-user-open").dataset.deskRoute=info.user?"workspace/overview":"login/backtest";
+  $("workspace-user-open").hidden=false;
   $("workspace-user-label").textContent=info.user?.username||"登录工作台";
   for(const link of document.querySelectorAll("[data-desk-route]")){
     if(origin)link.href=origin+"/#"+link.dataset.deskRoute;

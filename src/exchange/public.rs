@@ -4,7 +4,9 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 
 use super::venue::Venue;
+mod heartbeat;
 mod live;
+pub(crate) use heartbeat::Heartbeat;
 pub(crate) mod trades;
 
 pub struct Feed {

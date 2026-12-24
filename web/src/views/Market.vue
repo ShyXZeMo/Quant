@@ -79,7 +79,7 @@ function use() {
     archive: a.id,
   }
   step.value = 0
-  go('editor')
+  go('templates')
 }
 </script>
 <template>

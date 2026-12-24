@@ -3,7 +3,7 @@
 use super::{quotes, replay::check_range, tape};
 use crate::{
     domain::{Bar, Instrument},
-    exchange::public::Feed,
+    exchange::public::{Feed, Heartbeat},
 };
 use anyhow::{Result, ensure};
 use chrono::Utc;
@@ -103,7 +103,7 @@ async fn upstream(tx: &Sender, feed: &Feed, inst: &Instrument, base: u32, step: 
     // Share the public print stream with the runner. The candle socket
     // supplies the exchange open and cumulative volume. Trades update the
     // forming price without fabricating volume or feeding the runner back.
-    let mut prices = super::ticks::subscribe(inst).ok();
+    let mut prices = super::ticks::subscribe(inst, base).ok();
     let sockets = async {
         let mut delay = 2;
         loop {
@@ -223,10 +223,20 @@ async fn socket(feed: &Feed, tx: &Sender) -> Result<()> {
     if let Some(request) = subscription {
         ws.send(Message::Text(request.to_string().into())).await?;
     }
-    while let Some(item) = time::timeout(Duration::from_secs(22), ws.next()).await? {
+    let mut heartbeat = Heartbeat::new(feed);
+    let mut deadline = Instant::now() + Duration::from_secs(40);
+    loop {
+        let item = tokio::select! {
+            _=time::sleep_until(deadline)=>anyhow::bail!("行情连接超时"),
+            _=time::sleep_until(heartbeat.next)=>{ws.send(heartbeat.ping()?).await?;continue;},
+            item=ws.next()=>item
+        };
+        let Some(item) = item else { break };
+        deadline = Instant::now() + Duration::from_secs(40);
         match item? {
             Message::Text(txt) => {
                 if txt == "pong" {
+                    heartbeat.pong();
                     continue;
                 }
                 let now = Utc::now().timestamp();

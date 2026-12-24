@@ -368,6 +368,10 @@ function useMarketAndDates(symbol,start,end,sample){
     setInstant("start",start);setInstant("end",end);
   }
 }
+function applyHistoryCapital(input){
+  const amount=Number(input);
+  if(amount>=1e-8&&amount<=1e12)state.toolbar?.restoreSettings({initial_usdt:amount});
+}
 function savedProfileEntry(){
   const hash=location.hash;
   if(!hash.startsWith("#profile="))return false;
@@ -383,7 +387,7 @@ function savedProfileEntry(){
   $("profile").value=saved.id;
   setExchange(params.get("exchange"));
   useMarketAndDates(params.get("symbol"),params.get("start"),params.get("end"),params.get("sample"));
-  chooseProfile();state.savedEntry=hash;
+  chooseProfile();applyHistoryCapital(params.get("initial_usdt"));state.savedEntry=hash;
   return true;
 }
 function receiveDraft(){
@@ -398,7 +402,7 @@ function receiveDraft(){
     const d=event.data;
     state.draft=d.profile;renderProfiles();$("profile").value=DRAFT;
     useMarketAndDates(d.symbol,d.start,d.end,d.sample);
-    chooseProfile();history.replaceState(null,"",location.pathname);
+    chooseProfile();applyHistoryCapital(d.initial_usdt);history.replaceState(null,"",location.pathname);
     state.toolbar?.schedule();
   }
   state.draftListener=receive;window.addEventListener("message",receive);

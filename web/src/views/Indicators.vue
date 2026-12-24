@@ -57,7 +57,7 @@ function insert() {
   if (!current.value) return
   const count = mergeIndicators(current.value.strategy.indicators, rows.value)
   step.value = 0
-  go('editor')
+  go('templates')
   notify('已加入 ' + count + ' 个指标')
 }
 async function upload() {

@@ -84,6 +84,16 @@ async fn workbench(app: &SqlitePool) -> Result<()> {
     }
     // The original index names become available after dropping the old tables.
     sqlx::raw_sql(SCHEMA).execute(&mut *tx).await?;
+    let has_feed: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('desk_tasks') WHERE name='feed_state')",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    if !has_feed {
+        sqlx::query("ALTER TABLE desk_tasks ADD COLUMN feed_state TEXT")
+            .execute(&mut *tx)
+            .await?;
+    }
     tx.commit().await?;
     Ok(())
 }

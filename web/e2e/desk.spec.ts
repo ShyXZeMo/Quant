@@ -54,6 +54,68 @@ async function replay(
   await expect(page.locator('#status')).toHaveText('已完成', { timeout: 30000 })
 }
 
+test('账号下拉和设置始终使用原交易台导航，旧网址只做跳转', async ({ page }) => {
+  const errors = await register(page)
+  const menu = page.locator('#workspace-user-menu')
+  const trigger = page.locator('#workspace-user-open')
+  const header = page.locator('.workspace-sidebar nav a')
+  const expected = ['交易总览', '交易运行', '策略工作台', '回测研究', '事件情报']
+  await expect(header).toHaveText(expected)
+  await expect(page.getByText('打开运行面板', { exact: false })).toHaveCount(0)
+  await expect(page.locator('#view-overview .gate-account-panel')).toBeVisible()
+  await trigger.click()
+  await expect(menu).toBeVisible()
+  await expect(menu.locator('button')).toHaveText(['账号设置', '退出登录'])
+  await expect(page.locator('#workspace-user-dialog')).toBeHidden()
+  await shot(page, 'user-popover')
+  await page.keyboard.press('Escape')
+  await expect(menu).toBeHidden()
+  await trigger.click()
+  await page.locator('#account-heading-name').click()
+  await expect(menu).toBeHidden()
+  await trigger.click()
+  await menu.getByText('账号设置').click()
+  await expect(page).toHaveURL(base + '/#settings')
+  await expect(page.locator('.pref-active')).toHaveText('当前工作区')
+  await expect(header).toHaveText(expected)
+  await expect(page.getByText('返回交易台')).toHaveCount(0)
+  await page.getByRole('button', { name: '软件更新', exact: true }).click()
+  await expect(page.locator('.pref-product')).toContainText('QuantXZeMo')
+  await shot(page, 'settings-integrated')
+  await header.nth(2).click()
+  await expect(page.locator('#profile-list')).toBeVisible()
+  await expect(page.locator('#utility-panel')).toBeHidden()
+  await page.locator('#copy-profile').click()
+  await page.locator('#p-name').fill('打开设置后保留这个草稿')
+  await trigger.click()
+  await menu.getByText('账号设置').click()
+  await expect(page.locator('.pref-active')).toBeVisible()
+  await header.nth(2).click()
+  await expect(page.locator('#p-name')).toHaveValue('打开设置后保留这个草稿')
+  await expect(page.locator('#profile-history')).toBeDisabled()
+  await page.goto(base + '/lab/#settings')
+  await expect(page).toHaveURL(base + '/#settings')
+  await expect(page.locator('.pref-active')).toBeVisible()
+  await page.setViewportSize({ width: 390, height: 820 })
+  await fits(page)
+  await page.locator('#nav-open').click()
+  await trigger.click()
+  await expect(menu).toBeVisible()
+  await shot(page, 'user-popover-mobile')
+  await menu.locator('#workspace-user-gate').click()
+  await expect(page.locator('#nav-drawer')).toBeHidden()
+  await shot(page, 'settings-integrated-mobile')
+  await page.setViewportSize({ width: 1440, height: 960 })
+  await page.goto(base + '/research/')
+  await expect(trigger).toContainText('工作台')
+  await trigger.click()
+  await expect(menu).toBeVisible()
+  await menu.locator('#workspace-user-gate').click()
+  await expect(page).toHaveURL(base + '/#settings')
+  await expect(page.locator('.pref-active')).toBeVisible()
+  expect(errors).toEqual([])
+})
+
 test('退出工作台时同时清空回测、研究工具与后退历史', async ({ page, context }) => {
   const errors = await register(page)
   const research = await context.newPage()
@@ -66,17 +128,63 @@ test('退出工作台时同时清空回测、研究工具与后退历史', async
   await expect(research.locator('#profile option')).toHaveCount(14)
   await expect(research.locator('#profile option[value^="SQ15-"]')).toHaveCount(0)
   await lab.goto(base + '/lab/#strategies')
-  await expect(lab.getByLabel('策略名称')).toBeVisible()
+  await expect(lab).toHaveURL(base + '/#strategies')
+  await expect(lab.locator('#copy-profile')).toBeVisible()
   await page.locator('#workspace-user-open').click()
   await page.locator('#workspace-user-logout').click()
   await expect(page.locator('#workspace-user-form')).toBeVisible()
-  await expect(lab.locator('.login-form')).toBeVisible()
+  await expect(lab.locator('#workspace-user-form')).toBeVisible()
   await expect(lab.locator('.studio')).toHaveCount(0)
   await expect(research.locator('#workspace-user-form')).toBeVisible()
   await research.goBack()
   await expect(research.locator('#workspace-user-form')).toBeVisible()
   await expect(research.locator('#copy-profile')).toBeHidden()
   expect((await page.request.get(base + '/api/desk/accounts')).status()).toBe(401)
+  expect(errors).toEqual([])
+})
+
+test('单策略版本历史可导出和复制，保留资金和保证金模式且不恢复整库', async ({ page }) => {
+  const errors = await register(page)
+  await page.goto(base + '/#strategies')
+  const profiles = async () => (await page.request.get(base + '/api/desk/profiles')).json()
+  const download = async (selector: string) => {
+    const next = page.waitForEvent('download')
+    await page.locator(selector).click()
+    const file = await next
+    const stream = await file.createReadStream()
+    let json = ''
+    stream.setEncoding('utf8')
+    for await (const chunk of stream) json += chunk
+    return JSON.parse(json).profile
+  }
+  await expect(page.locator('#p-id')).toHaveValue('A3-1')
+  const stored = (catalog: { factor_profiles: { id: string }[] }) =>
+    catalog.factor_profiles.find((p) => p.id === 'A3-1')
+  const initial = stored(await profiles())
+  expect(await download('#export-profile')).toEqual(initial)
+  await page.locator('[aria-controls="strategy-step-4"]').first().click()
+  await page.locator('#bitget-margin-mode').selectOption('crossed')
+  await page.locator('#save-profile').click()
+  await expect(page.locator('#profile-message')).toContainText('已保存')
+  const saved = await profiles()
+  expect(stored(saved)).toMatchObject({ bitget_margin_mode: 'crossed' })
+  expect(await download('#export-profile')).toEqual(stored(saved))
+  await page.locator('#profile-history').click()
+  await expect(page.locator('#profile-versions li')).toHaveCount(2)
+  expect(await download('#profile-versions [aria-label="导出 v0"]')).toEqual(initial)
+  expect(await download('#profile-versions [aria-label="导出 v1"]')).toEqual(stored(saved))
+  await shot(page, 'strategy-history')
+  await page.setViewportSize({ width: 360, height: 790 })
+  await fits(page)
+  await shot(page, 'strategy-history-mobile')
+  await page.locator('#profile-versions [aria-label="复制为新策略 v0"]').click()
+  await expect(page.locator('#profile-history-dialog')).toBeHidden()
+  await expect(page.locator('#profile-history')).toBeDisabled()
+  await expect(page.locator('#p-id')).toHaveValue('A3-1-2')
+  await expect(page.locator('#p-name')).toHaveValue(/副本$/)
+  await expect(page.locator('#bitget-margin-mode')).toHaveValue('isolated')
+  await fits(page)
+  expect(await profiles()).toEqual(saved)
   expect(errors).toEqual([])
 })
 
@@ -399,6 +507,74 @@ test('四平台五个账户分别补跑回测、批量启动和切换流水', as
   await expect(page.locator('#terminal-list-toggle')).toHaveAttribute('aria-expanded', 'false')
   await expect(page.locator('#qx-run-symbol')).toContainText('币安')
   await expect(page.locator('#terminal-account-error')).toBeEmpty()
+  expect(errors).toEqual([])
+})
+
+test('历史权益预设和手填只进入回测，已保存版本和草稿都保留原策略启动金额', async ({ page }) => {
+  const errors = await register(page)
+  const profiles = async () => (await page.request.get(base + '/api/desk/profiles')).json()
+  const catalog = await profiles()
+  const original = catalog.factor_profiles.find((p: { id: string }) => p.id === 'A3-1')
+  expect(catalog.research_defaults['A3-1'].initial_usdt).toBe(10)
+  const originalBudget = original.rules.replay.capital_usdt
+  expect(originalBudget).toBeGreaterThan(0)
+  const preview = async () =>
+    (
+      await page.request.post(base + '/api/desk/runner/preview', {
+        headers: { 'X-QuantXZeMo': '1', 'X-Quant-Tape': 'sample', 'X-Quant-Page': 'terminal' },
+        data: {
+          strategy_id: 'A3-1',
+          revision: catalog.revision,
+          symbol: 'ETH_USDT',
+          sample_seconds: 60,
+          source: 'sample',
+        },
+      })
+    ).json()
+  const open = async () => {
+    await page.goto(base + '/#strategies')
+    await expect(page.locator('#p-id')).toHaveValue('A3-1')
+    await page.locator('[aria-controls="strategy-step-5"]').first().click()
+  }
+  // Keep even the unsaved draft local to this isolated workspace.
+  await open()
+  const budget = page.locator('#history-capital')
+  const picks = page.locator('#history-equity button')
+  await expect(budget).toHaveValue('10')
+  await expect(picks).toHaveText(['10', '50', '100', '500', '1,000'])
+  await page.locator('#history-equity [data-capital="100"]').click()
+  await expect(budget).toHaveValue('100')
+  await expect(picks.nth(2)).toHaveAttribute('aria-pressed', 'true')
+  await shot(page, 'history-capital')
+  await budget.fill('0')
+  await page.locator('#strategy-date-replay').click()
+  await expect(budget).toBeFocused()
+  await budget.fill('37.25')
+  await expect(page.locator('#history-equity [aria-pressed="true"]')).toHaveCount(0)
+  await page.setViewportSize({ width: 390, height: 820 })
+  await fits(page)
+  await shot(page, 'history-capital-mobile')
+  await page.setViewportSize({ width: 1440, height: 960 })
+  const request = page.waitForRequest(
+    (r) =>
+      r.url().endsWith('/desk/backtest') && r.postDataJSON().research_settings?.initial_usdt === 37.25,
+  )
+  await page.locator('#strategy-date-replay').click()
+  await expect(page.locator('#bt-capital')).toHaveValue('37.25')
+  expect((await request).postDataJSON().research_settings.initial_usdt).toBe(37.25)
+  await open()
+  await expect(budget).toHaveValue('10')
+  await page.locator('[aria-controls="strategy-step-4"]').first().click()
+  await page.locator('#bitget-margin-mode').selectOption('crossed')
+  await page.locator('#strategy-next').click()
+  await page.locator('#history-equity [data-capital="100"]').click()
+  const popup = page.waitForEvent('popup')
+  await page.locator('#strategy-date-replay').click()
+  const draft = await popup
+  await expect(draft.locator('#bt-capital')).toHaveValue('100')
+  await draft.close()
+  expect((await preview()).result.capital).toBe(originalBudget)
+  expect(await profiles()).toEqual(catalog)
   expect(errors).toEqual([])
 })
 
@@ -1005,6 +1181,86 @@ test('空账户新建模拟可一步启动，暂停后再新建不带入旧账�
   expect(errors).toEqual([])
 })
 
+test('盘中窗口进度和真实错误分开展示，恢复后显示逐笔评估间隔', async ({ page }) => {
+  const errors = await register(page)
+  const raw = await (await page.request.get(base + '/api/desk/runners')).json()
+  const a = {
+    id: 'paper-feed',
+    exchange: 'bitget',
+    environment: 'paper',
+    label: '逐笔验证',
+    revision: 1,
+  }
+  const record = {
+    account_id: a.id,
+    id: 'direct-' + 'a'.repeat(32),
+    name: 'A3-1 · ETH 双向',
+    profile_id: 'A3-1',
+    exchange: 'bitget',
+    symbol: 'ETH_USDT',
+    source: 'sample',
+    sample_seconds: 60,
+    evaluation_ms: 200,
+    direct: true,
+  }
+  const task = {
+    account_id: a.id,
+    id: '8'.repeat(32),
+    job_id: record.id,
+    direct: true,
+    follow: true,
+    remote: false,
+    symbol: record.symbol,
+    state: 'running',
+    generation: 1,
+    feed_state: 'connecting',
+    error: '',
+  }
+  await page.route('**/api/desk/job?id=' + record.id, (route) =>
+    route.fulfill({
+      json: {
+        ...record,
+        profile: { id: 'A3-1', name: record.name },
+        result: { capital: 10, leverage: 150, position_mode: 'dual' },
+      },
+    }),
+  )
+  await page.route('**/api/desk/runners**', (route) => {
+    const q = new URL(route.request().url()).searchParams
+    return route.fulfill({
+      json: {
+        ...raw,
+        accounts: [a],
+        tasks: [task],
+        direct_runs: [record],
+        selected_task: q.get('task_id') === task.id ? task.id : null,
+      },
+    })
+  })
+  await page.goto(base + '/#run')
+  await page.locator('.rail-task-link').click()
+  const summary = page.locator('#qx-run-summary [data-feed]')
+  for (const [phase, label] of [
+    ['connecting', '连接中'],
+    ['aligning', '补齐中'],
+    ['idle', '待成交'],
+    ['streaming', '逐笔 200 ms'],
+  ]) {
+    task.feed_state = phase
+    await expect(summary).toContainText(label)
+    await expect(page.locator('#terminal-feedback')).not.toContainText('收盘评估')
+    if (phase === 'aligning') await expect(summary).toHaveAttribute('title', /收盘/)
+  }
+  await shot(page, 'feed-running')
+  await page.setViewportSize({ width: 390, height: 820 })
+  await fits(page)
+  await shot(page, 'feed-running-mobile')
+  task.error = '行情缺口仍未恢复'
+  await expect(page.locator('#terminal-feedback')).toHaveText(task.error)
+  await expect(summary).toHaveCount(0)
+  expect(errors).toEqual([])
+})
+
 test('异常任务可从总览与账户列表移除，切换时保留账户顺序和滚动位置', async ({ page }) => {
   const errors = await register(page)
   const raw = await (await page.request.get(base + '/api/desk/runners')).json()
@@ -1210,11 +1466,30 @@ test('同一策略逐平台检查公开杠杆范围，仅标出冲突账户，�
   await expect(page.locator('#batch-submit')).toBeEnabled()
   await expect(first.locator('.batch-leverage-range')).not.toHaveClass(/conflict/)
   await expect(second.locator('input[type=number]').nth(1)).toHaveValue('200')
+  const amount = first.locator('input[type=number]').first()
+  const secondAmount = second.locator('input[type=number]').first()
+  const original = await amount.inputValue()
+  await expect(first.locator('.batch-funds')).toHaveText('可用 920 USDT')
+  await secondAmount.fill('920')
+  await amount.fill('920.01')
+  await expect(amount).toHaveAttribute('aria-invalid', 'true')
+  await expect(secondAmount).toHaveAttribute('aria-invalid', 'false')
+  await expect(first.locator('.batch-funds')).toHaveClass(/conflict/)
+  await expect(first.locator('.batch-funds')).toContainText('可用 920 USDT · 预算超限')
+  await expect(page.locator('#batch-submit')).toBeDisabled()
+  await shot(page, 'balance-guard')
+  await amount.fill('920')
+  await expect(amount).toHaveAttribute('aria-invalid', 'false')
+  await expect(page.locator('#batch-submit')).toBeEnabled()
+  await amount.fill('921')
   await input.fill('151')
+  await expect(input).toHaveAttribute('aria-invalid', 'true')
+  await expect(amount).toHaveValue('921')
   await expect(page.locator('#batch-submit')).toBeDisabled()
   await page.setViewportSize({ width: 390, height: 820 })
   await fits(page)
   await shot(page, 'leverage-guard-mobile')
+  await expect(amount).toHaveAttribute('aria-invalid', 'true')
   await first.locator('input[type=checkbox]').uncheck()
   await expect(page.locator('#batch-submit')).toBeEnabled()
   expect(prepared).toBe(0)
@@ -1228,6 +1503,7 @@ test('同一策略逐平台检查公开杠杆范围，仅标出冲突账户，�
   await page.locator('#terminal-task-control').click()
   await expect(page.locator('#batch-profile')).toHaveValue('direct')
   await expect(page.locator('#batch-evaluation')).toHaveValue('20')
+  await expect(amount).toHaveValue(original)
   await expect(first.locator('.bitget-setting')).toContainText('全仓')
   await page.locator('#batch-profile').selectOption(previous.id)
   await expect(first.locator('.bitget-setting')).toContainText('逐仓')

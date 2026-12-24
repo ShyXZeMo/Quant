@@ -220,19 +220,18 @@ function renderRules(){
     const n=2022*12+11+i,year=Math.floor(n/12),month=n%12+1;
     months.push([year*100+month,year+"-"+String(month).padStart(2,"0")]);
   }
-  const options=el("div",undefined,"field-grid three");
+  const options=el("div",undefined,"field-grid two");
   const dates=m.replay;
   function historyField(label,key,items,initial){
     const field=ruleSelect(label,items,dates[key]??initial,value=>{
       Object.assign(dates,{start_month:dates.start_month??202212,end_month:dates.end_month??202611,
-        normalized:dates.normalized??false,[key]:key==="normalized"?value==="true":Number(value)});
+        [key]:Number(value)});
       ruleChanged(false);
     });
     field.dataset.ruleField=key;
     return ruleField(label,field);
   }
-  options.append(historyField("回测开始月 · UTC","start_month",months,202212),historyField("结束月 · 含当月","end_month",months,202611),
-    historyField("历史期初权益","normalized",[[false,"配置值 · "+fmt(dates.capital_usdt,4)+" USDT"],[true,"归一化 · 100 USDT"]],false));
+  options.append(historyField("回测开始月 · UTC","start_month",months,202212),historyField("结束月 · 含当月","end_month",months,202611));
   history.replaceChildren(options);
   renderRuleFacts();
 }

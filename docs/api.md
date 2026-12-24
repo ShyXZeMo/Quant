@@ -52,7 +52,8 @@
 | GET /profiles | 当前策略库、指标、分组和 revision，可加 revision 查询旧版 |
 | POST /profiles/save | revision、profile，可传 create_only。/profiles/a3/save 为相同入口 |
 | POST /profiles/activate、/profiles/delete | revision、id。/profiles/a3/delete 为删除别名 |
-| GET /profiles/versions | 最近 100 个版本及内置版本 0 |
+| GET /profiles/versions | 最近 100 个整库版本及内置版本 0 |
+| GET /profiles/versions?strategy_id=A3-1 | 在当前工作区的最近 100 个整库记录中，合并同一策略连续相同的快照，另列内置版本。返回 `revision`、`name` 和保存时间 `created`。`boundary=true` 表示窗口最早的快照，其原始保存时间可能更早。按 `GET /profiles?revision=N` 读取相应快照 |
 | POST /profiles/restore | revision、target，将原版本内容存成新版本 |
 | POST /indicators/save | revision、indicator_catalog、factor_groups，可带 renames 映射 |
 | POST /indicator-series | indicator_library、interval、bars，可选 offset。每根为 [开盘秒,开,高,低,收,量] |
@@ -64,7 +65,7 @@
 | GET /events、POST /events/refresh | 读取事件与资讯、刷新公开资讯 |
 | POST /event-study | 使用历史事件因子做分时间段研究 |
 | POST /range | 按策略、合约、平台和采样解析全部可用历史。与 /backtest 共用策略参数，返回 UTC 起止边界，不生成回测 |
-| POST /backtest | 传已保存的 strategy_id 和 revision，或一份 profile 草稿，另传 symbol、start、end、exchange、sample_seconds、research_settings。all_history 为 true 时由服务端计算开始时刻，lookup_only 只查报告，prefer_existing 优先复用 |
+| POST /backtest | 传已保存的 strategy_id 和 revision，或一份 profile 草稿，另传 symbol、start、end、exchange、sample_seconds、research_settings。新回测缺省 research_settings.initial_usdt 时按 10 USDT 计算，不修改策略或既有任务。all_history 为 true 时由服务端计算开始时刻，lookup_only 只查报告，prefer_existing 优先复用 |
 | POST /follow | 传 /backtest 的策略和区间参数，显式启动后台自动回测。仅支持 public 和 sample，不能传 lookup_only=true。返回任务状态，id 为首轮报告编号 |
 | GET /follows | 列出当前工作区持续更新和暂停的任务，列表字段 follows。只读，不会创建任务 |
 | GET /follow?id=ID | 返回 follow。首轮完成后另含动态结果 job，job.follow_id 等于 ID，job.id 固定这次读取的收盘时刻，供依据分页查询 |
@@ -79,10 +80,10 @@
 | POST /accounts/remove、/accounts/verify | id、revision。核验会调用外部账户接口 |
 | POST /runner/preview | 传 strategy_id、revision、symbol、sample_seconds、source（public 或 sample），可选 evaluation_ms（20 或 200，仅用于公开盘中策略），读取已保存策略的参数，不读取私有账户 |
 | GET /runner/limits | 按 `exchange` 和 `symbol` 查询主网公开的合约杠杆范围。返回 `exchange`、`symbol` 和 `limits`（整数 `min`、`max`）。`limits=null` 表示没有统一公开范围，须按账户档位核验。该接口不读取私有账户 |
-| POST /runner/prepare | 从报告启动传 job_id，直接运行传 direct 对象（字段同 preview），另传 targets。每户传 account_id、revision，可加 initial_usdt、leverage、max_notional_usdt、fixed_notional_usdt。返回每户的 job_id。直接启动的编号以 direct- 开头，绑定账户版本，使用该编号启动时必须传对应账户和 follow=true。主网逐户检查最终杠杆，有一户超出合约范围时整批不创建。本步不启动交易 |
+| POST /runner/prepare | 从报告启动传 job_id，直接运行传 direct 对象（字段同 preview），另传 targets。每户传 account_id、revision，可加 initial_usdt、leverage、max_notional_usdt、fixed_notional_usdt。返回每户的 job_id。直接启动的编号以 direct- 开头，绑定账户版本，使用该编号启动时必须传对应账户和 follow=true。按报告准备交易所账户时，缺省预算采用 result.strategy_capital 所指的原策略资金。本地固定回放沿用报告的 result.capital。交易所账户逐户检查可用余额，主网还检查最终杠杆，有一户超限时整批不创建。本步不启动交易 |
 | POST /runner/review | 所有者核对实盘时提交 targets，每项为 account_id、revision、job_id、follow。返回 180 秒内一次有效的 review_id，绑定当前登录会话和完整目标列表，此时没有交易任务 |
 | POST /runner/start、/runner/batch | 单户传 job_id、account_id、revision、follow，批量时包在 targets 数组。未指定账户的单户请求使用本地模拟。外部账户要求核验与确认。主网实盘必须走 batch，携带 review_id，无需输入逐户确认文字，任一项不匹配则整批不启动 |
-| GET /runners | 以 task_id 选中运行任务，也可按 job_id 定位。direct_runs 提供直接任务的策略和账户摘要。reports 中的 matches_current 表示报告策略快照与当前库中的同编号策略是否相同。before 查看更早流水。同一报告可以对应多个任务，推荐使用 task_id。同账户、策略、合约隐藏被后续任务替代的异常记录，运行和待对账仍可见 |
+| GET /runners | 以 task_id 选中运行任务，也可按 job_id 定位。direct_runs 提供直接任务的策略和账户摘要。reports 中的 matches_current 表示报告策略快照与当前库中的同编号策略是否相同。before 查看更早流水。同一报告可以对应多个任务，推荐使用 task_id。同账户、策略、合约隐藏被后续任务替代的异常记录，运行和待对账仍可见。盘中任务的 feed_state 可为 connecting、aligning、idle、streaming。其他任务可为空。任务异常单独读取 error |
 | POST /runner/stop | 传 task_id、generation，避免过时页面停止重启后的任务。外部账户进入待对账 |
 | POST /runner/remove | 传 task_id、generation。只允许所有者移除当前代次的 stopped 或无委托记录的 failed 任务。历史执行流水不变 |
 | POST /runner/reconcile | 传 task_id、generation 和人工核对确认。服务端重新核对账户身份、空仓和挂单 |

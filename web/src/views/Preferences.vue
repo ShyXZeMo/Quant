@@ -14,8 +14,7 @@ import {
   RefreshCw,
 } from '@lucide/vue'
 import { api, notify } from '../api'
-import { endSession, user, writable, engineVersion } from '../workspace'
-import { dirty } from '../studio'
+import { endSession, user, writable, engineVersion, hasDeskEdits } from '../workspace'
 import type { Space } from '../types'
 
 import SoftwareUpdate from './SoftwareUpdate.vue'
@@ -42,7 +41,7 @@ async function load() {
   viewers.value = names
 }
 function canLeave() {
-  return !dirty.value || window.confirm('切换工作区或退出登录将丢失未保存的修改。确定继续吗？')
+  return !hasDeskEdits() || window.confirm('切换工作区或退出登录将丢失未保存的修改。确定继续吗？')
 }
 async function share(name: string, grant: boolean) {
   if (!grant && !window.confirm('撤销「' + name + '」的只读访问权限？')) return

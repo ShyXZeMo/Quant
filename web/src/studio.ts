@@ -31,6 +31,9 @@ export const matchesSaved = computed(
     JSON.stringify(includesSetup.value ? current.value : current.value.strategy) === savedText.value,
 )
 export const dirty = computed(() => !!current.value && JSON.stringify(current.value) !== lastDraft.value)
+document.addEventListener('qx:unsaved', (event) => {
+  if (dirty.value || working.value) event.preventDefault()
+})
 export const emptyGroup = (): Group => ({ mode: 'all', threshold: 1, rows: [] })
 export function newId() {
   return 's-' + crypto.getRandomValues(new Uint32Array(2)).join('-')
@@ -55,10 +58,10 @@ function begin(job: Job, revision = 0, draft = 0, published?: Job | Strategy, wa
   draftRevision.value = draft
   lastDraft.value = JSON.stringify(job)
   notes.value = warnings
-  go('editor')
+  go('templates')
 }
 function replaceCurrent() {
-  return !dirty.value || window.confirm('当前有未保存的修改。确定放弃并切换策略吗？')
+  return !dirty.value || window.confirm('当前有未保存的修改。确定放弃并切换模板吗？')
 }
 export function template(job: Job) {
   if (!replaceCurrent()) return

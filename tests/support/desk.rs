@@ -155,10 +155,54 @@ async fn launch_options_compare_the_actual_profile_not_the_global_revision() -> 
         true,
     )
     .await;
+    let history = format!(
+        "profiles/versions?strategy_id={}",
+        strategy["id"].as_str().unwrap()
+    );
+    let versions = read(&app, &user, &history).await;
+    assert_eq!(versions.as_array().unwrap().len(), 2);
+    assert_eq!(versions[0]["revision"], 2);
+    assert_eq!(versions[1]["revision"], 0);
+    let (other, _) = account(&app, "separate-history").await;
+    assert_eq!(read(&app, &other, &history).await, json!([versions[1]]));
     let old = read(&app, &user, &path).await;
     assert_eq!(old["reports"][0]["id"], id);
     assert_eq!(old["reports"][0]["matches_current"], false);
     assert!(old["tasks"].as_array().unwrap().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn history_amount_is_per_request_and_does_not_replace_launch_capital() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let db = Store::open(root.path()).await?;
+    let app = api::router(db.clone(), root.path().join("web"));
+    let (who, _) = account(&app, "history-equity").await;
+    let catalog = read(&app, &who, "profiles").await;
+    let strategy = catalog["factor_profiles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "A3-1")
+        .unwrap();
+    let original = &strategy["rules"]["replay"]["capital_usdt"];
+    let default_id = report(&app, &db, &who, strategy.clone()).await;
+    let request = json!({"symbol":"ETH_USDT","profile":strategy,"start":"2025-01-01","end":"2025-01-02",
+        "sample_seconds":60,"research_settings":{"initial_usdt":37.25}});
+    let job = post(&app, &who, "backtest", request, true).await;
+    let custom_id = job["id"].as_str().unwrap();
+    assert_ne!(default_id, custom_id);
+    assert!(jobs::once(&db).await?);
+    for (id, capital) in [(default_id.as_str(), 10.), (custom_id, 37.25)] {
+        let entry = read(&app, &who, &format!("job?id={id}")).await;
+        assert_eq!(entry["result"]["capital"], capital);
+        assert_eq!(&entry["result"]["strategy_capital"], original);
+        assert_eq!(
+            &entry["profile"]["rules"]["replay"]["capital_usdt"],
+            original
+        );
+    }
+    assert_eq!(read(&app, &who, "profiles").await, catalog);
     Ok(())
 }
 

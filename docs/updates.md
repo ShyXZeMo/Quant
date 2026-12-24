@@ -32,7 +32,7 @@ python tools/updates.py --notes "本次改动摘要"
 仅修改前端时，先在 `web` 目录运行 `npm run build`。保持 Rust 引擎版本不变，在项目根目录引用上一次已签名清单，生成更高的网页版本。例如
 
 ```sh
-python tools/updates.py --version 0.3.16 --previous dist/updates/v0.3.15/quantxzemo-update.json --notes "改善图表交互"
+python tools/updates.py --version 0.3.17 --previous dist/updates/v0.3.16/quantxzemo-update.json --notes "改善图表交互"
 ```
 
 将 `dist/updates/v<版本>/` 中的文件作为对应 `v<版本>` GitHub Release 的附件。先上传完成再设为最新稳定版。仅更新网页时只生成网页资源和签名清单，保留上一引擎版本的附件，供跨版本升级使用。下一次引擎版本必须高于所有已发布网页版本。不要覆盖已发布的版本号。

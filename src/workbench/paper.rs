@@ -34,6 +34,8 @@ pub struct Task {
     pub follow: bool,
     pub touched: i64,
     pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub feed_state: Option<String>,
 }
 
 /// One list for the desk, its direct-run picker and MCP. Rank before applying
@@ -100,6 +102,18 @@ impl Task {
         state: &str,
         error: Option<String>,
     ) -> Result<bool> {
+        self.progress(db, state, error, None).await
+    }
+    pub(super) async fn feed(&self, db: &Store, phase: Option<&str>) -> Result<bool> {
+        self.progress(db, "running", None, phase).await
+    }
+    async fn progress(
+        &self,
+        db: &Store,
+        state: &str,
+        error: Option<String>,
+        phase: Option<&str>,
+    ) -> Result<bool> {
         let _guard = db.execution_guard().await?;
         let state = if state == "failed"
             && sqlx::query_scalar::<_, bool>(
@@ -113,8 +127,8 @@ impl Task {
         } else {
             state
         };
-        let changed=sqlx::query("UPDATE desk_tasks SET touched=unixepoch(),state=?,error=? WHERE workspace=? AND id=? AND generation=? AND state IN ('starting','running')")
-            .bind(state).bind(error).bind(&self.workspace).bind(&self.id).bind(self.generation).execute(&db.app).await?;
+        let changed=sqlx::query("UPDATE desk_tasks SET touched=unixepoch(),state=?,error=?,feed_state=? WHERE workspace=? AND id=? AND generation=? AND state IN ('starting','running')")
+            .bind(state).bind(error).bind(phase).bind(&self.workspace).bind(&self.id).bind(self.generation).execute(&db.app).await?;
         Ok(changed.rows_affected() == 1)
     }
     pub(super) async fn run(&self, db: &Store) -> Result<()> {
@@ -215,10 +229,7 @@ impl Task {
         let step = i64::from(stream.job().data.interval_secs);
         let mut clock = Clock::new(&stream.job().instrument, &run, &stream.job().strategy)?;
         let mut notice = clock.notice(stream.last());
-        if !self
-            .status(db, "running", notice.map(str::to_owned))
-            .await?
-        {
+        if !self.feed(db, notice).await? {
             return Ok(());
         }
         let mut tries = 0u64;
@@ -233,10 +244,7 @@ impl Task {
                 let current = clock.notice(cursor);
                 if tries == 0 && current != notice {
                     notice = current;
-                    if !self
-                        .status(db, "running", notice.map(str::to_owned))
-                        .await?
-                    {
+                    if !self.feed(db, notice).await? {
                         return Ok(());
                     }
                 }
@@ -313,10 +321,7 @@ impl Task {
             }
             tries = 0;
             notice = clock.notice(stream.last());
-            if !self
-                .status(db, "running", notice.map(str::to_owned))
-                .await?
-            {
+            if !self.feed(db, notice).await? {
                 return Ok(());
             }
         }

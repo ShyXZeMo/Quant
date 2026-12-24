@@ -103,6 +103,19 @@ pub(super) fn authorize(account: &Account, target: &Start, run: &Research) -> Re
     Ok(())
 }
 
+pub(super) fn check_budget(account: &Account, capital: f64) -> Result<()> {
+    let snapshot = &account.snapshot.as_ref().context("请先核验交易所账户")?.0;
+    let available = snapshot["available"]
+        .as_f64()
+        .context("账户可用余额未更新，请刷新核验")?;
+    ensure!(
+        capital <= available,
+        "{} 的本次资金预算超出可用 USDT 余额，请调整该账户预算或刷新核验",
+        account.label
+    );
+    Ok(())
+}
+
 pub(super) fn validate(account: &Account, target: &Start, run: &Research) -> Result<()> {
     ensure!(
         target.follow && run.source == "public",
@@ -117,12 +130,7 @@ pub(super) fn validate(account: &Account, target: &Start, run: &Research) -> Res
         "账户核验已过期，请刷新"
     );
     let (plan, sim) = run.compile()?;
-    ensure!(
-        snapshot["available"]
-            .as_f64()
-            .is_some_and(|v| v >= sim.capital),
-        "可用 USDT 少于任务分配资金"
-    );
+    check_budget(account, sim.capital)?;
     PositionMode::required(plan.strategy.hedge)
         .check(snapshot["mode"].as_str().unwrap_or_default())?;
     if let Some(reason) = strategy_block(&plan.strategy) {
@@ -215,7 +223,7 @@ pub async fn reconcile(db: &Store, a: &Access, q: Review) -> Result<Task> {
     api.verify_flat_orders().await?;
     save_snapshot(db, a, &account, &id, &snapshot).await?;
     let _guard = db.write_guard()?;
-    sqlx::query_as("UPDATE desk_tasks SET state='stopped',generation=generation+1,touched=unixepoch(),error='已人工核对，原始回执保留'
+    sqlx::query_as("UPDATE desk_tasks SET state='stopped',feed_state=NULL,generation=generation+1,touched=unixepoch(),error='已人工核对，原始回执保留'
         WHERE workspace=? AND id=? AND generation=? AND state='reconcile' RETURNING *")
         .bind(&a.workspace).bind(&q.task_id).bind(q.generation).fetch_optional(&db.app).await?.context("任务状态已变化")
 }

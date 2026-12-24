@@ -4,12 +4,28 @@ use super::{Feed, Venue, number};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
-#[derive(Clone, Copy, Debug)]
+mod bitget;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Print {
     pub id: u64,
     pub ms: i64,
     pub price: f64,
     pub volume: f64,
+}
+
+impl Print {
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            (1_500_000_000_000..253_402_300_799_000).contains(&self.ms)
+                && self.id > 0
+                && (1e-12..=1e12).contains(&self.price)
+                && self.volume > 0.
+                && self.volume <= 1e20,
+            "逐笔成交数据无效"
+        );
+        Ok(())
+    }
 }
 
 fn integer(v: &Value) -> Result<u64> {
@@ -107,20 +123,14 @@ impl Feed {
             let size = number(&r[v])?;
             ensure!(self.venue == Venue::Gate || size > 0., "成交数量无效");
             let volume = size.abs() * unit;
-            ensure!(
-                (1_500_000_000_000..253_402_300_799_000).contains(&ms)
-                    && id > 0
-                    && (1e-12..=1e12).contains(&price)
-                    && volume > 0.
-                    && volume <= 1e20,
-                "逐笔成交数据无效"
-            );
-            out.push(Print {
+            let trade = Print {
                 id,
                 ms,
                 price,
                 volume,
-            });
+            };
+            trade.validate()?;
+            out.push(trade);
         }
         out.sort_unstable_by_key(|p| (p.ms, p.id));
         Ok(out)

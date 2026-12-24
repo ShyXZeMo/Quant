@@ -36,6 +36,19 @@ python tools/binding_check.py --binary target/debug/quantxzemo --web web/dist
 - 只读、研究、共享工作区不允许实盘启停。校验过期、签名不符、参数变动、撤销授权和重放均被拒绝。浏览器回归覆盖登录、跨工作区隔离、一次性绑定与版本设置。
 - 自动回测固定初始起点，比较多次追加与一次完整回放。检查退出网页后继续推进、进程重启恢复、输入归档复用和任务取消。
 
+### 账号菜单与版本历史
+
+- 从交易总览和回测研究点用户名，核对只有账号设置、退出登录两个操作，桌面与手机都可以在原导航进入设置、策略工作台与交易运行。复核旧书签转到同一界面，账号设置可以检查更新。
+- 在隔离工作区只修改 A3-1 的保证金模式。分别下载内置配置和保存后的版本，比对完整 JSON。复制内置版本后核对新 ID、原保证金模式、策略库版本和运行任务没有改变。切换策略、变更其他策略不会生成当前策略的重复记录。
+- 分别验证个人工作区和只读工作区。访问其他账号的同名策略不得返回私有版本。
+
+### 回测权益、账户限额与逐笔恢复
+
+- 用隔离工作区分别提交未指定资金和自定义 37.25 USDT 的回测。核对结果为 10 和 37.25，策略库版本、原始启动金额、旧报告保持不变。
+- 用两份本地账户快照模拟可用余额 920 USDT。输入 920 和 920.01，核对仅第二户标红，既不截断金额也不提交启动。再同时触发杠杆超限，检查桌面和手机布局。
+- 重放时间略快、相同毫秒多笔、重复、乱序、断线以及委托回执抵达前的成交。检查尚未到时的价格无法提前使用，停止推送后到时仍能处理最后一笔，同一价格事件不重复评估。
+- 可选联网检查 `cargo test --locked --lib workbench::ticks::tests::public_streams -- --ignored --nocapture` 只订阅四个平台的公开成交。需观测跨分钟行为时，使用独立工作区的本地模拟账户和公开行情，观察至少三分钟，检查盘中与收盘策略的评估时间。
+
 ### 最小手算
 
 在发布目录运行。Windows 把 `./quantxzemo` 换为 `.\QuantXZeMo.exe`。首次运行请使用不存在的输出路径。
@@ -68,9 +81,9 @@ Windows x64 在构建后运行
 
 ```powershell
 python tools/package.py windows
-python tools/smoke.py dist/QuantXZeMo-Windows-x64-v0.3.15
-python tools/runner_check.py --binary dist/QuantXZeMo-Windows-x64-v0.3.15/QuantXZeMo.exe
-python tools/restart_check.py dist/QuantXZeMo-Windows-x64-v0.3.15
+python tools/smoke.py dist/QuantXZeMo-Windows-x64-v0.3.16
+python tools/runner_check.py --binary dist/QuantXZeMo-Windows-x64-v0.3.16/QuantXZeMo.exe
+python tools/restart_check.py dist/QuantXZeMo-Windows-x64-v0.3.16
 ```
 
 Linux x64 安装目标工具链和 musl 编译工具后运行
@@ -79,7 +92,7 @@ Linux x64 安装目标工具链和 musl 编译工具后运行
 rustup target add x86_64-unknown-linux-musl
 cargo build --release --locked --target x86_64-unknown-linux-musl
 python tools/package.py linux
-python tools/smoke.py dist/QuantXZeMo-Linux-x64-v0.3.15
+python tools/smoke.py dist/QuantXZeMo-Linux-x64-v0.3.16
 ```
 
 对比外部 SHA-256 与包内 `SHA256SUMS`。解压源码到新目录，再次构建，检查编译时依赖、静态资源和相对链接。跨版本测试可给 `tools/smoke.py` 追加 `--previous <旧版程序>`。签名与安装验证流程见[软件更新](updates.md)。模拟环境的回执不能证明真实交易所允许某个账户交易，也不能保证收益。

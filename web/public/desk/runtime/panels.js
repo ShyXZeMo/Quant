@@ -79,6 +79,19 @@ const QuantTerminal = (()=>{
     railKey=stamp;
     QuantAccounts.rail(m,callbacks,runLabel);
   }
+  function feedStatus(m){
+    const key=m.task?.feed_state;
+    if(m.task?.state!=="running"||!key||m.runnerOnline===false||m.task.error)return null;
+    const rate=m.job?.evaluation_ms,step=m.job?.sample_seconds,at=m.activity?.view?.last_ts;
+    const close=at&&step?"下次收盘 "+clock(at+step):"仍按基础 K 线收盘评估";
+    const state={
+      connecting:["连接中","正在连接逐笔行情 · "+close],
+      aligning:["补齐中","当前逐笔窗口不完整 · "+close],
+      idle:["待成交","等待新的逐笔成交 · "+close],
+      streaming:[rate?"逐笔 "+rate+" ms":"逐笔","按实时成交评估"+(rate?"，最短间隔 "+rate+" 毫秒":"")],
+    }[key];
+    return state?{key,label:state[0],detail:state[1]}:null;
+  }
   function config(m){
     const r=m.job?.result,t=m.task,p=m.profile;
     const name=p?.name||m.record?.name||"正在读取策略…";
@@ -97,8 +110,14 @@ const QuantTerminal = (()=>{
     selectStrategy.disabled=m.busy||choices.size<2;
     selectStrategy.style.setProperty("--name-width",Math.min(30,Math.max(8,Array.from(name).reduce((n,c)=>n+(c.charCodeAt(0)>255?1:.61),0)+2.6))+"em");
     txt("qx-run-symbol",[QuantDesk.platform(m.record?.exchange||QuantDesk.venue()),m.symbol,m.account?.label,m.account&&environment(m)].filter(Boolean).join(" · "));
-    const summary=!m.id||m.job?.direct?facts([["杠杆",num(r?.leverage??p?.rules?.leverage??p?.custom_position?.leverage)+"×"],["评估",m.job?.evaluation_ms?m.job.evaluation_ms+" ms":r?m.job.sample_seconds+" 秒":"启动时选"],["任务权益",num(m.activity?.point?.equity)],["成交",num(m.activity?.view?.fills)]]):facts([["杠杆",num(r?.leverage??p?.rules?.leverage??p?.custom_position?.leverage)+"×"],["收益率",pct(r?.return_pct,true)],
+    const feed=feedStatus(m);
+    const summary=!m.id||m.job?.direct||feed?facts([["杠杆",num(r?.leverage??p?.rules?.leverage??p?.custom_position?.leverage)+"×"],["评估",feed?.label||(m.job?.evaluation_ms?m.job.evaluation_ms+" ms":r?m.job.sample_seconds+" 秒":"启动时选")],["任务权益",num(m.activity?.point?.equity)],["成交",num(m.activity?.view?.fills)]]):facts([["杠杆",num(r?.leverage??p?.rules?.leverage??p?.custom_position?.leverage)+"×"],["收益率",pct(r?.return_pct,true)],
       ["最大回撤",pct(r?.max_drawdown_pct)],["成交",r?.fills??"—"]]);
+    if(feed){
+      const cell=summary.children[1];
+      cell.dataset.feed=feed.key;cell.title=feed.detail;
+      cell.lastElementChild.setAttribute("aria-label",feed.label+" · "+feed.detail);
+    }
     $("qx-run-summary").replaceChildren(...summary.children);
     const follow=$("qx-run-follow");
     const canFollow=!!r&&!m.job?.direct&&["public","sample"].includes(source);
@@ -281,7 +300,7 @@ const QuantTerminal = (()=>{
     const signals=getSignals(m);
     const s=signals.find(x=>key(x)===m.candidate)||signals[0],e=s?.evidence;
     const g=r?.rules||inputs(p).groups;
-    const status=runLabel(t),point=a?.point;
+    const status=runLabel(t),point=a?.point,feed=feedStatus(m);
     const sample=m.job?.evaluation_ms?m.job.evaluation_ms+" ms":r?m.job.sample_seconds+" 秒":"启动时选";
     const time=point?.ts||(!m.task?r?.end_ts:null);
     const current=!r?"data":m.active&&a?.view?.pending?"execution":t?"monitor":s?"signal":"regime";
@@ -290,7 +309,7 @@ const QuantTerminal = (()=>{
     const source=E.source(m.record?.source||QuantDesk.selected());
     const title=p?.name||"请选择策略";
     const body=m.job?.direct?facts([["交易合约",m.symbol],["基础 K 线",m.job.sample_seconds+" 秒"],
-      ["判断方式",m.job.evaluation_ms?"逐笔 · "+sample:m.job.timing==="close"?"收盘确认":"K 线采样"],
+      ["判断方式",feed?feed.detail:m.job.evaluation_ms?"逐笔 · "+sample:m.job.timing==="close"?"收盘确认":"K 线采样"],
       ["最新评估",clock(a?.requirements?.ts||time)],["最新价",num(a?.requirements?.price??point?.close)],["收盘样本",num(a?.view?.samples)]])
       :facts([["交易合约",m.symbol],["K 线周期",inputs(p).minutes?inputs(p).minutes+" 分钟":"—"],["采样",sample],
       ["数据行",num(r?.samples)],["起始 · 北京",clock(r?.start_ts)],["截止 · 北京",clock(r?.end_ts)],
@@ -329,7 +348,7 @@ const QuantTerminal = (()=>{
       positions(m),tools(m));
     stage("monitor",t?status:"回测结果",clock(time),
       facts([["初始资金",num(r.capital)],...(m.job.direct?[]:[["回测期末",num(r.ending)],["回测收益",pct(r.return_pct,true)],["最大回撤",pct(r.max_drawdown_pct)],
-        ["平仓胜率",pct(r.win_rate_pct)],["回测成交",r.fills+" 次"]]),["任务现金",num(point?.cash)],["任务权益",num(point?.equity)],
+        ["平仓胜率",pct(r.win_rate_pct)],["回测成交",r.fills+" 次"]]),...(feed?[["行情评估",feed.detail]]:[]),["任务现金",num(point?.cash)],["任务权益",num(point?.equity)],
         ["任务回撤",pct(point?.drawdown_pct)],["任务成交",num(a?.view?.fills)],["待成交",num(a?.view?.pending)],["最后同步",clock(t?.touched)]]),
       positions(m),t?.error?note(t.error):note(t?.remote?environment(m)+" · 任务账本按已确认回执计算。账户快照见交易总览。":t?.state==="finished"?"模拟现金、成交次数和多空手数与原始回测一致。":t?"本地模拟任务不向交易所发单。":"请选择执行账户并核对回测。"));
   }
@@ -369,7 +388,6 @@ const QuantTerminal = (()=>{
   function overview(m){
     if(!state.user)return;
     const r=m.job?.result,a=m.activity,p=a?.point,s=latest(m),view=a?.view;
-    txt("overview-run-state",m.task?(m.record?.name||"")+" · "+runLabel(m.task):m.id?"已完成回测 · 待启动":"待启动策略");
     txt("paper-title",m.task?environment(m)+" · "+(m.account?.label||m.symbol):"账户账本");
     txt("overview-account-tag",m.task?(m.account?.environment||(m.task.remote?"API":"paper")).toUpperCase():"未启动");
     $("account-open").hidden=state.readOnly;
@@ -394,7 +412,7 @@ const QuantTerminal = (()=>{
   }
   function render(m){
     rail(m);config(m);
-    const stamp=JSON.stringify([m.id,m.task?.id,m.job?.id,m.profile?.id,state.profiles?.revision,m.task?.state,m.task?.touched,m.activity?.view?.last_ts,m.activity?.requirements?.at_ms,m.activity?.view?.fills,m.more.length,m.candidate]);
+    const stamp=JSON.stringify([m.id,m.task?.id,m.job?.id,m.profile?.id,state.profiles?.revision,m.task?.state,m.task?.feed_state,m.task?.error,m.runnerOnline,m.task?.touched,m.activity?.view?.last_ts,m.activity?.requirements?.at_ms,m.activity?.view?.fills,m.more.length,m.candidate]);
     if(renderKey!==stamp){
       renderKey=stamp;flow(m);ledger(m);
     }

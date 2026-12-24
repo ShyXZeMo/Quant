@@ -1,20 +1,3 @@
-.run-shortcut {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 14px 20px;
-  margin-bottom: var(--gap);
-}
-.run-shortcut > div {
-  display: flex;
-  gap: 14px;
-  align-items: center;
-}
-.run-shortcut span {
-  color: var(--muted);
-  font-size: 12px;
-}
 .summary-band {
   padding: 20px 23px;
   margin-bottom: var(--gap);
@@ -25,7 +8,6 @@
 .summary-band p {
   margin-top: 10px;
 }
-.overview-grid,
 .terminal-grid {
   display: grid;
   grid-template-columns: minmax(0, 2.25fr) minmax(285px, 0.9fr);

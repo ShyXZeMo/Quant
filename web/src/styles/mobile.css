@@ -1,16 +1,4 @@
 @media (max-width: 1150px) {
-  .workspace-nav {
-    gap: 16px;
-  }
-  .workspace-nav nav a {
-    padding-inline: 8px;
-  }
-  .workspace-nav nav a[aria-current]::before {
-    inset-inline: 8px;
-  }
-  .nav-actions {
-    gap: 6px;
-  }
   .indicator-line {
     grid-template-columns: 1fr 1fr 100px 30px;
   }
@@ -35,93 +23,11 @@
     padding-inline: 9px;
   }
   .terminal-grid,
-  .overview-grid {
-    grid-template-columns: minmax(0, 1.75fr) minmax(256px, 0.85fr);
-  }
   .market-stats > div {
     padding-left: 9px;
   }
 }
 @media (max-width: 960px) {
-  .mobile-only {
-    display: flex;
-  }
-  .workspace-nav {
-    position: fixed;
-    inset: 0 auto 0 0;
-    width: min(265px, 88vw);
-    padding: 0 12px 20px;
-    display: none;
-    flex-flow: column;
-    align-items: stretch;
-    height: 100dvh;
-    overflow: auto;
-    gap: 14px;
-    background: #121914eb;
-    border: 0;
-    border-right: 1px solid var(--glass-rim);
-  }
-  .workspace-nav.expanded {
-    display: flex;
-  }
-  .workspace-nav nav {
-    display: grid;
-    gap: 5px;
-    height: auto;
-  }
-  .workspace-nav nav a {
-    min-height: 45px;
-    padding-inline: 16px;
-    border-radius: 6px;
-  }
-  .workspace-nav nav a[aria-current] {
-    background: #293226;
-    color: var(--lime);
-  }
-  .workspace-nav nav a[aria-current]::before {
-    inset: 11px auto 11px 0;
-    width: 3px;
-    height: auto;
-  }
-  .nav-head {
-    justify-content: space-between;
-    min-height: 64px;
-    border-bottom: 1px solid var(--line);
-    padding-inline: 7px;
-  }
-  .nav-actions {
-    display: grid;
-    margin: auto 0 0;
-    gap: 12px;
-  }
-  .account-trigger {
-    width: 100%;
-    max-width: 100%;
-    justify-content: space-between;
-  }
-  .account-menu {
-    top: auto;
-    inset: auto 0 100%;
-  }
-  .scrim {
-    display: block;
-    position: fixed;
-    inset: 0;
-    background: #0008;
-    z-index: 4;
-    width: 100%;
-    height: 100%;
-  }
-  .title-row {
-    min-height: 52px;
-    padding: 8px 14px;
-    margin: 0 calc(-1 * var(--gutter)) var(--gap);
-    border-bottom: 1px solid var(--line);
-    background: #10141166;
-  }
-  .title-row h1 {
-    font-size: 20px;
-  }
   .panel {
     padding: 16px;
   }
@@ -161,12 +67,8 @@
   .market-stats span {
     font-size: 11px;
   }
-  .overview-grid,
   .terminal-grid {
     grid-template-columns: minmax(0, 1fr) 249px;
-  }
-  .event-tools label {
-    flex: 1 0 150px;
   }
   .chart-heading {
     font-size: 11px;
@@ -242,7 +144,6 @@
   }
 }
 @media (max-width: 760px) {
-  .overview-grid,
   .terminal-grid {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -273,14 +174,6 @@
   .chart-foot {
     padding: 14px;
   }
-  .event-line {
-    grid-template-columns: 1fr auto auto;
-    gap: 6px;
-  }
-  .event-line > div {
-    grid-column: 1/-1;
-    grid-row: 2;
-  }
   .actions {
     flex-wrap: wrap;
   }
@@ -299,31 +192,6 @@
   }
   .editor-grid .panel {
     padding-block: 18px;
-  }
-  .title-row .sync {
-    gap: 7px;
-  }
-  .status-pill {
-    font-size: 10px;
-  }
-  .sync time {
-    font-size: 10px;
-  }
-  .run-shortcut {
-    padding: 14px;
-  }
-  .run-shortcut > div {
-    display: grid;
-    gap: 3px;
-  }
-  .login {
-    padding: 16px;
-  }
-  .login-form {
-    padding: 20px;
-  }
-  .overview-grid .side-stack .panel {
-    padding: 15px;
   }
   .editor-grid .row,
   .panel > .row {
@@ -397,13 +265,6 @@
   }
   .instrument h2 {
     font-size: 20px;
-  }
-  .run-shortcut .primary {
-    padding-inline: 10px;
-    font-size: 12px;
-  }
-  .run-shortcut span {
-    font-size: 11px;
   }
   .terminal-bar {
     padding-inline: 10px;
@@ -495,39 +356,14 @@
   .scan-parameters .condition input {
     min-width: 0;
   }
-  .event-tools {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .event-tools label {
-    min-width: 0;
-  }
-  .event-line time {
-    font-size: 11px;
-  }
-  .event-line .tag {
-    max-width: 8em;
-  }
   .line {
     flex-wrap: wrap;
   }
   .title {
     gap: 6px;
   }
-  .shared-note {
-    flex-wrap: wrap;
-  }
-  .sync .status-pill {
-    padding: 3px 5px;
-  }
 }
 @media (max-width: 420px) {
-  .sync time {
-    display: none;
-  }
-  .title-row {
-    padding-inline: 10px;
-  }
   .steps button b {
     font-size: 10px;
   }
@@ -537,20 +373,6 @@
   }
   .market-panel .price-chart {
     padding-inline: 9px;
-  }
-  .event-line {
-    grid-template-columns: 1fr auto;
-  }
-  .event-line > .tag {
-    grid-column: 1;
-    grid-row: 3;
-  }
-  .event-line strong {
-    grid-column: 2;
-    grid-row: 1;
-  }
-  .run-shortcut {
-    padding: 12px;
   }
   .section-tabs {
     gap: 11px;

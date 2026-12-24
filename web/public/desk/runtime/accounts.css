@@ -158,6 +158,9 @@
 .batch-target input[type=checkbox]{width:16px;height:16px;flex:none}
 .batch-target input[type=number]{margin-top:3px;font-size:13px}
 .bitget-setting{margin-right:5px}
+.batch-funds{display:block;margin-top:4px;font-size:11px;line-height:1.45;font-weight:500;font-variant-numeric:tabular-nums;color:var(--muted);overflow-wrap:anywhere}
+.batch-funds[hidden]{display:none}
+.batch-funds.conflict{color:#ffae91}
 .bitget-setting,.batch-leverage-range{display:inline-flex;align-items:center;margin-top:5px;padding:2px 6px;border-radius:5px;background:#bfdfac12;color:#b7cca9;font-size:11px;line-height:1.4;font-weight:500;font-variant-numeric:tabular-nums}
 .batch-leverage-range.conflict{color:#ffb69c;background:#f5846124}
 .batch-target input[type=number][aria-invalid=true]{border-color:#ed9878;background:#36241d;color:#ffd2bd;box-shadow:0 0 0 2px #e9886114}

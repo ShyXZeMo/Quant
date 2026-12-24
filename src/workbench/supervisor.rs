@@ -71,7 +71,7 @@ impl Supervisor {
         let _guard = db.execution_guard().await?;
         let mut tx = db.app.begin_with("BEGIN IMMEDIATE").await?;
         sqlx::query(
-            "UPDATE desk_tasks SET state='reconcile',generation=generation+1,touched=unixepoch(),
+            "UPDATE desk_tasks SET state='reconcile',feed_state=NULL,generation=generation+1,touched=unixepoch(),
            error='执行端重启，请对账后重新确认' WHERE remote=1 AND state IN ('starting','running')",
         )
         .execute(&mut *tx)

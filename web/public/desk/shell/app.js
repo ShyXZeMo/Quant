@@ -37,7 +37,7 @@ const rules = {breakout:"区间突破", pullback:"趋势回调", off:"暂停开�
 const biases = {bullish:"偏多", bearish:"偏空", risk:"风险", neutral:"中性"};
 const reasons = {insufficient_net_edge:"扣除成本后优势不足", probability_filter:"获利概率低于门槛", insufficient_samples:"校准样本不足", missing_history:"历史数据预热", no_volume_breakout:"等待放量突破", trend_filter:"趋势条件未满足", event_blackout:"事件风险暂停", btc_shock:"BTC 异常波动", atr_limit:"波动超出阈值", illiquid_book:"盘口流动性偏低", opposing_flow:"主动成交流反向", breakout:"放量突破", signal_expired:"信号已过期", invalid_market_data:"行情输入异常", no_pullback:"等待回调确认", no_range_reentry:"等待区间回归", profile_disabled:"该状态规则已关闭"};
 Object.assign(reasons,{pullback:"趋势回调确认",no_volume_pullback:"等待回调与成交量确认",direction_disabled:"该方向暂停开仓",no_band_reentry:"等待价格回到区间",mean_reversion:"区间回归",custom:"自定义条件全部满足",custom_direction_conflict:"多空条件同时命中，跳过",custom_conditions_unmet:"自定义条件尚未全部满足",event_bias_conflict:"事件倾向与交易方向冲突"});
-const viewTitles = {overview:"交易总览",run:"交易运行", strategies:"策略工作台", backtest:"回测研究", events:"事件情报"};
+const viewTitles = {overview:"交易总览",run:"交易运行", strategies:"策略工作台", backtest:"回测研究", events:"事件情报", utilities:"账号设置"};
 const state = {csrf:null, readOnly:true, account:null, accountSource:"none", lanClient:false, lanShare:null,
   user:null, userAuth:false, access:{}, gateModes:[], accounts:[], accountId:null, exchange:"gate", accountName:"", authTab:"login",recoveringLegacy:false,returnToResearch:false,
   ownLoginForm:false, runner:null, taskList:null, taskId:null, profiles:null, draft:null, isNew:false, dirty:false,
@@ -53,6 +53,7 @@ if(state.researchPortal){
 }
 
 function researchInputs(profile,months=false){
+  const initial_usdt=$("history-capital").valueAsNumber;
   if(months&&profile?.rules){
     const {start_month=202212,end_month=202611}=profile.rules.replay||{};
     const instant=(stamp,offset=0)=>new Date(Date.UTC(Math.floor(stamp/100),stamp%100-1+offset,1)).toISOString().slice(0,16);
@@ -60,16 +61,18 @@ function researchInputs(profile,months=false){
     const days=(Date.parse(end+"Z")-Date.parse(start+"Z"))/86400000;
     const fine=profile.rules.execution?.setup||profile.rules.execution?.confirmation||profile.rules.minutes<=5;
     const sample=days>640&&!fine?300:QuantDesk.network()==="sample"&&days<=110?10:60;
-    return {symbol:profile.rules.contract,start,end,sample};
+    return {symbol:profile.rules.contract,start,end,sample,initial_usdt};
   }
-  return {symbol:profile.rules?.contract||$("paper-symbol").value.trim().toUpperCase()};
+  return {initial_usdt,symbol:profile.rules?.contract||$("paper-symbol").value.trim().toUpperCase()};
 }
 function openSavedResearch(profile,months=false){
+  if(!$("history-capital").reportValidity())return;
   const url=new URL(state.researchPortal+"/");
   url.hash=new URLSearchParams({profile:profile.id,...researchInputs(profile,months)}).toString();
   location.assign(url.href);
 }
 function openResearchDraft(profile,months=false){
+  if(!$("history-capital").reportValidity())return;
   const origin=location.origin,userId=state.user?.id;
   const tab=window.open(state.researchPortal+"/#draft","_blank");
   if(!tab){txt("profile-message","请允许交易台打开回测窗口，然后再试一次。");return;}
@@ -125,6 +128,9 @@ async function api(path, body, controller = new AbortController()) {
   } finally { clearTimeout(timeout); activeRequests.delete(controller); }
 }
 
+document.addEventListener("qx:unsaved",event=>{
+  if(state.dirty||catalogDirty()||state.profileBusy)event.preventDefault();
+});
 function notice(message) {
   $("notice").hidden = !message;
   txt("notice", message || "");
@@ -136,14 +142,20 @@ function view() {
   }
   const target = location.hash.slice(1);
   if(target==="backtest"&&state.researchPortal){location.replace(state.researchPortal+"/");return;}
-  const chosen = Object.hasOwn(viewTitles, target) ? target : "overview";
+  const utility=target==="settings"||target.startsWith("tools/");
+  const chosen=utility?"utilities":target!=="utilities"&&Object.hasOwn(viewTitles,target)?target:"overview";
   document.body.classList.toggle("run-workspace",chosen==="run");
   for (const key of Object.keys(viewTitles)) $("view-"+key).hidden = key !== chosen;
   for (const nav of all("[data-view]")) {
     if (nav.dataset.view === chosen) nav.setAttribute("aria-current","page");
     else nav.removeAttribute("aria-current");
   }
-  const title=viewTitles[chosen];
+  const title=utility&&target!=="settings"?"研究工具":viewTitles[chosen];
+  $("refresh").title=target.startsWith("tools/")?"刷新工作区":"刷新行情";
+  $("refresh").setAttribute("aria-label",$("refresh").title);
+  const panel=$("utility-panel");
+  panel.dataset.workspace=utility&&state.user?QuantDesk.workspace():"";
+  document.dispatchEvent(new Event("qx:panel"));
   txt("page-title", title);
   document.title = title + " · QuantXZeMo";
   overviewStream.sync();
@@ -206,7 +218,8 @@ function openWorkspaceEntry(entry){
     openWorkspaceUser();return;
   }
   if(entry==="account")openAccount();
-  if(entry==="workspace"||(entry==="login"&&!state.user))openWorkspaceUser();
+  if(entry==="workspace"&&state.user)location.hash="settings";
+  else if(entry==="login"&&!state.user)openWorkspaceUser();
 }
 window.addEventListener("hashchange",()=>{
   if($("nav-drawer").open)$("nav-drawer").close();

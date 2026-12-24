@@ -5,6 +5,7 @@ use crate::{
 };
 use crate::{storage::Store, workspace::Access};
 use anyhow::{Context, Result, ensure};
+use futures_util::TryStreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -80,6 +81,15 @@ impl Catalog {
                 }
                 if revision.is_none() {
                     catalog.upgrade_presets()?;
+                    // Older workspaces stored a copy of the research defaults.
+                    // Leave the actual strategy, revision and archived jobs alone.
+                    if let Some(Value::Object(defaults)) =
+                        catalog.options.get_mut("research_defaults")
+                    {
+                        for entry in defaults.values_mut().filter(|v| v.is_object()) {
+                            entry["initial_usdt"] = json!(super::replay::HISTORY_CAPITAL);
+                        }
+                    }
                 }
                 Ok(catalog)
             }
@@ -151,6 +161,48 @@ impl Catalog {
             return Ok(None);
         }
         Ok(Some(c))
+    }
+
+    // A catalog revision can change the active selection or other profiles. Compare
+    // the stored profile itself so those edits are not presented as new versions.
+    pub(crate) async fn profile_versions(db: &Store, a: &Access, id: &str) -> Result<Vec<Value>> {
+        ensure!(valid_id(id) && id.len() <= 48, "策略 ID 无效");
+        let mut snapshots = sqlx::query_as::<_, (i64, i64, Option<String>)>(
+            "SELECT revision, created, COALESCE(
+                (SELECT value FROM json_each(content, '$.factor_profiles') WHERE value->>'id' = ?2),
+                (SELECT value FROM json_each(content, '$.profiles') WHERE value->>'id' = ?2),
+                (SELECT value FROM json_each(content, '$.managed_profiles') WHERE value->>'id' = ?2)
+             ) FROM desk_versions WHERE workspace = ?1 ORDER BY revision DESC LIMIT 100",
+        )
+        .bind(&a.workspace)
+        .bind(id)
+        .fetch(&db.app);
+        let mut entries = Vec::new();
+        let mut newer: Option<(i64, i64, Value)> = None;
+        let mut oldest = 0;
+        while let Some((revision, created, raw)) = snapshots.try_next().await? {
+            let profile = raw
+                .as_deref()
+                .map(serde_json::from_str::<Value>)
+                .transpose()?;
+            if let Some((rev, time, ref data)) = newer
+                && profile.as_ref() != Some(data)
+            {
+                entries.push(json!({"revision":rev, "created":time, "name":data["name"]}));
+            }
+            newer = profile.map(|p| (revision, created, p));
+            oldest = revision;
+        }
+        let factory = DEFAULTS.find(id);
+        if let Some((revision, created, data)) = newer
+            && (oldest > 1 || factory != Some(&data))
+        {
+            entries.push(json!({"revision":revision, "created":created, "name":data["name"], "boundary":oldest > 1}));
+        }
+        if let Some(data) = factory {
+            entries.push(json!({"revision":0, "name":data["name"]}));
+        }
+        Ok(entries)
     }
 
     pub fn find(&self, id: &str) -> Option<&Value> {
@@ -282,20 +334,15 @@ impl Catalog {
             if m.is_object() && m["context"].is_null() {
                 archived.push(id)
             }
-            let amount = if r["replay"]["normalized"] == true {
-                100.
-            } else {
-                r["replay"]["capital_usdt"]
-                    .as_f64()
-                    .or_else(|| m["margin"]["initial_usdt"].as_f64())
-                    .unwrap_or(2000.)
-            };
             let leverage = r["leverage"]
                 .as_u64()
                 .or_else(|| p["custom_position"]["leverage"].as_u64())
                 .or_else(|| m["leverage"].as_u64())
                 .unwrap_or(200);
-            defaults.insert(id, json!({"initial_usdt":amount,"leverage":leverage}));
+            defaults.insert(
+                id,
+                json!({"initial_usdt":super::replay::HISTORY_CAPITAL,"leverage":leverage}),
+            );
             if let Some(rows) = p["indicator_library"].as_array() {
                 for row in rows {
                     if let Some(key) = row["id"].as_str() {
@@ -405,7 +452,7 @@ mod tests {
             .iter()
             .chain(&catalog.managed_profiles)
         {
-            assert!(defaults.contains_key(p["id"].as_str().unwrap()));
+            assert_eq!(defaults[p["id"].as_str().unwrap()]["initial_usdt"], 10.0);
         }
         for id in ["SQ15-ETH", "SQ15-BTC"] {
             assert!(catalog.find(id).is_none());

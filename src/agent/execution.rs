@@ -57,7 +57,7 @@ pub(super) async fn status(ctx: &Context<'_>, _: Empty) -> Result<Value> {
     let runs:Vec<_>=paper::listing(ctx.db,ctx.access()).await?.into_iter().take(50).map(|entry|{
         let t=entry.task;
         json!({"task_id":t.id,"account_id":t.account_id,"generation":t.generation,"symbol":t.symbol,
-               "state":t.state,"source_id":t.job_id,"strategy_id":entry.strategy_id,"updated":t.touched})
+               "state":t.state,"source_id":t.job_id,"strategy_id":entry.strategy_id,"feed_state":t.feed_state,"updated":t.touched})
     }).collect();
     Ok(
         json!({"accounts":accounts,"tasks":runs,"runner_online":runner.online,"owner_confirmation":runner.owner_confirmation}),

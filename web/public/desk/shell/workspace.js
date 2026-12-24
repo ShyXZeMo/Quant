@@ -6,10 +6,7 @@ function renderWorkspaceUser(){
   $("workspace-user-open").hidden=!state.userAuth;
   txt("workspace-user-label",user?user.username:"登录工作台");
   $("workspace-user-open").title=user?"管理工作台账号「"+user.username+"」":"登录或注册工作台账号";
-  txt("workspace-user-title",user?user.username+" 的工作台":"工作台账号");
-  $("workspace-user-profile").hidden=!user;
   $("workspace-user-form").hidden=!!user;
-  $("workspace-user-scope").textContent=user?(state.readOnly?"当前工作区为只读共享，可在账号设置中切换。":"个人工作区 · 策略、指标和回测记录保存在此服务。"):"";
   for(const [id,active] of [["user-signin-tab",!registration],["user-register-tab",registration]]){
     $(id).classList.toggle("selected",active);$(id).setAttribute("aria-pressed",String(active));
   }
@@ -29,26 +26,28 @@ function chooseAuthTab(tab){
 }
 function openWorkspaceUser(){
   if(!state.userAuth)return;
+  if(state.user){QuantUserMenu.show(true);return;}
   if($("nav-drawer").open)$("nav-drawer").close();
   chooseAuthTab("login");
   if(!$("workspace-user-dialog").open)$("workspace-user-dialog").showModal();
   if(!state.user)$("workspace-username").focus();
 }
-$("workspace-user-open").onclick=openWorkspaceUser;
+QuantUserMenu.connect(openWorkspaceUser,()=>changeWorkspace("logout",{}));
 $("workspace-user-close").onclick=()=>$("workspace-user-dialog").close();
 $("workspace-user-dialog").addEventListener("close",()=>{state.returnToResearch=false;$("workspace-password").value="";$("workspace-username").value="";});
 $("user-signin-tab").onclick=()=>chooseAuthTab("login");
 $("user-register-tab").onclick=()=>chooseAuthTab("register");
-$("workspace-user-gate").onclick=()=>{location.assign("/lab/#settings");};
 async function changeWorkspace(action,body){
-  if(state.userBusy||state.profileBusy||!state.csrf||(state.user&&!confirmSwitch(true)))return;
+  if(state.userBusy||state.profileBusy||!state.csrf)return;
+  if(state.user&&!document.dispatchEvent(new Event("qx:unsaved",{cancelable:true}))&&
+    !window.confirm("退出登录会放弃未保存的修改，确定退出吗？"))return;
   state.userBusy=true;renderWorkspaceUser();txt("workspace-user-feedback","正在处理…");
   try{
     await api("/api/user/"+action,body);
     if(state.returnToResearch&&["login","register"].includes(action))history.replaceState(null,"","#backtest");
     QuantSession.refresh();
   }catch(error){
-    txt("workspace-user-feedback",error.message);
+    if(state.user)notice(error.message);else txt("workspace-user-feedback",error.message);
   }finally{state.userBusy=false;renderWorkspaceUser();}
 }
 $("workspace-user-form").onsubmit=e=>{
@@ -59,11 +58,12 @@ $("workspace-user-form").onsubmit=e=>{
   $("workspace-password").value="";
   changeWorkspace(state.authTab,body);
 };
-$("workspace-user-logout").onclick=()=>{if(state.user)changeWorkspace("logout",{});};
 function setSession(result){
   if(!result.csrf)throw new Error("登录已过期，请重新登录。");
   state.exchange=QuantDesk.venue();state.csrf=result.csrf;state.user=result.user;state.userAuth=true;
   state.access=result.access||{};state.readOnly=!!state.access.read_only;
+  $("access-notice").hidden=!state.user||!state.readOnly;
+  txt("access-notice",state.readOnly&&state.user?"正在只读查看「"+state.user.owner+"」的工作区。可在账号设置中切换。":"");
   state.kellySizingPreview=true;state.researchReportLookup=true;state.kdjObserverSupported=true;
   renderWorkspaceUser();formControls();renderAccount();
 }

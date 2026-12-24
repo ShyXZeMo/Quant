@@ -53,16 +53,26 @@ export const headers = { 'X-QuantXZeMo': '1' }
 export const password = 'Example-research-26'
 let serial = 0
 export async function connect(page: Page) {
-  await page.goto(base + '/lab/')
-  await page.locator('.login-form,.shell').first().waitFor()
-  if (await page.locator('.login-form').isVisible()) {
-    await page.getByRole('button', { name: '注册', exact: true }).click()
-    await page.getByLabel('用户名', { exact: true }).fill('研究员' + ++serial)
-    await page.getByLabel('密码', { exact: true }).fill(password)
-    await page.getByRole('button', { name: '注册并登录' }).click()
+  await page.addInitScript(() => {
+    const get = Storage.prototype.getItem
+    Storage.prototype.getItem = function (key: string) {
+      return get.call(this, key) ?? (key.startsWith('qx.tape.') ? 'sample' : null)
+    }
+  })
+  await page.goto(base + '/#tools/templates')
+  const form = page.locator('#workspace-user-form')
+  await page
+    .locator('#workspace-user-form:visible,#workspace-user-open:visible')
+    .first()
+    .waitFor({ state: 'visible' })
+  if (await form.isVisible()) {
+    await page.locator('#user-register-tab').click()
+    await page.locator('#workspace-username').fill('研究员' + ++serial)
+    await page.locator('#workspace-password').fill(password)
+    await page.locator('#workspace-user-submit').click()
   }
-  await expect(page.getByRole('heading', { name: '交易总览' })).toBeVisible()
-  await expect(page.locator('.price-chart polyline').first()).toHaveAttribute('points', /\d+,/)
+  await expect(page.locator('#workspace-user-dialog')).toBeHidden()
+  await expect(page.locator('qx-utilities .tool-tabs')).toBeVisible()
   expect(page.url()).not.toContain('access=')
 }
 export async function shot(page: Page, name: string) {

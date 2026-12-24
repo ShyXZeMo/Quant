@@ -113,7 +113,7 @@ function appendExecutionReview(review){
     const modules=readModules(),ctx=modules.context;
     if(modules.margin){
       const item=el("div");
-      item.append(el("dt","整笔保证金预算"),el("dd",modules.margin.pct+"% 可用保证金 · 回测初始资金 "+modules.margin.initial_usdt+" USDT"));
+      item.append(el("dt","整笔保证金预算"),el("dd",modules.margin.pct+"% 可用保证金 · 策略启动资金 "+modules.margin.initial_usdt+" USDT"));
       review.append(item);
     }
     const events=ruleModel()?.events;

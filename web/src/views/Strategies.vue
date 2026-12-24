@@ -9,7 +9,7 @@ import Editor from './studio/Editor.vue'
 
 const input = ref<HTMLInputElement>()
 const search = ref('')
-const tab = ref('全部策略')
+const tab = ref('全部模板')
 const collapsed = ref(false)
 const mobileOpen = ref(false)
 const versions = ref<Entry[]>([])
@@ -73,12 +73,12 @@ onMounted(async () => {
   <div class="catalog-layout" :class="{ collapsed }">
     <button class="secondary catalog-toggle" @click="mobileOpen = !mobileOpen">
       <PanelLeft :size="16" />
-      {{ mobileOpen ? '收起列表' : '切换策略' }}
+      {{ mobileOpen ? '收起列表' : '切换模板' }}
     </button>
     <aside class="panel catalog-sidebar" :class="{ opened: mobileOpen }">
       <div class="row">
         <h3>
-          策略列表
+          模板列表
           <small>{{ strategies.length }}</small>
         </h3>
         <button class="link shrink-list" @click="collapsed = true">收起列表</button>
@@ -86,20 +86,20 @@ onMounted(async () => {
       <div class="catalog-actions">
         <button class="secondary" @click="make()">
           <Plus :size="13" />
-          新建策略
+          新建模板
         </button>
-        <button class="secondary" @click="input?.click()">导入策略</button>
+        <button class="secondary" @click="input?.click()">导入任务</button>
         <input type="file" ref="input" accept=".json" hidden @change="upload" />
       </div>
       <select v-model="tab" aria-label="筛选策略">
-        <option v-for="v in ['全部策略', '已发布', '草稿', '内置模板']" :key="v">{{ v }}</option>
+        <option v-for="v in ['全部模板', '已发布', '草稿', '内置模板']" :key="v">{{ v }}</option>
       </select>
       <input
         v-if="strategies.length || search"
         v-model="search"
         type="search"
         placeholder="查找名称或 ID"
-        aria-label="查找策略"
+        aria-label="查找模板"
       />
       <div class="profile-list" v-if="tab !== '内置模板'">
         <div
@@ -115,7 +115,7 @@ onMounted(async () => {
             </small>
           </button>
           <div class="actions">
-            <button class="icon" aria-label="复制策略" title="复制策略" @click="select(row, true)">
+            <button class="icon" aria-label="复制模板" title="复制模板" @click="select(row, true)">
               <Copy :size="14" />
             </button>
             <button class="icon" aria-label="导出" title="导出" @click="exportEntry(row)">
@@ -151,9 +151,9 @@ onMounted(async () => {
             </div>
           </div>
         </div>
-        <p v-if="!list.length && !['全部策略', '内置模板'].includes(tab)">没有符合条件的策略</p>
+        <p v-if="!list.length && !['全部模板', '内置模板'].includes(tab)">没有符合条件的模板</p>
       </div>
-      <div class="profile-list" v-if="['全部策略', '内置模板'].includes(tab)">
+      <div class="profile-list" v-if="['全部模板', '内置模板'].includes(tab)">
         <h4>内置模板</h4>
         <button
           class="profile profile-name"
@@ -170,13 +170,13 @@ onMounted(async () => {
             {{ period(item.strategy.period_secs) }} · {{ item.strategy.indicators.length }} 个指标
           </small>
         </button>
-        <p v-if="!templates.length && !list.length">未找到匹配策略</p>
+        <p v-if="!templates.length && !list.length">未找到匹配模板</p>
       </div>
     </aside>
     <div class="catalog-detail">
-      <button v-if="collapsed" class="link expand-list" @click="collapsed = false">展开策略列表</button>
+      <button v-if="collapsed" class="link expand-list" @click="collapsed = false">展开模板列表</button>
       <Editor v-if="current" />
-      <button v-else class="secondary" @click="createStrategy">新建策略</button>
+      <button v-else class="secondary" @click="createStrategy">新建模板</button>
     </div>
   </div>
 </template>

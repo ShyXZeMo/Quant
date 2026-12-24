@@ -4407,59 +4407,59 @@
   ],
   "research_defaults": {
     "A3-1": {
-      "initial_usdt": 6.522629227502,
+      "initial_usdt": 10.0,
       "leverage": 200
     },
     "D2-1": {
-      "initial_usdt": 6.522629227502,
+      "initial_usdt": 10.0,
       "leverage": 200
     },
     "D2-L": {
-      "initial_usdt": 8.194162252502,
+      "initial_usdt": 10.0,
       "leverage": 2
     },
     "D2-PB": {
-      "initial_usdt": 8.194162252502,
+      "initial_usdt": 10.0,
       "leverage": 2
     },
     "D2-SQ": {
-      "initial_usdt": 8.194162252502,
+      "initial_usdt": 10.0,
       "leverage": 2
     },
     "UT-A1": {
-      "initial_usdt": 8.194162252502,
+      "initial_usdt": 10.0,
       "leverage": 2
     },
     "UT-A2": {
-      "initial_usdt": 8.194162252502,
+      "initial_usdt": 10.0,
       "leverage": 2
     },
     "UT-B25": {
-      "initial_usdt": 10,
+      "initial_usdt": 10.0,
       "leverage": 2
     },
     "UT-H16": {
-      "initial_usdt": 10,
+      "initial_usdt": 10.0,
       "leverage": 2
     },
     "UT-P24": {
-      "initial_usdt": 10,
+      "initial_usdt": 10.0,
       "leverage": 2
     },
     "UT-R1": {
-      "initial_usdt": 8.194162252502,
+      "initial_usdt": 10.0,
       "leverage": 2
     },
     "UT-R2": {
-      "initial_usdt": 10,
+      "initial_usdt": 10.0,
       "leverage": 2
     },
     "UT-S1": {
-      "initial_usdt": 8.194162252502,
+      "initial_usdt": 10.0,
       "leverage": 2
     },
     "ETH-A1": {
-      "initial_usdt": 2000.0,
+      "initial_usdt": 10.0,
       "leverage": 200
     }
   },

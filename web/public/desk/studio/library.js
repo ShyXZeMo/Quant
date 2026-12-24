@@ -34,6 +34,8 @@ function editProfile(profile,isNew=false) {
   const changed=profile?.id!==state.draft?.id;
   if(changed){
     $("launch-mode").value="paper";
+    $("history-capital").value="10";
+    refreshHistoryCapital();
     work.side="long";work.risk="size";work.sections.clear();
     for(const id of ["strategy-identity","entry-model","market-model","news-control","work-review"])$(id).open=false;
   }
@@ -168,8 +170,8 @@ function renderPaperBinding(){
   renderLibraryAccount();
 }
 function renderLibraryAccount(){QuantRun.binding();}
-function confirmSwitch(workspace=false){
-  return !(state.dirty||workspace&&catalogDirty())||window.confirm(workspace?"切换工作台将放弃未保存的策略和因子库修改。继续？":"放弃当前策略未保存的修改？");
+function confirmSwitch(){
+  return !state.dirty||window.confirm("放弃当前策略未保存的修改？");
 }
 function createDraft(source,name){
   editProfile({...source,id:"gq-"+Date.now().toString(36),name},true);
@@ -183,18 +185,25 @@ $("new-profile").addEventListener("click",()=>{
   editProfile(state.comboEditor?.score?freshScore(id,"新评分策略"):{id,name:"新因子策略",rules:newRules()},true);
   setStrategyStep(1);$("strategy-identity").open=true;$("p-name").select();
 });
-$("copy-profile").addEventListener("click",()=>{
-  if(!state.draft)return;
-  if(state.draft.rules){
-    try{
-      const row=validatedFactor(),ids=new Set(libraryProfiles(state.profiles).map(p=>p.id));ids.add(row.id);
-      editProfile({...row,id:availableStrategyId(row.id,ids),name:row.name.slice(0,60)+" 副本"},true);
-      $("strategy-identity").open=true;$("p-name").focus();$("p-name").select();
-    }catch(error){a3Message(error.message,true);}
+function copyStrategyDraft(profile){
+  if(!profile||state.readOnly||state.profileBusy)return;
+  const row=structuredClone(profile),name=Array.from(row.name.trim()||"策略").slice(0,60).join("")+" 副本";
+  if(!row.rules){
+    createDraft({...row,custom_position:row.custom_position||positionFor(row),demo_atr:null},name);
     return;
   }
-  const draft=readDraft();
-  createDraft({...draft,custom_position:draft.custom_position||positionFor(draft),demo_atr:null},(draft.name.trim()||"策略").slice(0,58)+" 副本");
+  const ids=new Set(libraryProfiles(state.profiles).map(p=>p.id));
+  ids.add(row.id);
+  editProfile({...row,id:availableStrategyId(row.id,ids),name},true);
+  setStrategyStep(1);
+  $("strategy-identity").open=true;$("p-name").focus();$("p-name").select();
+}
+$("copy-profile").addEventListener("click",()=>{
+  if(!state.draft)return;
+  try{
+    const draft=state.draft.rules?(state.dirty?validatedFactor():getStored(state.draft.id)||state.draft):readDraft();
+    copyStrategyDraft(draft);
+  }catch(error){a3Message(error.message,true);}
 });
 $("profile-form").addEventListener("input",e=>{
   if(e.target.id==="signal-method")return;

@@ -356,7 +356,7 @@ function moduleIssue(row){
   if(!Number.isInteger(c.leverage)||c.leverage<1||c.leverage>200)return {id:row.rules?"stage-leverage":"position-leverage",message:"杠杆须为 1 至 200 的整数，仍受交易所及系统风控限制。"};
   if(c.margin){
     if(!(c.margin.pct>=.01&&c.margin.pct<=100))return {id:"stage-margin-pct",message:"可用保证金比例须为 0.01% 至 100%。"};
-    if(!(c.margin.initial_usdt>=.01&&c.margin.initial_usdt<=1e12))return {id:"stage-capital",message:"请核对回测初始资金。"};
+    if(!(c.margin.initial_usdt>=.01&&c.margin.initial_usdt<=1e12))return {id:"stage-capital",message:"请核对策略启动资金。"};
   }
   if(c.addition!=="pilot"&&c.pilot>=100)return {id:"module-field-pilot",message:"启用追加时，首仓比例应低于 100%。"};
   if(c.rescue==="on"&&!(c.reduce1<c.reduce2&&c.reduce2<c.reduce3))return {id:"module-field-reduce1",message:"减仓比例须依次递增。"};

@@ -20,7 +20,8 @@ function initStrategyExchange(){
   function render(){
     const locked=state.readOnly||!state.profiles||!!state.profileBusy||busy;
     $("import-profile").disabled=locked;
-    $("export-profile").disabled=locked||!state.draft||!state.draft.a1_full&&!state.draft.rules&&!isBandProfile(state.draft)&&(!state.draft.score_directions||!state.draft.custom_position);
+    $("profile-history").disabled=!state.profiles||!state.draft||!!state.profileBusy||busy||state.isNew;
+    $("export-profile").disabled=!state.profiles||!!state.profileBusy||busy||!state.draft||!state.draft.a1_full&&!state.draft.rules&&!isBandProfile(state.draft)&&(!state.draft.score_directions||!state.draft.custom_position);
     $("export-profile").title=state.draft?.rules?"导出策略和因子公式":"包含当前配置与引用的指标公式";
   }
   window.refreshStrategyExchange=render;
@@ -81,7 +82,10 @@ function initStrategyExchange(){
   $("import-profile").onclick=open;
   $("export-profile").onclick=()=>{
     try{
-      if(state.draft?.rules){const row=validatedFactor();downloadStrategy(row.id,strategyFile(row));return;}
+      if(state.draft?.rules){
+        const row=state.dirty?validatedFactor():getStored(state.draft.id)||state.draft;
+        downloadStrategy(row.id,strategyFile(row));return;
+      }
       const profile=state.dirty?readDraft():getStored(state.draft.id)||state.draft;
       if(state.dirty){
         const issue=editingIssue(profile);if(issue){showEditingIssue(issue);return;}
