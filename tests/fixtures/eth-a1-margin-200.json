@@ -1,0 +1,244 @@
+{
+  "format": "gatequant.profile.v1",
+  "profile": {
+    "id": "ETH-A1-MARGIN-200",
+    "name": "ETH A1 完整版 · 200× 可用保证金 10%",
+    "rules": {
+      "format": "gatequant.decisions.v1",
+      "model": {
+        "event_policy": "off",
+        "event_max_age_min": 120,
+        "event_sources": [
+          "Gate",
+          "CoinDesk",
+          "Federal Reserve"
+        ],
+        "forecast_horizon_bars": 3,
+        "min_direction_probability": null,
+        "min_probability": null,
+        "min_net_bps": null,
+        "trailing_activation_r": 0.0,
+        "trailing_distance_r": 0.5,
+        "demo_atr": null,
+        "custom_position": {
+          "slider_pct": 100.0,
+          "take_roe_pct": 45.0,
+          "atr_multiple": 2.0,
+          "leverage": 200,
+          "kelly": {
+            "fraction": 1.0,
+            "use_replay": false,
+            "mode": "forecast",
+            "reward_risk": 1.5
+          },
+          "fixed_notional_usdt": 7500
+        },
+        "pause_on_daily_loss": false,
+        "entry_risk_mode": "legacy",
+        "entry_risk_config": {
+          "horizon_minutes": 15,
+          "adverse_bps": 40.0,
+          "max_probability": 0.35,
+          "min_samples": 80
+        },
+        "market_filters": {
+          "btc_shock_fraction": null,
+          "max_atr_fraction": null,
+          "max_spread_bps": null,
+          "min_depth_usdt": null,
+          "max_opposing_flow": null
+        },
+        "entry_factors": [],
+        "builtin_factors": {
+          "btc_shock": "off",
+          "entry_risk_probability": "off",
+          "price_shift": "off",
+          "btc_shock_side": "both",
+          "entry_risk_probability_side": "both",
+          "price_shift_side": "both",
+          "price_shift_basis": "absolute",
+          "price_shift_bps": null
+        },
+        "regime_config": {
+          "timeframe_minutes": 60,
+          "fast_ema": 50,
+          "slow_ema": 200,
+          "slope_lookback": 3
+        },
+        "boll_factors": [],
+        "direction_score": {
+          "long_threshold": 80.0,
+          "short_threshold": -80.0,
+          "horizon_bars": 48,
+          "factors": [
+            {
+              "name": "UT Bot",
+              "metric": "custom_indicator",
+              "weight": 100.0,
+              "metric_id": "ut_signal",
+              "scoring": "formula",
+              "score_formula": "100 * x",
+              "sample_minutes": [
+                15
+              ]
+            }
+          ]
+        },
+        "regime_score": {
+          "up_threshold": 40.0,
+          "down_threshold": -40.0,
+          "factors": [
+            {
+              "name": "Hull MA",
+              "metric": "custom_indicator",
+              "weight": 100.0,
+              "metric_id": "hull_signal",
+              "scoring": "formula",
+              "score_formula": "100 * x",
+              "sample_minutes": [
+                15
+              ]
+            }
+          ]
+        },
+        "score_directions": {
+          "trend_up": "long",
+          "trend_down": "short",
+          "range": "off"
+        },
+        "score_only": true,
+        "score_timing": "intrabar",
+        "decay_action": "warn",
+        "indicator_library": [
+          {
+            "id": "ut_trail",
+            "name": "UT Bot 跟踪线",
+            "expression": "UTTRAIL(1, 6)",
+            "pane": "price"
+          },
+          {
+            "id": "ut_signal",
+            "name": "UT Bot 交叉方向",
+            "expression": "UTCROSS(ut_trail, 1)",
+            "pane": "separate"
+          },
+          {
+            "id": "hull_ma",
+            "name": "Hull 均线",
+            "expression": "HULL(144)",
+            "pane": "price"
+          },
+          {
+            "id": "hull_signal",
+            "name": "Hull 价格方向",
+            "expression": "(close > hull_ma) - (close < hull_ma)",
+            "pane": "separate"
+          }
+        ],
+        "execution_modules": {
+          "market": {
+            "direction": "both",
+            "filter": "basis",
+            "flip": 0.1,
+            "percentile": 0.75,
+            "basis_flip": 0.2,
+            "relative_vol": 0.5
+          },
+          "entry": {
+            "entry": "adaptive",
+            "confirm": 300
+          },
+          "allocation": {
+            "weighting": "model",
+            "pilot": 20,
+            "addition": "low_vol",
+            "pullback": 0.007,
+            "budget": 3.0
+          },
+          "protection": {
+            "harvest": "on",
+            "same_bps": 25,
+            "reverse_bps": 15,
+            "recovery": "on",
+            "failure": 0.55,
+            "rescue": "on",
+            "reduce1": 25,
+            "reduce2": 50,
+            "reduce3": 80,
+            "weak": "on",
+            "trail": 0.24,
+            "tail": "on"
+          },
+          "margin": {
+            "pct": 10.0,
+            "initial_usdt": 2000.0
+          }
+        }
+      },
+      "minutes": 15,
+      "indicator_library": [
+        {
+          "id": "ut_trail",
+          "name": "UT Bot 跟踪线",
+          "expression": "UTTRAIL(1, 6)",
+          "pane": "price"
+        },
+        {
+          "id": "ut_signal",
+          "name": "UT Bot 交叉方向",
+          "expression": "UTCROSS(ut_trail, 1)",
+          "pane": "separate"
+        },
+        {
+          "id": "hull_ma",
+          "name": "Hull 均线",
+          "expression": "HULL(144)",
+          "pane": "price"
+        },
+        {
+          "id": "hull_signal",
+          "name": "Hull 价格方向",
+          "expression": "(close > hull_ma) - (close < hull_ma)",
+          "pane": "separate"
+        }
+      ],
+      "groups": {
+        "market": {
+          "mode": "all",
+          "threshold": 1,
+          "rows": []
+        },
+        "long": {
+          "mode": "all",
+          "threshold": 1,
+          "rows": [
+            {
+              "formula": "direction > 0",
+              "weight": 1
+            }
+          ]
+        },
+        "short": {
+          "mode": "all",
+          "threshold": 1,
+          "rows": [
+            {
+              "formula": "direction < 0",
+              "weight": 1
+            }
+          ]
+        },
+        "exit_long": {
+          "mode": "all",
+          "threshold": 1,
+          "rows": []
+        },
+        "exit_short": {
+          "mode": "all",
+          "threshold": 1,
+          "rows": []
+        }
+      }
+    }
+  }
+}

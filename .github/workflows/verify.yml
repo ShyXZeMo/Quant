@@ -1,0 +1,85 @@
+name: QuantXZeMo verification
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Read release version
+        shell: python
+        run: |
+          import os, tomllib
+          from pathlib import Path
+          version = tomllib.loads(Path("Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
+          with Path(os.environ["GITHUB_ENV"]).open("a", encoding="utf-8") as env:
+              print(f"QX_VERSION={version}", file=env)
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
+      - run: rustup default stable
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+      - run: cargo build --locked
+      - run: npm ci
+        working-directory: web
+      - run: npm run format:check
+        working-directory: web
+      - run: npm run build
+        working-directory: web
+      - if: runner.os == 'Linux'
+        working-directory: web
+        run: npx playwright install --with-deps chromium
+      - name: MCP server on an isolated sample workspace
+        shell: python
+        run: |
+          import os, subprocess, sys
+          exe = "target/debug/quantxzemo" + (".exe" if os.name == "nt" else "")
+          subprocess.run([sys.executable, "tools/mcp_check.py", "--binary", exe, "--web", "web/dist"], check=True)
+          subprocess.run([sys.executable, "tools/binding_check.py", "--binary", exe, "--web", "web/dist"], check=True)
+      - run: npm test
+        working-directory: web
+      - run: python tools/notices.py
+      - if: runner.os == 'Windows'
+        run: |
+          cargo build --release --locked
+          python tools/package.py windows
+          python tools/smoke.py dist/QuantXZeMo-Windows-x64-v${{ env.QX_VERSION }}
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update && sudo apt-get install -y musl-tools
+          rustup target add x86_64-unknown-linux-musl
+          cargo build --release --locked --target x86_64-unknown-linux-musl
+          python tools/package.py linux
+          python tools/smoke.py dist/QuantXZeMo-Linux-x64-v${{ env.QX_VERSION }}
+          cd dist/QuantXZeMo-Linux-x64-v${{ env.QX_VERSION }}
+          docker compose config --quiet
+          docker build --network none -t quantxzemo:ci .
+          mkdir -p "$RUNNER_TEMP/replays"
+          chmod 777 "$RUNNER_TEMP/replays"
+          for item in rising falling trend linked; do
+            ./quantxzemo backtest --offline --spec examples/$item.json --output "$RUNNER_TEMP/native-$item"
+            docker run --rm --network none --read-only --cap-drop=ALL --mount "type=bind,source=$RUNNER_TEMP/replays,destination=/data" quantxzemo:ci backtest --offline --spec examples/$item.json --output /data/$item
+            cmp "$RUNNER_TEMP/native-$item/summary.json" "$RUNNER_TEMP/replays/$item/summary.json"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: QuantXZeMo-${{ runner.os }}
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+            dist/*.sha256

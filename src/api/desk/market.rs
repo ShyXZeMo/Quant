@@ -1,0 +1,326 @@
+use super::{Api, interval};
+use crate::{
+    domain::{Bar, Instrument},
+    storage::Store,
+    workbench::{quotes, tape::Source},
+    workspace::Access,
+};
+use anyhow::{Context, Result, ensure};
+use axum::{
+    Extension, Json,
+    extract::{Query, State},
+    http::HeaderMap,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub(super) fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
+}
+pub(super) fn source(db: &Store, a: &Access, h: &HeaderMap) -> Result<Source> {
+    Source::open(
+        db,
+        a,
+        h.get("x-quant-tape")
+            .map(|s| s.to_str())
+            .transpose()?
+            .unwrap_or("public"),
+    )
+}
+
+#[derive(Deserialize, Default)]
+pub(super) struct Request {
+    symbol: Option<String>,
+    exchange: Option<String>,
+    interval: Option<String>,
+    before: Option<i64>,
+    after: Option<i64>,
+    start: Option<i64>,
+    end: Option<i64>,
+    step: Option<u32>,
+    ts: Option<i64>,
+}
+impl Request {
+    fn symbol<'a>(&'a self, tape: &'a Source) -> &'a str {
+        self.symbol.as_deref().unwrap_or_else(|| match tape {
+            Source::File { archive, .. } => &archive.instrument.symbol,
+            _ => "ETH_USDT",
+        })
+    }
+    async fn instrument(&self, tape: &Source) -> Result<Instrument> {
+        let venue = tape.venue(self.exchange.as_deref())?;
+        tape.instrument(&venue, self.symbol(tape)).await
+    }
+}
+
+fn chart(bars: &[Bar], step: u32) -> Vec<Value> {
+    bars.iter().map(|b|json!({"ts":b.ts-i64::from(step),"open":b.open,"high":b.high,"low":b.low,"close":b.close,"volume":b.volume})).collect()
+}
+const COMMON: [&str; 3] = ["ETH_USDT", "BTC_USDT", "SOL_USDT"];
+pub(super) async fn symbols(
+    State(db): State<Store>,
+    Extension(a): Extension<Access>,
+    h: HeaderMap,
+    Query(q): Query<Request>,
+) -> Api<Json<Value>> {
+    let tape = source(&db, &a, &h)?;
+    let venue = tape.venue(q.exchange.as_deref())?;
+    let symbols = match &tape {
+        Source::Public if venue == "gate" => quotes::gate_symbols()
+            .await
+            .unwrap_or_else(|_| COMMON.map(String::from).to_vec()),
+        Source::File { archive, .. } => vec![archive.instrument.symbol.clone()],
+        _ => COMMON.map(String::from).to_vec(),
+    };
+    Ok(Json(
+        json!({"symbols":symbols,"exchange":venue,"network":tape.network()}),
+    ))
+}
+
+pub(super) async fn candles(
+    State(db): State<Store>,
+    Extension(a): Extension<Access>,
+    h: HeaderMap,
+    Query(q): Query<Request>,
+) -> Api<Json<Value>> {
+    let tape = source(&db, &a, &h)?;
+    let unit = q.interval.as_deref().unwrap_or("5m");
+    let base = interval(unit)?;
+    let step = q.step.unwrap_or(base);
+    let range = tape.range(now());
+    let w = i64::from(base);
+    let last = range.1 / w * w;
+    let first = (range.0 + w - 1) / w * w;
+    let page = if base == 10 { 1800 } else { 360 };
+    let before = q.before.unwrap_or(last);
+    let end = q.end.unwrap_or_else(|| before.min(last));
+    let start = q.start.unwrap_or_else(|| {
+        (end.saturating_sub(page * w))
+            .max(q.after.unwrap_or(first))
+            .max(first)
+            .min(end)
+            .div_euclid(w)
+            * w
+    });
+    if end.saturating_sub(start) / i64::from(step.max(1)) > 5000
+        || start < 0
+        || end < start
+        || end > 253402300799
+        || start % w != 0
+        || end % w != 0
+        || !(base..=1_209_600).contains(&step)
+    {
+        return Err(anyhow::anyhow!("行情范围须按周期对齐").into());
+    }
+    let inst = q.instrument(&tape).await?;
+    let rows = tape
+        .bars(&inst, base, step, start, end.min(last).max(start))
+        .await?;
+    let has_more = start > first && q.after.is_none_or(|after| start > after) && !rows.is_empty();
+    Ok(Json(
+        json!({"symbol":inst.symbol,"interval":unit,"network":tape.network(),"source":tape.key(),"exchange":inst.exchange,
+        "start":start,"end":end,"step":step,"forming":false,"stale":false,"as_of":range.1,
+        "has_more":has_more,"bars":chart(&rows,step)}),
+    ))
+}
+
+// Only native public data or the explicitly selected offline sample can
+// stream. Private tapes stay immutable even when a user navigates back.
+pub(super) async fn live(
+    State(db): State<Store>,
+    Extension(a): Extension<Access>,
+    h: HeaderMap,
+    Query(q): Query<Request>,
+) -> Api<axum::response::Response> {
+    use axum::response::{
+        IntoResponse, Sse,
+        sse::{Event, KeepAlive},
+    };
+    use futures_util::{StreamExt, stream};
+    let tape = source(&db, &a, &h)?;
+    if matches!(tape, Source::File { .. }) {
+        return Err(anyhow::anyhow!("已冻结的归档不提供实时行情").into());
+    }
+    let unit = q.interval.as_deref().unwrap_or("5m").to_owned();
+    let step = interval(&unit)?;
+    let inst = q.instrument(&tape).await?;
+    let rx = crate::workbench::live::subscribe(inst.clone(), step, matches!(tape, Source::Sample))?;
+    let base = json!({"symbol":inst.symbol,"exchange":inst.exchange,"source":tape.key(),"interval":unit,"step":step});
+    let events = stream::unfold((rx, true, base), move |(mut rx, first, base)| async move {
+        let tick = loop {
+            if !first || rx.borrow().is_none() {
+                rx.changed().await.ok()?;
+            }
+            if let Some(t) = *rx.borrow_and_update() {
+                break t;
+            }
+        };
+        let mut data = base.clone();
+        let bar = tick.bar;
+        data["as_of"] = json!(tick.at);
+        data["mode"] = json!(tick.mode);
+        data["forming"] = json!(true);
+        data["bar"] = json!({"ts":bar.ts-i64::from(step),"open":bar.open,"high":bar.high,
+          "low":bar.low,"close":bar.close,"volume":bar.volume});
+        let event = Event::default().data(data.to_string());
+        Some((Ok::<_, std::convert::Infallible>(event), (rx, false, base)))
+    });
+    // Reconnect periodically to check the session and workspace again.
+    let stop = async {
+        tokio::select! {_=tokio::time::sleep(std::time::Duration::from_secs(300))=>(),_=tokio::signal::ctrl_c()=>()}
+    };
+    let mut response = Sse::new(events.take_until(stop))
+        .keep_alive(KeepAlive::new().interval(std::time::Duration::from_secs(5)))
+        .into_response();
+    response.headers_mut().insert(
+        "x-accel-buffering",
+        axum::http::HeaderValue::from_static("no"),
+    );
+    Ok(response)
+}
+
+pub(super) async fn prices(
+    State(db): State<Store>,
+    Extension(a): Extension<Access>,
+    h: HeaderMap,
+) -> Api<Json<Value>> {
+    let tape = source(&db, &a, &h)?;
+    let mut prices = json!({});
+    match &tape {
+        Source::File { archive, root } => {
+            let root = root.clone();
+            let id = archive.id.clone();
+            let bars = tokio::task::spawn_blocking(move || {
+                crate::market::archive::window(&root, &id, None, 1)
+            })
+            .await
+            .map_err(anyhow::Error::from)??;
+            prices[&archive.instrument.symbol] = json!(bars.last().map(|b| b.close));
+        }
+        Source::Public => {
+            prices = quotes::gate_prices().await?;
+        }
+        Source::Sample => {
+            for sym in COMMON {
+                let end = now() / 10 * 10;
+                prices[sym] = json!(
+                    crate::workbench::tape::sample(sym, end - 10, end, 10)
+                        .next()
+                        .map(|r| r.close)
+                );
+            }
+        }
+    }
+    Ok(Json(
+        json!({"network":tape.network(),"prices":prices,"stale":false}),
+    ))
+}
+
+pub(super) async fn prints(
+    State(db): State<Store>,
+    Extension(a): Extension<Access>,
+    h: HeaderMap,
+    Query(q): Query<Request>,
+) -> Api<Json<Value>> {
+    let tape = source(&db, &a, &h)?;
+    let ts = q.ts.context("缺少逐笔时间")?;
+    let venue = tape.venue(q.exchange.as_deref())?;
+    let symbol = q.symbol(&tape);
+    let data = if matches!(tape, Source::Public) && venue == "gate" {
+        quotes::prints(symbol,ts).await.unwrap_or_else(|_|json!({"symbol":symbol,"exchange":"gate","ts":ts,"rows":[],"complete":false,"message":"Gate 暂未返回这个时间段的市场逐笔。"}))
+    } else {
+        json!({"symbol":symbol,"exchange":venue,"ts":ts,"rows":[],"complete":false,"message":"该行情源只有 K 线，未记录交易所逐笔成交。"})
+    };
+    Ok(Json(data))
+}
+
+async fn market(tape: &Source, q: &Request) -> Result<Value> {
+    let inst = q.instrument(tape).await?;
+    let (lo, now) = tape.range(now());
+    let step = match tape {
+        Source::File { archive, .. } if !300u32.is_multiple_of(archive.interval_secs) => {
+            archive.interval_secs
+        }
+        _ => 300,
+    };
+    let w = i64::from(step);
+    let end = now / w * w;
+    let start = (end - 288 * w).max((lo + w - 1) / w * w).min(end);
+    let bars = tape.bars(&inst, step, step, start, end).await?;
+    let last = bars.last().context("当前数据源暂无完整 K 线")?;
+    let quote = if matches!(tape, Source::Public) && inst.exchange == "gate" {
+        quotes::quote(&quotes::gate_contract(&inst.symbol).await?, now)
+    } else {
+        json!({"ts":last.ts,"mark_price":last.mark,"last":last.close,"tick_size":inst.tick_size,"lot_size":inst.units()})
+    };
+    let day: Vec<_> = bars.iter().filter(|r| r.ts > end - 86400).collect();
+    ensure!(!day.is_empty(), "缺少最近行情");
+    let hi = day.iter().map(|b| b.high).reduce(f64::max);
+    let low = day.iter().map(|b| b.low).reduce(f64::min);
+    let prev = day
+        .first()
+        .filter(|b| b.ts - w <= end - 86400)
+        .map(|b| b.open);
+    let change = prev.map(|open| (last.close / open - 1.) * 100.);
+    let mut atr = None;
+    if bars.len() >= 15 {
+        let tr = bars
+            .windows(2)
+            .map(|r| r[1].high.max(r[0].close) - r[1].low.min(r[0].close));
+        let mut value = tr.clone().take(14).sum::<f64>() / 14.;
+        for n in tr.skip(14) {
+            value += (n - value) / 14.;
+        }
+        atr = Some(value);
+    }
+    Ok(
+        json!({"symbol":inst.symbol,"exchange":inst.exchange,"network":tape.network(),"quote":quote,"instrument":inst,"stale":false,
+        "high_24h":hi,"low_24h":low,"change_24h_pct":change,"close_price":last.close,"atr_usdt":atr,"interval_secs":step,
+        "candles":chart(&bars,step)}),
+    )
+}
+
+pub(super) async fn overview(
+    State(db): State<Store>,
+    Extension(a): Extension<Access>,
+    h: HeaderMap,
+    Query(q): Query<Request>,
+) -> Api<Json<Value>> {
+    let tape = source(&db, &a, &h)?;
+    let market = market(&tape, &q).await?;
+    let jobs = super::research::recent(&db, &a, 0).await?;
+    let at = now();
+    let events = crate::workbench::news::feed(&db, at, false).await?;
+    Ok(Json(
+        json!({"now":at,"source":tape.key(),"market":market,"research_jobs":jobs,"events":events}),
+    ))
+}
+
+pub(super) async fn feed(
+    State(db): State<Store>,
+    Extension(_): Extension<Access>,
+) -> Api<Json<Value>> {
+    Ok(Json(crate::workbench::news::feed(&db, now(), true).await?))
+}
+pub(super) async fn refresh(
+    State(db): State<Store>,
+    Extension(a): Extension<Access>,
+) -> Api<Json<Value>> {
+    if !a.can_write() {
+        return Err(anyhow::anyhow!("工作区只读").into());
+    }
+    crate::workbench::news::refresh(&db).await?;
+    Ok(Json(crate::workbench::news::feed(&db, now(), true).await?))
+}
+pub(super) async fn study(
+    State(db): State<Store>,
+    Extension(a): Extension<Access>,
+    h: HeaderMap,
+    Json(q): Json<crate::workbench::study::Study>,
+) -> Api<Json<Value>> {
+    Ok(Json(q.run(source(&db, &a, &h)?, now()).await?))
+}

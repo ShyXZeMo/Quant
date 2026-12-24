@@ -1,0 +1,98 @@
+{
+  "format": "quantxzemo.receipts.v1",
+  "batches": [
+    {
+      "ts": 1704067260,
+      "status": "complete",
+      "fills": []
+    },
+    {
+      "ts": 1704067320,
+      "status": "complete",
+      "fills": [
+        {
+          "id": "match-1",
+          "receipt": {
+            "order_id": 1,
+            "at": 1704067260,
+            "visible_at": 1704067260,
+            "lots": 2,
+            "price": 100,
+            "fee": 0.2
+          }
+        }
+      ]
+    },
+    {
+      "ts": 1704067380,
+      "status": "complete",
+      "fills": [
+        {
+          "id": "match-2",
+          "receipt": {
+            "order_id": 1,
+            "at": 1704067320,
+            "visible_at": 1704067320,
+            "lots": 1,
+            "price": 102,
+            "fee": 0.102
+          }
+        }
+      ]
+    },
+    {
+      "ts": 1704067440,
+      "status": "complete",
+      "fills": [
+        {
+          "id": "match-3",
+          "receipt": {
+            "order_id": 2,
+            "at": 1704067380,
+            "visible_at": 1704067380,
+            "lots": 2,
+            "price": 106,
+            "fee": 0.212
+          }
+        }
+      ]
+    },
+    {
+      "ts": 1704067500,
+      "status": "complete",
+      "fills": [
+        {
+          "id": "match-4",
+          "receipt": {
+            "order_id": 2,
+            "at": 1704067440,
+            "visible_at": 1704067440,
+            "lots": 1,
+            "price": 107,
+            "fee": 0.107
+          }
+        }
+      ]
+    },
+    {
+      "ts": 1704067560,
+      "status": "complete",
+      "fills": []
+    },
+    {
+      "ts": 1704067620,
+      "status": "complete",
+      "fills": []
+    },
+    {
+      "ts": 1704067680,
+      "status": "complete",
+      "fills": []
+    },
+    {
+      "ts": 1704067740,
+      "status": "complete",
+      "fills": []
+    }
+  ]
+}

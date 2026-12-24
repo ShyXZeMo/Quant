@@ -1,0 +1,206 @@
+//! Strategy-based execution uses account-bound immutable inputs. Drafts are
+//! distinct from research jobs and confer no permission to submit orders.
+mod activation;
+use super::{
+    accounts::{Account, uid},
+    assignments::{Prepared, Start},
+    catalog::Catalog,
+    connected, quotes,
+    replay::Research,
+};
+use crate::{
+    config::Simulation,
+    exchange::private::PositionMode,
+    storage::Store,
+    strategy::{Sizing, Strategy},
+    workspace::Access,
+};
+pub(super) use activation::{activation_data, start_job};
+use anyhow::{Context, Result, ensure};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sqlx::{SqliteConnection, types::Json};
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Direct {
+    pub(crate) strategy_id: String,
+    pub(crate) revision: u64,
+    pub(crate) symbol: String,
+    pub(crate) sample_seconds: u32,
+    pub(crate) evaluation_ms: Option<u32>,
+    pub(crate) source: String,
+}
+
+impl Direct {
+    pub(crate) async fn resolve(self, db: &Store, a: &Access) -> Result<Research> {
+        ensure!(
+            matches!(self.source.as_str(), "sample" | "public"),
+            "直接启动请选择公开行情或示例行情"
+        );
+        ensure!(
+            [10, 60, 300].contains(&self.sample_seconds),
+            "采样周期请选 10 秒、1 分钟或 5 分钟"
+        );
+        ensure!(
+            matches!(self.evaluation_ms, None | Some(20 | 200)),
+            "盘中评估间隔仅支持 20 或 200 毫秒"
+        );
+        ensure!(quotes::symbol_ok(&self.symbol), "合约代码无效");
+        if self.source == "sample" {
+            ensure!(
+                matches!(self.symbol.as_str(), "ETH_USDT" | "BTC_USDT" | "SOL_USDT"),
+                "示例行情只有 ETH、BTC 和 SOL"
+            );
+        }
+        let library = Catalog::load(db, a, None).await?;
+        ensure!(
+            library.revision == self.revision,
+            "策略库已更新，请重新选择策略"
+        );
+        let profile = library
+            .find(&self.strategy_id)
+            .context("请选择已保存的策略")?
+            .clone();
+        // The account fixes the venue during preparation. Only the execution
+        // worker decides the warm-up boundary, after accepting a launch.
+        Ok(Research {
+            exchange: String::new(),
+            profile,
+            revision: Some(self.revision),
+            symbol: self.symbol,
+            sample_seconds: self.sample_seconds,
+            evaluation_ms: self.evaluation_ms,
+            source: self.source,
+            research_settings: Default::default(),
+            start: String::new(),
+            end: String::new(),
+            from: 0,
+            until: 0,
+            rolling_snapshot: false,
+        })
+    }
+    pub(crate) async fn preview(self, db: &Store, a: &Access) -> Result<Value> {
+        let run = self.resolve(db, a).await?;
+        let (plan, sim) = run.compile()?;
+        supported(&plan.strategy)?;
+        let id = run.profile["id"].as_str().context("缺少策略编号")?;
+        Ok(describe(&run, id, None, &plan.strategy, &sim, true))
+    }
+}
+
+pub(crate) fn supported(s: &Strategy) -> Result<()> {
+    ensure!(
+        s.events.is_none() && s.references.is_empty(),
+        "该策略依赖历史事件或额外行情，仅支持历史回放"
+    );
+    ensure!(
+        !matches!(s.sizing, Sizing::Settled { .. } | Sizing::Historical { .. }),
+        "该策略的凯利仓位需要已结算样本，请选择含样本的回测"
+    );
+    Ok(())
+}
+
+fn describe(
+    run: &Research,
+    id: &str,
+    account: Option<&str>,
+    s: &Strategy,
+    sim: &Simulation,
+    detail: bool,
+) -> Value {
+    let mut view = json!({"id":id,"account_id":account,"name":run.profile["name"],"profile_id":run.profile["id"],
+        "direct":true,"status":"direct","source":run.source,"exchange":run.exchange,
+        "symbol":run.symbol,"sample_seconds":run.sample_seconds,
+        "timing":s.timing,"evaluation_ms":super::ticks::cadence(run,s),"start":"","end":"",
+        "revision":run.revision,"research_settings":run.research_settings,
+        "result":{"capital":sim.capital,"leverage":s.leverage,"max_notional_usdt":s.risk.max_notional_usdt,
+            "sizing":s.sizing,"position_mode":PositionMode::required(s.hedge).name(),"exchange_block":connected::strategy_block(s)}});
+    if detail {
+        view["profile"] = run.profile.clone();
+        let r = &mut view["result"];
+        r["simulation"] = json!(sim);
+        r["indicators"] = json!(s.indicators);
+        r["rules"] = json!(s.groups);
+        r["exchange"] = json!(run.exchange);
+        r["sample_seconds"] = json!(run.sample_seconds);
+        r["symbol"] = json!(run.symbol);
+    }
+    view
+}
+
+pub(super) async fn freeze(
+    db: &Store,
+    a: &Access,
+    variants: Vec<(Account, Research, Strategy, Simulation)>,
+) -> Result<Vec<Prepared>> {
+    let _guard = db.write_guard()?;
+    let mut tx = db.app.begin_with("BEGIN IMMEDIATE").await?;
+    // Abandoned previews are disposable. A confirmed run keeps its snapshot
+    // permanently, including after a stop, so its activity stays reproducible.
+    sqlx::query("DELETE FROM desk_direct WHERE workspace=? AND created<unixepoch()-86400 AND NOT EXISTS (SELECT 1 FROM desk_tasks WHERE direct_id=desk_direct.id)")
+        .bind(&a.workspace).execute(&mut *tx).await?;
+    let mut out = Vec::with_capacity(variants.len());
+    for (account, run, s, sim) in variants {
+        let id = format!("direct-{}", uid());
+        let view = describe(&run, &id, Some(&account.id), &s, &sim, false);
+        let inserted=sqlx::query("INSERT INTO desk_direct(id,workspace,account_id,revision,metadata,summary)
+            SELECT ?,workspace,id,revision,?,? FROM desk_accounts WHERE workspace=? AND id=? AND revision=? AND retired=0")
+            .bind(&id).bind(Json(&run)).bind(Json(&view)).bind(&a.workspace).bind(&account.id).bind(account.revision)
+            .execute(&mut *tx).await?;
+        ensure!(inserted.rows_affected() == 1, "账户已变化，请重新选择");
+        out.push(Prepared {
+            account_id: account.id,
+            revision: account.revision,
+            exchange: account.exchange,
+            job_id: id,
+            status: "completed".into(),
+        });
+    }
+    tx.commit().await?;
+    Ok(out)
+}
+
+pub(super) async fn lookup(
+    c: &mut SqliteConnection,
+    a: &Access,
+    target: &Start,
+) -> Result<Research> {
+    ensure!(target.follow, "直接运行只允许跟随新行情");
+    let run:Json<Research>=sqlx::query_scalar("SELECT metadata FROM desk_direct WHERE workspace=? AND id=? AND account_id=? AND revision=?")
+        .bind(&a.workspace).bind(&target.job_id).bind(&target.account_id).bind(target.revision)
+        .fetch_optional(c).await?.context("策略快照与账户或版本不符，请重新核对")?;
+    Ok(run.0)
+}
+
+pub(crate) async fn detail(db: &Store, a: &Access, id: &str) -> Result<Option<Value>> {
+    let row: Option<(String, Json<Research>)> =
+        sqlx::query_as("SELECT account_id,metadata FROM desk_direct WHERE workspace=? AND id=?")
+            .bind(&a.workspace)
+            .bind(id)
+            .fetch_optional(&db.app)
+            .await?;
+    let Some((account, Json(run))) = row else {
+        return Ok(None);
+    };
+    let (plan, sim) = run.compile()?;
+    Ok(Some(describe(
+        &run,
+        id,
+        Some(&account),
+        &plan.strategy,
+        &sim,
+        true,
+    )))
+}
+
+pub(crate) async fn list(
+    db: &Store,
+    a: &Access,
+    selected: Option<&str>,
+) -> Result<Vec<Json<Value>>> {
+    Ok(sqlx::query_scalar("SELECT d.summary FROM desk_direct d JOIN desk_tasks t ON t.direct_id=d.id AND t.workspace=d.workspace
+        WHERE d.workspace=? AND NOT EXISTS(SELECT 1 FROM desk_removed_tasks h WHERE h.task_id=t.id AND h.generation=t.generation AND t.state='stopped')
+        GROUP BY d.id ORDER BY (d.id=?) DESC,MAX(t.state IN ('starting','running','reconcile')) DESC,MAX(t.touched) DESC,MAX(t.rowid) DESC LIMIT 200")
+        .bind(&a.workspace).bind(selected).fetch_all(&db.app).await?)
+}

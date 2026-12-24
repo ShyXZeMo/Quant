@@ -1,0 +1,193 @@
+use super::{Api, Failure};
+use crate::{
+    storage::Store,
+    workbench::{
+        accounts,
+        assignments::{self, Batch, Prepare, Prepared, Start, Stop},
+        catalog::Catalog,
+        connected,
+        consent::Review,
+        direct,
+        paper::{self, Task},
+    },
+    workspace::Access,
+};
+use anyhow::Result;
+use axum::{
+    Extension, Json,
+    extract::{Query, State},
+    http::HeaderMap,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+pub(super) async fn preview(
+    State(db): State<Store>,
+    Extension(a): Extension<Access>,
+    Json(input): Json<direct::Direct>,
+) -> Api<Json<Value>> {
+    Ok(Json(input.preview(&db, &a).await?))
+}
+
+pub(super) async fn prepare(
+    State(db): State<Store>,
+    Extension(a): Extension<Access>,
+    Json(input): Json<Prepare>,
+) -> Api<Json<Vec<Prepared>>> {
+    Ok(Json(assignments::prepare(&db, &a, input).await?))
+}
+fn owner_session<'a>(headers: &'a HeaderMap, user: &crate::accounts::Principal) -> Result<&'a str> {
+    super::accounts::secure(headers)?;
+    anyhow::ensure!(
+        user.access.can_write() && user.home == user.access.workspace,
+        "仅账户所有者可确认实盘"
+    );
+    super::super::guard::cookie(headers, "qx_session").ok_or_else(|| anyhow::anyhow!("请重新登录"))
+}
+pub(super) async fn review(
+    State(db): State<Store>,
+    Extension(user): Extension<crate::accounts::Principal>,
+    headers: HeaderMap,
+    Json(input): Json<Batch>,
+) -> Api<Json<Value>> {
+    let session = owner_session(&headers, &user)?;
+    if input.review_id.is_some() {
+        return Err(anyhow::anyhow!("请重新核对启动参数").into());
+    }
+    let id = Review::issue(&db, &user.access, session, &input.targets).await?;
+    Ok(Json(json!({"review_id":id})))
+}
+pub(super) async fn batch(
+    State(db): State<Store>,
+    Extension(user): Extension<crate::accounts::Principal>,
+    headers: HeaderMap,
+    Json(input): Json<Batch>,
+) -> Api<Json<Vec<Task>>> {
+    let a = &user.access;
+    let review = if let Some(id) = input.review_id {
+        let session = owner_session(&headers, &user)?;
+        Some(Review::from_request(session, &id, a, &input.targets)?)
+    } else {
+        if input.targets.iter().any(|t| t.confirmation.is_some()) {
+            super::accounts::secure(&headers)?;
+        }
+        None
+    };
+    Ok(Json(
+        assignments::launch_reviewed(&db, a, input.targets, review).await?,
+    ))
+}
+pub(super) async fn start(
+    State(db): State<Store>,
+    Extension(a): Extension<Access>,
+    headers: HeaderMap,
+    Json(q): Json<Start>,
+) -> Api<Json<Task>> {
+    if q.confirmation.is_some() {
+        super::accounts::secure(&headers)?;
+    }
+    Ok(Json(assignments::launch(&db, &a, vec![q]).await?.remove(0)))
+}
+pub(super) async fn reconcile(
+    State(db): State<Store>,
+    Extension(a): Extension<Access>,
+    headers: HeaderMap,
+    Json(input): Json<connected::Review>,
+) -> Api<Json<Task>> {
+    super::accounts::secure(&headers)?;
+    Ok(Json(connected::reconcile(&db, &a, input).await?))
+}
+pub(super) async fn remove(
+    State(db): State<Store>,
+    Extension(a): Extension<Access>,
+    Json(q): Json<assignments::Remove>,
+) -> Api<Json<Value>> {
+    assignments::remove(&db, &a, q).await?;
+    Ok(Json(json!({"removed":true})))
+}
+pub(super) async fn stop(
+    State(db): State<Store>,
+    Extension(a): Extension<Access>,
+    Json(q): Json<Stop>,
+) -> Api<Json<Task>> {
+    Ok(Json(assignments::stop(&db, &a, q).await?))
+}
+
+#[derive(Deserialize)]
+pub(super) struct Selection {
+    task_id: Option<String>,
+    job_id: Option<String>,
+    before: Option<i64>,
+}
+async fn reports(db: &Store, a: &Access, selected: Option<&str>) -> Result<Vec<Value>> {
+    let records = sqlx::query_as::<_, (String, String)>(
+        "SELECT d.job_id, d.metadata FROM desk_runs d
+         JOIN jobs j ON j.workspace=d.workspace AND d.job_id=j.id
+         WHERE j.status='completed' AND d.workspace=? AND d.hidden=0 ORDER BY
+         (d.job_id=?) DESC,
+         EXISTS(SELECT 1 FROM desk_tasks p WHERE p.job_id=d.job_id AND p.workspace=d.workspace
+                AND p.state IN ('starting','running','reconcile')) DESC,
+         j.created DESC, j.rowid DESC LIMIT 150",
+    )
+    .bind(&a.workspace)
+    .bind(selected)
+    .fetch_all(&db.app)
+    .await?;
+    let library = Catalog::load(db, a, None).await?;
+    let mut options = vec![];
+    for (id, metadata) in records {
+        let run = crate::workbench::report::decode(&metadata)?;
+        // Changing another profile also increments the library revision.
+        // Compare the actual rule snapshot, including unsaved research drafts.
+        let current =
+            run.profile["id"].as_str().and_then(|id| library.find(id)) == Some(&run.profile);
+        options.push(json!({"id":id,"name":run.profile["name"],"profile_id":run.profile["id"],"exchange":run.exchange,
+            "symbol":run.symbol,"start":run.start,"end":run.end,"source":run.source,"sample_seconds":run.sample_seconds,
+            "research_settings":run.research_settings,"revision":run.revision,"matches_current":current}));
+    }
+    Ok(options)
+}
+
+pub(super) async fn list(
+    State(db): State<Store>,
+    Extension(a): Extension<Access>,
+    Query(q): Query<Selection>,
+) -> Api<Json<Value>> {
+    let tasks = paper::list(&db, &a).await?;
+    let task = match &q.task_id {
+        Some(id) => Some(
+            tasks
+                .iter()
+                .find(|t| &t.id == id && q.job_id.as_ref().is_none_or(|j| *j == t.job_id))
+                .ok_or_else(Failure::missing)?,
+        ),
+        None => tasks.iter().find(|t| Some(&t.job_id) == q.job_id.as_ref()),
+    };
+    let activity = if let Some(task) = task {
+        db.desk_activity(&a, &format!("desk-{}", task.id), q.before)
+            .await?
+    } else {
+        None
+    };
+    if q.before.is_some() {
+        return Ok(Json(json!({"activity":activity})));
+    }
+    let options = reports(
+        &db,
+        &a,
+        task.map(|t| t.job_id.as_str()).or(q.job_id.as_deref()),
+    )
+    .await?;
+    let direct_runs = direct::list(
+        &db,
+        &a,
+        task.map(|t| t.job_id.as_str()).or(q.job_id.as_deref()),
+    )
+    .await?;
+    let accounts = accounts::list(&db, &a).await?;
+    let runner = crate::workbench::supervisor::status(&db).await?;
+    Ok(Json(
+        json!({"tasks":tasks,"accounts":accounts,"selected_task":task.map(|t|&t.id),
+        "activity":activity,"reports":options,"direct_runs":direct_runs,"disabled":db.root.join("TRADING_DISABLED").exists(),"live_enabled":runner.live,"owner_confirmation":runner.owner_confirmation && a.can_write(),"runner_online":runner.online}),
+    ))
+}

@@ -1,0 +1,508 @@
+//! Project the native Parquet results onto the existing research charts.
+//! Always read the complete fills table, not the short report preview.
+pub(crate) mod pages;
+use super::replay::Research;
+use crate::{
+    backtest::{self, Summary},
+    config::Job,
+    storage::read_json,
+};
+use anyhow::{Context, Result, ensure};
+use parquet::{
+    file::reader::{FileReader, SerializedFileReader},
+    record::RowAccessor,
+};
+use serde_json::{Value, json};
+use std::{fs::File, path::Path};
+
+#[derive(Default)]
+struct Executions {
+    rows: Vec<Value>,
+    group: [u64; 2],
+    net: [f64; 2],
+    next: u64,
+    truncated: bool,
+}
+
+impl Executions {
+    // The seed and each later fill share the same trade grouping and net P&L,
+    // including positions opened before the first incremental close.
+    fn push(&mut self, job: &Job, row: &crate::engine::Fill) {
+        use crate::engine::Action;
+        if self.rows.len() >= 50_000 {
+            self.truncated = true;
+            return;
+        }
+        let i = row.side.index();
+        let action = match row.action {
+            Action::Open if self.group[i] > 0 => Action::Add,
+            Action::Open => {
+                self.next += 1;
+                self.group[i] = self.next;
+                self.net[i] = 0.;
+                Action::Open
+            }
+            Action::Close if row.remaining > 0 => Action::Reduce,
+            action => action,
+        };
+        self.net[i] += row.realized - row.fee;
+        let qty = row.units;
+        let price = row.price;
+        let lev = job.strategy.leverage;
+        let mut fill = json!({"ts":row.at,"at_close":false,"trade_id":self.group[i],"side":row.side,
+            "action":action,"order_id":row.order_id,"signal_at":row.signal_at,"visible_at":row.visible_at,
+            "reason":row.reason,"qty":qty,"unit":job.instrument.symbol.trim_end_matches("_USDT"),
+            "price":price,"fee":row.fee,"notional":qty*price,"margin":qty*price/f64::from(lev),
+            "leverage":lev,"cash":row.cash});
+        if action == Action::Close {
+            fill["pnl"] = json!(self.net[i]);
+            fill["pnl_basis"] = json!("整笔净盈亏");
+            self.group[i] = 0;
+        } else if action == Action::Reduce {
+            fill["pnl"] = json!(row.realized);
+            fill["pnl_basis"] = json!("毛盈亏");
+        }
+        self.rows.push(fill);
+    }
+    fn read(dir: &Path, job: &Job) -> Result<Self> {
+        let reader = SerializedFileReader::new(File::open(dir.join("trades.parquet"))?)?;
+        let mut trades = Self::default();
+        for row in reader.into_iter().take(50_001) {
+            let r = row?;
+            trades.push(
+                job,
+                &crate::engine::Fill {
+                    order_id: r.get_long(0)?.try_into()?,
+                    signal_at: r.get_long(1)?,
+                    at: r.get_long(2)?,
+                    visible_at: r.get_long(3)?,
+                    action: serde_json::from_value(json!(r.get_string(4)?))?,
+                    side: serde_json::from_value(json!(r.get_string(5)?))?,
+                    reason: serde_json::from_value(json!(r.get_string(6)?))?,
+                    lots: r.get_long(7)?,
+                    remaining: r.get_long(8)?,
+                    units: r.get_double(9)?,
+                    price: r.get_double(10)?,
+                    fee: r.get_double(11)?,
+                    realized: r.get_double(12)?,
+                    trade_net: None,
+                    cash: r.get_double(13)?,
+                },
+            );
+        }
+        Ok(trades)
+    }
+}
+
+/// Keep local extremes in chronological order. Include each new drawdown
+/// record so that the displayed trough agrees with the full resolution run.
+fn equity(dir: &Path, start: i64) -> Result<(Vec<(i64, f64)>, u64)> {
+    let reader = SerializedFileReader::new(File::open(dir.join("equity.parquet"))?)?;
+    let count = reader.metadata().file_metadata().num_rows() as u64;
+    let stride = if count <= 30_000 {
+        1
+    } else {
+        count.div_ceil(2500)
+    };
+    let mut curve = vec![];
+    let mut bucket = Vec::new();
+    let mut deepest = (0., (start, 0.));
+    let mut peak = (start, 0.);
+    let mut top = peak;
+    for row in reader {
+        let row = row?;
+        let ts = row.get_long(0)?;
+        if ts <= start {
+            continue;
+        }
+        let v = row.get_double(5)?;
+        let point = (ts, v);
+        let dd = row.get_double(6)?;
+        if v > peak.1 {
+            peak = point;
+        }
+        if dd > deepest.0 {
+            deepest = (dd, point);
+            top = peak;
+        }
+        if stride == 1 {
+            curve.push(point);
+            continue;
+        }
+        bucket.push(point);
+        if bucket.len() as u64 >= stride {
+            flush(&mut bucket, &mut curve);
+        }
+    }
+    flush(&mut bucket, &mut curve);
+    if stride != 1 && deepest.0 > 0. {
+        if top.0 > start {
+            curve.push(top)
+        }
+        curve.push(deepest.1);
+        curve.sort_unstable_by_key(|p| p.0);
+        curve.dedup_by_key(|p| p.0);
+    }
+    Ok((curve, stride))
+}
+fn flush(bucket: &mut Vec<(i64, f64)>, curve: &mut Vec<(i64, f64)>) {
+    if bucket.is_empty() {
+        return;
+    }
+    let cmp = |a: &&(i64, f64), b: &&(i64, f64)| a.1.total_cmp(&b.1);
+    let low = bucket.iter().min_by(cmp).unwrap();
+    let high = bucket.iter().max_by(cmp).unwrap();
+    for p in bucket.iter().filter(|p| {
+        p.0 == low.0 || p.0 == high.0 || p.0 == bucket[0].0 || p.0 == bucket.last().unwrap().0
+    }) {
+        curve.push(*p);
+    }
+    bucket.clear();
+}
+
+// A long-running chart grows by one point per sample. Compact on time
+// boundaries that are multiples of the previous bucket width. Preserve the
+// worst peak/trough pair even if both land inside a single new bucket.
+fn compact_curve(
+    curve: &mut Vec<(i64, f64)>,
+    start: i64,
+    width: i64,
+    capital: f64,
+    stride: &mut u64,
+) {
+    let Some(last) = curve.last() else { return };
+    let samples = ((last.0 - start) / width) as u64;
+    let target = samples.div_ceil(2500);
+    while *stride < target {
+        *stride *= 2;
+    }
+    let bucket = |t: i64| (t - start - 1) / (width * *stride as i64);
+    let mut out = Vec::new();
+    let mut peak = (start, capital);
+    let mut worst = (0., peak, peak);
+    for group in curve.chunk_by(|a, b| bucket(a.0) == bucket(b.0)) {
+        for &p in group {
+            if p.1 > peak.1 {
+                peak = p;
+            }
+            let loss = 1. - p.1 / peak.1;
+            if loss > worst.0 {
+                worst = (loss, peak, p);
+            }
+        }
+        flush(&mut group.to_vec(), &mut out);
+    }
+    if worst.0 > 0. {
+        if worst.1.0 > start {
+            out.push(worst.1);
+        }
+        out.push(worst.2);
+        out.sort_unstable_by_key(|p| p.0);
+        out.dedup_by_key(|p| p.0);
+    }
+    *curve = out;
+}
+
+pub fn basic(s: &Summary) -> Value {
+    json!({"kind":"strategy_replay_v1","engine":"quantxzemo","symbol":s.symbol,"state":"complete",
+        "engine_label":"因子策略 · QuantXZeMo","start_ts":s.start,"end_ts":s.end,"capital":s.capital,"ending":s.equity,"cash":s.cash,
+        "return_pct":s.return_pct,"max_drawdown_pct":s.max_drawdown_pct,"trades":s.closed_trades,"wins":s.wins,
+        "win_rate_pct":(s.closed_trades!=0).then(||100.*s.wins as f64/s.closed_trades as f64),
+        "net_pnl":s.equity-s.capital,"realized_net_pnl":s.cash-s.capital,"unrealized":s.unrealized,
+        "fees":s.fees,"funding":s.funding,"raw_candidates":s.signals,"liquidations":s.maintenance_calls,
+        "open_at_end":u8::from(s.long_lots>0)+u8::from(s.short_lots>0),"fingerprint":s.strategy_sha256,
+        "samples":s.samples,"orders":s.orders,"fills":s.fills,"data_version":s.data_version,"tape_sha256":s.tape_sha256})
+}
+
+pub fn detail(dir: &Path, run: &Research) -> Result<Value> {
+    let (view, summary) = Projection::open(dir)?;
+    view.render(run, &summary)
+}
+
+// The optional in-memory browser view is rebuildable from the verified seed
+// and journal. A worker with no viewers never builds or polls a chart.
+pub(super) struct Projection {
+    job: Job,
+    trades: Executions,
+    curve: Vec<(i64, f64)>,
+    stride: u64,
+    signals: std::collections::VecDeque<crate::engine::Signal>,
+    pub cursor: i64,
+    pub chain: String,
+}
+impl Projection {
+    pub(super) fn open(dir: &Path) -> Result<(Self, Summary)> {
+        backtest::verify(dir)?;
+        let mut job: Job = read_json(&dir.join("job.json"))?;
+        let s: Summary = read_json(&dir.join("summary.json"))?;
+        let trades = Executions::read(dir, &job)?;
+        let (curve, stride) = equity(dir, s.start)?;
+        let preview: backtest::Preview = read_json(&dir.join("preview.json"))?;
+        job.data.cross = Vec::new();
+        Ok((
+            Self {
+                job,
+                trades,
+                curve,
+                stride,
+                signals: preview.signals,
+                cursor: s.end,
+                chain: s.tape_sha256.clone(),
+            },
+            s,
+        ))
+    }
+
+    pub(super) fn append(&mut self, part: crate::backtest::follow::Part) -> Result<()> {
+        let w = i64::from(self.job.data.interval_secs);
+        for step in part.steps {
+            ensure!(step.point.ts == self.cursor + w, "增量报告的时间不连续");
+            self.cursor = step.point.ts;
+            self.curve.push((self.cursor, step.point.equity));
+            if self.curve.len() > 30_000 {
+                compact_curve(
+                    &mut self.curve,
+                    self.job.data.trade_from.context("自动回测缺少起点")?,
+                    w,
+                    self.job.simulation.capital,
+                    &mut self.stride,
+                );
+            }
+            for fill in step.fills {
+                self.trades.push(&self.job, &fill);
+            }
+            if let Some(signal) = step.signal {
+                self.signals.push_back(signal);
+                if self.signals.len() > 200 {
+                    self.signals.pop_front();
+                }
+            }
+        }
+        self.job.data.replacements.extend(part.changes);
+        super::history::cache::coalesce(&mut self.job.data.replacements);
+        Ok(())
+    }
+    pub(super) fn render(&self, run: &Research, s: &Summary) -> Result<Value> {
+        let job = &self.job;
+        let stride = self.stride;
+        let truncated = self.trades.truncated;
+        let (mut rows, curve) = (self.trades.rows.clone(), &self.curve);
+        ensure!(
+            s.symbol == run.symbol
+                && s.start == run.from
+                && s.end == run.until
+                && self.cursor == s.end,
+            "报告与请求的行情范围不匹配"
+        );
+        ensure!(
+            curve
+                .last()
+                .is_some_and(|v| v.0 == s.end && (v.1 - s.equity).abs() < 1e-6),
+            "报告权益与期末余额不一致"
+        );
+        let source = match run.source.as_str() {
+            "sample" => "离线示例行情",
+            "public" => "公开行情",
+            _ => "导入归档",
+        };
+        let mut notes = vec![format!(
+            "{} · {} · 每 {} 秒采样，按可见时点决策，在下一可成交开盘模拟撮合。",
+            run.exchange, source, run.sample_seconds
+        )];
+        if let Some(basis) = &job.basis {
+            notes.push(format!(
+                "凯利样本来自回测 {}。仅计入当前信号之前已经结算的交易。",
+                basis.source
+            ));
+        }
+        if !job.data.warmup_5m.is_empty() {
+            notes.push(format!(
+                "预热使用 {} 根已收盘 5 分钟线，预热数据只计算指标，不参与交易。",
+                job.data.warmup_5m.len()
+            ));
+        }
+        if run.source == "sample" {
+            notes.push("示例价格仅用于检查操作与规则。".to_owned());
+        }
+        if !job.data.replacements.is_empty() {
+            let mut counts = std::collections::BTreeMap::new();
+            for row in &job.data.replacements {
+                let total = counts
+                    .entry((row.exchange.as_str(), row.symbol.as_str(), row.step))
+                    .or_insert(0_u64);
+                *total = total.saturating_add(row.rows);
+            }
+            let detail = counts
+                .into_iter()
+                .map(|((v, s, t), n)| format!("{v} {s} {t} 秒 {n} 根"))
+                .collect::<Vec<_>>()
+                .join("、");
+            notes.push(format!("跨平台补齐了公开行情缺口（{detail}）。价格和成交量可能与原平台不同。实盘仅跟随账户所在平台的新行情。"));
+        }
+        if matches!(run.source.as_str(), "sample" | "public") {
+            notes.push("K 线使用收盘价代替标记价，未计历史资金费。".into());
+        }
+        if stride > 1 {
+            notes.push(format!(
+                "权益图分组保留首尾与峰谷，每组最多 {stride} 根，汇总指标按完整采样计算。"
+            ))
+        }
+        if truncated {
+            notes.push("页面仅载入前 50,000 条成交，完整明细可下载 Parquet。".into())
+        }
+        if s.funding != 0. {
+            notes.push("整笔净盈亏另需计入资金费，汇总权益已计入。".into());
+            for row in &mut rows {
+                if row["pnl_basis"] == "整笔净盈亏" {
+                    row["pnl_basis"] = json!("扣手续费后");
+                }
+            }
+        }
+        let mut out = basic(s);
+        if let Some(risk) = &s.protection {
+            out["risk_events"] = json!(risk.events);
+            out["risk_events_count"] = json!(risk.count);
+            out["performance_risk"] = json!(job.strategy.risk.performance);
+            out["halt_at"] = json!(risk.halt_at);
+            out["halt_reason"] = if risk.halt_at.is_some() {
+                json!("negative_rolling_net_pnl")
+            } else if risk.paused_today {
+                json!("loss_streak")
+            } else {
+                Value::Null
+            };
+        }
+        out["signals"] = json!(self.signals);
+        out["indicators"] = json!(job.strategy.indicators);
+        out["rules"] = json!(job.strategy.groups);
+        out["long_lots"] = json!(s.long_lots);
+        out["short_lots"] = json!(s.short_lots);
+        if job.strategy.scores.is_some() {
+            out["engine_label"] = json!("评分策略 · QuantXZeMo");
+        }
+        out["order_fills"] = Value::Array(rows);
+        out["daily_equity"] = json!(curve);
+        out["exchange"] = json!(run.exchange);
+        out["instrument"] = json!(job.instrument);
+        out["sample_seconds"] = json!(run.sample_seconds);
+        out["position_mode"] =
+            json!(crate::exchange::private::PositionMode::required(job.strategy.hedge).name());
+        out["exchange_block"] = json!(super::connected::strategy_block(&job.strategy));
+        out["leverage"] = json!(job.strategy.leverage);
+        out["notes"] = json!(notes);
+        out["archive"] = json!(job.data.archive);
+        out["replacements"] = json!(job.data.replacements);
+        out["max_notional_usdt"] = json!(job.strategy.risk.max_notional_usdt);
+        out["sizing"] = json!(job.strategy.sizing);
+        out["simulation"] = json!(job.simulation);
+        out["summary_csv"] = json!(format!(
+            "期初资金,期末权益,收益率百分比,最大回撤百分比,平仓笔数,盈利笔数,手续费,资金费\r\n{},{},{},{},{},{},{},{}",
+            s.capital,
+            s.equity,
+            s.return_pct,
+            s.max_drawdown_pct,
+            s.closed_trades,
+            s.wins,
+            s.fees,
+            s.funding
+        ));
+        Ok(out)
+    }
+}
+
+pub fn decode(metadata: &str) -> Result<Research> {
+    serde_json::from_str(metadata).context("回测快照无法读取")
+}
+
+/// 'before' is the number of rows before the first displayed record. Seek
+/// directly to their Parquet row groups, even on a multi-year tape.
+pub fn earlier(dir: &Path, before: u64) -> Result<Value> {
+    pages::page(dir, true, Some(before), 100)
+}
+
+#[derive(serde::Deserialize)]
+struct Marker {
+    side: crate::domain::Side,
+    allowed: bool,
+    evidence: MarkerDetails,
+}
+
+#[derive(serde::Deserialize)]
+struct MarkerDetails {
+    price: f64,
+    reason: String,
+    order: Option<serde::de::IgnoredAny>,
+}
+
+/// Windows are open at "start" and closed at "end", like the chart candles.
+/// Use the timestamp column statistics to skip unrelated row groups, and only
+/// decode the few fields a chart needs from each recorded evaluation.
+pub fn markers(dir: &Path, run: &Research, start: i64, end: i64) -> Result<Value> {
+    use parquet::file::statistics::Statistics;
+    ensure!(
+        start >= 0 && end > start && end - start <= 31 * 86400,
+        "请选择 31 天内的图表区间"
+    );
+    let mut rows = vec![];
+    if end > run.from && start < run.until {
+        let reader = SerializedFileReader::new(File::open(dir.join("evidence.parquet"))?)?;
+        for (index, group) in reader.metadata().row_groups().iter().enumerate() {
+            if let Some(Statistics::Int64(ts)) = group.column(0).statistics() {
+                if ts.max_opt().is_some_and(|&t| t <= start) {
+                    continue;
+                }
+                if ts.min_opt().is_some_and(|&t| t > end) {
+                    break;
+                }
+            }
+            for row in reader.get_row_group(index)?.get_row_iter(None)? {
+                let row = row?;
+                let ts = row.get_long(0)?;
+                if ts <= start || ts > end {
+                    continue;
+                }
+                ensure!(rows.len() < 50_000, "图表候选过多，请缩小区间");
+                let m: Marker = serde_json::from_str(row.get_string(1)?)?;
+                rows.push(json!({"ts":ts,"side":m.side.sign(),"allowed":m.allowed,
+                    "ordered":m.evidence.order.is_some(),"reason":m.evidence.reason,
+                    "price":m.evidence.price,"sample_seconds":run.sample_seconds}));
+            }
+        }
+    }
+    let p = &run.profile;
+    Ok(
+        json!({"status":"ready","recorded":true,"symbol":run.symbol,"profile_id":p["id"],
+        "profile_fingerprint":crate::domain::fingerprint(p)?,
+        "start":start,"end":end,"sample_seconds":run.sample_seconds,
+        "timing":p["rules"].get("timing").unwrap_or(&p["score_timing"]),
+        "bucket_seconds":p["rules"]["minutes"].as_u64().or(p["decision_rules"]["minutes"].as_u64()).unwrap_or(5).min(1440)*60,
+        "note":format!("{} 秒采样 · 已保存的回测依据",run.sample_seconds),"rows":rows}),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_long_follow_keeps_the_interior_drawdown_and_latest_endpoint() {
+        let mut stride = 1;
+        let mut curve = Vec::new();
+        for t in 1..=600_000 {
+            let value = match t {
+                3 => 110.,
+                4 => 52.,
+                5 => 130.,
+                _ => 100.,
+            };
+            curve.push((t * 10, value));
+            if curve.len() > 30_000 {
+                super::compact_curve(&mut curve, 0, 10, 100., &mut stride);
+                assert!(curve.contains(&(30, 110.)));
+                assert!(curve.contains(&(40, 52.)));
+                assert_eq!(curve.last().unwrap().0, t * 10);
+                assert!(curve.windows(2).all(|v| v[0].0 < v[1].0));
+                assert!(curve.len() <= 10002);
+            }
+        }
+        assert!(stride <= 256);
+    }
+}

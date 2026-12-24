@@ -1,0 +1,16 @@
+[
+  {
+    "occurred_at": 1704067240,
+    "visible_at": 1704067270,
+    "score": 3,
+    "source": "demo",
+    "title": "示例公告（合成）"
+  },
+  {
+    "occurred_at": 1704067300,
+    "visible_at": 1704067420,
+    "score": -2,
+    "source": "demo",
+    "title": "示例更正（合成）"
+  }
+]

@@ -1,0 +1,299 @@
+use super::{
+    Api, Failure,
+    market::{now, source},
+};
+use crate::{
+    jobs::JobRow,
+    storage::Store,
+    workbench::{
+        replay::{Request, Research},
+        report,
+    },
+    workspace::Access,
+};
+use anyhow::{Context, Result, ensure};
+use axum::{
+    Extension, Json,
+    extract::{Query, State},
+    http::HeaderMap,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+#[derive(Deserialize)]
+pub(super) struct Id {
+    id: String,
+}
+#[derive(Deserialize)]
+pub(super) struct Page {
+    #[serde(default)]
+    offset: u32,
+}
+
+fn view(row: JobRow, meta: &Research) -> Value {
+    let status = match row.status.as_str() {
+        "completed" => "done",
+        s => s,
+    };
+    let active = matches!(status, "queued" | "running");
+    let phase = row.market.as_ref().and_then(|p| p.phase.as_deref());
+    let progress = if active && phase.is_some() {
+        match phase {
+            Some("waiting") => "等待准备行情".into(),
+            Some("checking") => "核对已有行情".into(),
+            Some("writing") => "校验行情归档".into(),
+            _ => {
+                let p = row.market.as_ref().unwrap();
+                format!("准备行情 · 已复用 {} 根 · 新增 {} 根", p.reused, p.fetched)
+            }
+        }
+    } else if status == "queued" {
+        "等待执行".to_owned()
+    } else {
+        format!(
+            "{} / {} 根 · {:.1}%",
+            row.done,
+            row.total,
+            100. * row.done as f64 / row.total.max(1) as f64
+        )
+    };
+    json!({"id":row.id,"name":row.name,"status":status,"created_at":row.created,"completed_at":row.finished,
+        "started_at":row.started,"completed_bars":row.done,"total_bars":row.total,"market":row.market,"progress":progress,"error":row.error,"cancellable":active,"external":false,
+        "exchange":meta.exchange,"start":meta.start,"end":meta.end,"symbol":meta.symbol,"profile":meta.profile,"source":meta.source,
+        "sample_seconds":meta.sample_seconds,"research_settings":meta.research_settings,"rolling_snapshot":meta.rolling_snapshot,
+        "result":row.summary.as_ref().map(report::basic)})
+}
+
+pub(super) async fn recent(db: &Store, a: &Access, offset: u32) -> Result<Vec<Value>> {
+    let rows:Vec<(String,String)>=sqlx::query_as("SELECT j.id,d.metadata FROM desk_runs d JOIN jobs j ON j.id=d.job_id AND j.workspace=d.workspace
+        WHERE d.workspace=? AND d.hidden=0 ORDER BY j.created DESC,j.rowid DESC LIMIT 8 OFFSET ?")
+        .bind(&a.workspace).bind(offset).fetch_all(&db.app).await?;
+    let mut data = vec![];
+    for (id, metadata) in rows {
+        let Some(row) = db.job(a, &id).await? else {
+            continue;
+        };
+        data.push(view(row, &report::decode(&metadata)?));
+    }
+    Ok(data)
+}
+pub(super) async fn list(
+    State(db): State<Store>,
+    Extension(a): Extension<Access>,
+    Query(page): Query<Page>,
+) -> Api<Json<Value>> {
+    Ok(Json(
+        json!({"research_jobs":recent(&db,&a,page.offset).await?}),
+    ))
+}
+
+async fn metadata(db: &Store, a: &Access, id: &str) -> Api<Research> {
+    let metadata: String = sqlx::query_scalar(
+        "SELECT metadata FROM desk_runs WHERE workspace=? AND job_id=? AND hidden=0",
+    )
+    .bind(&a.workspace)
+    .bind(id)
+    .fetch_optional(&db.app)
+    .await
+    .map_err(anyhow::Error::from)?
+    .ok_or_else(Failure::missing)?;
+    Ok(report::decode(&metadata)?)
+}
+
+async fn load(db: &Store, a: &Access, id: &str) -> Api<Value> {
+    let meta = metadata(db, a, id).await?;
+    let row = db.job(a, id).await?.ok_or_else(Failure::missing)?;
+    let completed = row.status == "completed";
+    let mut data = view(row, &meta);
+    if completed {
+        let dir = db.report_path(a, id).await?.context("回测报告不可用")?;
+        data["result"] = tokio::task::spawn_blocking(move || report::detail(&dir, &meta))
+            .await
+            .map_err(anyhow::Error::from)??;
+    }
+    Ok(data)
+}
+
+#[derive(Deserialize)]
+pub(super) struct Earlier {
+    id: String,
+    before: u64,
+}
+
+pub(super) async fn evidence(
+    State(db): State<Store>,
+    Extension(a): Extension<Access>,
+    Query(q): Query<Earlier>,
+) -> Api<Json<Value>> {
+    if let Some(key) = q.id.strip_prefix("auto-") {
+        return Ok(Json(
+            crate::workbench::follow::evidence(&db, &a, key, q.before).await?,
+        ));
+    }
+    metadata(&db, &a, &q.id).await?;
+    let dir = db
+        .report_path(&a, &q.id)
+        .await?
+        .ok_or_else(Failure::missing)?;
+    Ok(Json(
+        tokio::task::spawn_blocking(move || report::earlier(&dir, q.before))
+            .await
+            .map_err(anyhow::Error::from)??,
+    ))
+}
+
+#[derive(Deserialize)]
+pub(super) struct Window {
+    id: String,
+    start: i64,
+    end: i64,
+}
+
+/// An overlay on a saved task must use the exact recorded market, rule
+/// evaluations and simulated orders. Do not re-run a recently edited profile.
+pub(super) async fn markers(
+    State(db): State<Store>,
+    Extension(a): Extension<Access>,
+    Query(q): Query<Window>,
+) -> Api<Json<Value>> {
+    let meta = metadata(&db, &a, &q.id).await?;
+    let dir = db
+        .report_path(&a, &q.id)
+        .await?
+        .ok_or_else(Failure::missing)?;
+    let result = tokio::task::spawn_blocking(move || report::markers(&dir, &meta, q.start, q.end))
+        .await
+        .map_err(anyhow::Error::from)??;
+    Ok(Json(result))
+}
+
+pub(super) async fn status(
+    State(db): State<Store>,
+    Extension(a): Extension<Access>,
+    Query(q): Query<Id>,
+) -> Api<Json<Value>> {
+    let meta = metadata(&db, &a, &q.id).await?;
+    let row = db.job(&a, &q.id).await?.ok_or_else(Failure::missing)?;
+    let mut data = view(row, &meta);
+    data.as_object_mut().unwrap().remove("profile");
+    Ok(Json(data))
+}
+pub(super) async fn read(
+    State(db): State<Store>,
+    Extension(a): Extension<Access>,
+    Query(q): Query<Id>,
+) -> Api<Json<Value>> {
+    if q.id.starts_with("direct-") {
+        return Ok(Json(
+            crate::workbench::direct::detail(&db, &a, &q.id)
+                .await?
+                .ok_or_else(Failure::missing)?,
+        ));
+    }
+    Ok(Json(load(&db, &a, &q.id).await?))
+}
+// Resolve calendar and instrument availability only. No tape is
+// downloaded and no trading or backtest task can start on this route.
+pub(super) async fn range(
+    State(db): State<Store>,
+    Extension(a): Extension<Access>,
+    h: HeaderMap,
+    Json(mut input): Json<Request>,
+) -> Api<Json<Value>> {
+    let tape = source(&db, &a, &h)?;
+    input.all_history = true;
+    let run = Research::resolve(&db, &a, &tape, input, now()).await?;
+    Ok(Json(
+        json!({"start":run.start,"end":run.end,"source":run.source,"exchange":run.exchange,"symbol":run.symbol,"sample_seconds":run.sample_seconds}),
+    ))
+}
+
+pub(super) async fn submit(
+    State(db): State<Store>,
+    Extension(a): Extension<Access>,
+    h: HeaderMap,
+    Json(input): Json<Request>,
+) -> Api<Json<Value>> {
+    let tape = source(&db, &a, &h)?;
+    let lookup = input.lookup_only;
+    let reuse = input.prefer_existing || input.prefer_recent || lookup || input.rolling_snapshot;
+    let data = Research::resolve(&db, &a, &tape, input, now()).await?;
+    if reuse && let Some(id) = data.matching(&db, &a).await? {
+        let mut report = load(&db, &a, &id).await?;
+        report["reused_report"] = json!(report["status"] == "done");
+        return Ok(Json(report));
+    }
+    if lookup {
+        return Ok(Json(json!({"status":"no_report"})));
+    }
+    if !a.can_write() {
+        return Err(Failure(
+            axum::http::StatusCode::FORBIDDEN,
+            "当前工作区为只读".into(),
+        ));
+    }
+    let id = db.reserve_research(&a, &data, reuse).await?;
+    Ok(Json(load(&db, &a, &id).await?))
+}
+pub(super) async fn cancel(
+    State(db): State<Store>,
+    Extension(a): Extension<Access>,
+    Json(q): Json<Id>,
+) -> Api<Json<Value>> {
+    let row = load(&db, &a, &q.id).await?;
+    if row["cancellable"] == true {
+        db.cancel(&a, &q.id).await?;
+    }
+    if q.id.starts_with("direct-") {
+        return Ok(Json(
+            crate::workbench::direct::detail(&db, &a, &q.id)
+                .await?
+                .ok_or_else(Failure::missing)?,
+        ));
+    }
+    Ok(Json(load(&db, &a, &q.id).await?))
+}
+pub(super) async fn remove(
+    State(db): State<Store>,
+    Extension(a): Extension<Access>,
+    Json(q): Json<Id>,
+) -> Api<Json<Value>> {
+    let Some(row) = db.job(&a, &q.id).await? else {
+        return Err(Failure::missing());
+    };
+    let finished = !matches!(row.status.as_str(), "running" | "queued");
+    check_finished(finished)?;
+    let _guard = db.write_guard()?;
+    let mut tx = db
+        .app
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(anyhow::Error::from)?;
+    let following: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM desk_follows WHERE seed=? AND workspace=? AND enabled=1)",
+    )
+    .bind(&q.id)
+    .bind(&a.workspace)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(anyhow::Error::from)?;
+    if following {
+        return Err(anyhow::anyhow!("请先暂停对应的自动回测").into());
+    }
+    let result =
+        sqlx::query("UPDATE desk_runs SET hidden=1 WHERE workspace=? AND job_id=? AND hidden=0 AND NOT EXISTS(SELECT 1 FROM desk_tasks p WHERE p.job_id=desk_runs.job_id AND p.state IN ('starting','running','reconcile'))")
+            .bind(&a.workspace)
+            .bind(&q.id)
+            .execute(&mut *tx)
+            .await
+            .map_err(anyhow::Error::from)?;
+    if result.rows_affected() != 1 {
+        return Err(Failure::missing());
+    }
+    tx.commit().await.map_err(anyhow::Error::from)?;
+    Ok(Json(json!({"deleted":q.id})))
+}
+fn check_finished(finished: bool) -> Result<()> {
+    ensure!(finished, "请先停止正在运行的回测");
+    Ok(())
+}

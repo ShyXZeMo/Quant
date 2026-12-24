@@ -1,0 +1,25 @@
+[Unit]
+Description=QuantXZeMo paper execution for %i
+ConditionPathExists=/etc/quantxzemo/%i.json
+ConditionPathExists=!/var/lib/quantxzemo/TRADING_DISABLED
+
+[Service]
+User=quantxzemo
+Group=quantxzemo
+StateDirectory=quantxzemo
+Environment=QUANTXZEMO_DATA=/var/lib/quantxzemo
+Environment=QUANTXZEMO_WORKSPACE=local
+EnvironmentFile=-/etc/quantxzemo/%i.env
+ExecStart=/opt/quantxzemo/current/quantxzemo trader --workspace ${QUANTXZEMO_WORKSPACE} --account %i --spec /etc/quantxzemo/%i.json --follow
+Restart=on-failure
+RestartSec=10
+CPUWeight=200
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateNetwork=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

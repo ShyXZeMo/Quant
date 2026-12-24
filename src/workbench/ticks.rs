@@ -1,0 +1,443 @@
+//! Shared public trade fan-out. Feed every trade to the OHLCV accumulator,
+//! let each consumer read only the latest complete snapshot at its own pace.
+//! A partial window after (re)connecting is usable for display only.
+use super::replay::Research;
+use crate::{
+    domain::{Bar, Instrument, fingerprint},
+    exchange::public::{Feed, trades::Print},
+    strategy::{Strategy, Timing},
+};
+use anyhow::{Result, ensure};
+use chrono::Utc;
+use futures_util::{SinkExt, StreamExt};
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    sync::{Arc, LazyLock, Mutex, Weak},
+    time::Duration,
+};
+use tokio::{
+    sync::watch,
+    time::{self, Instant},
+};
+use tokio_tungstenite::{
+    connect_async_with_config,
+    tungstenite::{Message, client::IntoClientRequest, protocol::WebSocketConfig},
+};
+
+const WINDOWS: [u32; 8] = [10, 60, 300, 900, 1800, 3600, 14400, 86400];
+const MAX_AGE_MS: i64 = 2000;
+pub(super) const CLOSE_LAG_MS: i64 = 180;
+type Producer = watch::Sender<Option<Arc<Snapshot>>>;
+type Channels = HashMap<String, Weak<Producer>>;
+static CHANNELS: LazyLock<Mutex<Channels>> = LazyLock::new(Default::default);
+
+pub(super) fn cadence(run: &Research, strategy: &Strategy) -> Option<u32> {
+    (run.source == "public" && strategy.timing == Timing::Intrabar)
+        .then_some(run.evaluation_ms.unwrap_or(200))
+}
+
+#[derive(Clone)]
+pub(super) struct Snapshot {
+    since: i64,
+    pub ms: i64,
+    frames: [Option<Bar>; WINDOWS.len()],
+}
+
+impl Snapshot {
+    pub fn bar(&self, step: u32) -> Option<Bar> {
+        self.frames[WINDOWS.iter().position(|n| *n == step)?]
+    }
+    fn eligible(&self, step: u32, cursor: i64, last: i64, now: i64) -> Option<Bar> {
+        let mut bar = self.bar(step)?;
+        if self.ms <= last
+            || self.since > cursor * 1000
+            || bar.ts < i64::from(step).max(cursor)
+            || bar.ts >= cursor + i64::from(step)
+            || !(0..=MAX_AGE_MS).contains(&(now - self.ms))
+            || now >= (cursor + i64::from(step)) * 1000
+        {
+            return None;
+        }
+        bar.visible_at = Some(now / 1000);
+        Some(bar)
+    }
+}
+
+struct Accumulator {
+    latest: Snapshot,
+    ids: HashSet<u64>,
+    order: VecDeque<u64>,
+}
+impl Accumulator {
+    fn new(since: i64) -> Self {
+        Self {
+            latest: Snapshot {
+                since,
+                ms: 0,
+                frames: [None; WINDOWS.len()],
+            },
+            ids: HashSet::new(),
+            order: VecDeque::new(),
+        }
+    }
+    fn push(&mut self, trade: Print, now: i64) -> Result<bool> {
+        if self.ids.contains(&trade.id) || trade.ms < self.latest.since {
+            return Ok(false);
+        }
+        // Losing continuity is safer than using a partial volume or an
+        // out-of-order close as a trigger. Re-arm at the next full window.
+        ensure!(
+            trade.ms >= self.latest.ms && trade.ms <= now + 2000 && trade.ms >= now - 15000,
+            "逐笔时间倒退或行情过期"
+        );
+        if self.order.len() == 8192
+            && let Some(old) = self.order.pop_front()
+        {
+            self.ids.remove(&old);
+        }
+        self.ids.insert(trade.id);
+        self.order.push_back(trade.id);
+        self.latest.ms = trade.ms;
+        let bar = Bar {
+            ts: trade.ms / 1000,
+            open: trade.price,
+            close: trade.price,
+            low: trade.price,
+            high: trade.price,
+            volume: trade.volume,
+            ..Default::default()
+        };
+        for (slot, step) in self.latest.frames.iter_mut().zip(WINDOWS) {
+            let width = i64::from(step);
+            match slot {
+                Some(prev) if prev.ts / width == bar.ts / width => prev.extend(bar),
+                _ => *slot = Some(bar),
+            }
+        }
+        Ok(true)
+    }
+}
+
+pub(super) type Receiver = watch::Receiver<Option<Arc<Snapshot>>>;
+pub(super) fn subscribe(inst: &Instrument) -> Result<Receiver> {
+    let feed = Feed::new(inst, 60)?;
+    let key = fingerprint(inst)?;
+    let mut channels = CHANNELS.lock().unwrap();
+    channels.retain(|_, tx| tx.strong_count() > 0);
+    if let Some(tx) = channels
+        .get(&key)
+        .and_then(Weak::upgrade)
+        .filter(|tx| tx.receiver_count() != 0)
+    {
+        return Ok(tx.subscribe());
+    }
+    ensure!(channels.len() < 128, "逐笔行情订阅过多");
+    let (tx, rx) = watch::channel(None);
+    let tx = Arc::new(tx);
+    channels.insert(key, Arc::downgrade(&tx));
+    let gate = inst.exchange == "gate";
+    tokio::spawn(async move {
+        let mut delay = 1;
+        loop {
+            let began = Instant::now();
+            tokio::select! {_=tx.closed()=>break,_=socket(&feed,&tx,gate)=>{}}
+            tx.send_replace(None);
+            if began.elapsed() >= Duration::from_secs(25) {
+                delay = 1;
+            }
+            tokio::select! {_=tx.closed()=>break,_=time::sleep(Duration::from_secs(delay))=>{}}
+            delay = (2 * delay).min(20);
+        }
+    });
+    Ok(rx)
+}
+
+async fn socket(feed: &Feed, tx: &Producer, gate: bool) -> Result<()> {
+    let (url, subscription) = feed.trades_socket(Utc::now().timestamp());
+    let mut req = url.into_client_request()?;
+    if gate {
+        req.headers_mut()
+            .insert("X-Gate-Size-Decimal", "1".parse()?);
+    }
+    let cfg = WebSocketConfig::default()
+        .max_frame_size(Some(1024 * 1024))
+        .max_message_size(Some(1024 * 1024));
+    let (mut ws, _) = time::timeout(
+        Duration::from_secs(8),
+        connect_async_with_config(req, Some(cfg), true),
+    )
+    .await??;
+    if let Some(sub) = subscription {
+        ws.send(Message::Text(sub.to_string().into())).await?;
+    }
+    let mut accumulator = None;
+    let mut ping = time::interval_at(
+        Instant::now() + Duration::from_secs(15),
+        Duration::from_secs(15),
+    );
+    let mut deadline = Instant::now() + Duration::from_secs(36);
+    loop {
+        let incoming = tokio::select! {
+            _=time::sleep_until(deadline)=>anyhow::bail!("逐笔行情心跳超时"),
+            _=ping.tick()=>{ws.send(Message::Ping(Default::default())).await?;continue;},
+            msg=ws.next()=>msg
+        };
+        let Some(item) = incoming else { break };
+        deadline = Instant::now() + Duration::from_secs(36);
+        match item? {
+            Message::Text(text) if text != "pong" => {
+                let now = Utc::now().timestamp_millis();
+                let batch = feed.trades(text.as_bytes())?;
+                let stream = accumulator.get_or_insert_with(|| Accumulator::new(now));
+                let mut changed = false;
+                for trade in batch {
+                    changed |= stream.push(trade, now)?;
+                }
+                if changed {
+                    tx.send_replace(Some(Arc::new(stream.latest.clone())));
+                }
+            }
+            Message::Ping(_) => ws.flush().await?,
+            Message::Close(_) => break,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+pub(super) enum Event {
+    Check,
+    Close,
+    Price(Bar, i64),
+}
+pub(super) struct Clock {
+    feed: Option<Receiver>,
+    next: Instant,
+    spacing: Duration,
+    last: i64,
+    step: u32,
+}
+
+impl Clock {
+    pub fn new(inst: &Instrument, run: &Research, strategy: &Strategy) -> Result<Self> {
+        let ms = cadence(run, strategy);
+        ensure!(matches!(ms, None | Some(20 | 200)), "盘中评估周期无效");
+        let feed = ms.map(|_| subscribe(inst)).transpose()?;
+        Ok(Self {
+            feed,
+            next: Instant::now(),
+            spacing: Duration::from_millis(ms.unwrap_or(200).into()),
+            last: Utc::now().timestamp_millis(),
+            step: run.sample_seconds,
+        })
+    }
+    /// The slower, verified close path remains active during reconnects.
+    pub fn notice(&self, cursor: i64) -> Option<&'static str> {
+        let feed = self.feed.as_ref()?;
+        let value = feed.borrow();
+        match value.as_ref() {
+            None => Some("逐笔行情连接中，暂按基础 K 线收盘评估"),
+            Some(row) if row.since > cursor * 1000 => {
+                Some("等待完整的逐笔窗口，暂按基础 K 线收盘评估")
+            }
+            Some(row) if Utc::now().timestamp_millis() - row.ms > MAX_AGE_MS => {
+                Some("等待新成交，基础 K 线仍按收盘评估")
+            }
+            _ => None,
+        }
+    }
+    // A frame received while waiting for an exchange acknowledgement
+    // cannot be a post-fill signal.
+    pub fn discard_pending(&mut self) {
+        self.last = Utc::now().timestamp_millis();
+    }
+    pub async fn next(&mut self, cursor: i64) -> Result<Event> {
+        let end_ms = (cursor + i64::from(self.step)) * 1000;
+        let now = Utc::now().timestamp_millis();
+        if now >= end_ms + CLOSE_LAG_MS {
+            return Ok(Event::Close);
+        }
+        let limit = Instant::now()
+            + Duration::from_millis((end_ms + CLOSE_LAG_MS - now).clamp(1, 600) as u64);
+        if let Some(feed) = &mut self.feed {
+            if self.next > Instant::now() {
+                time::sleep_until(self.next.min(limit)).await;
+            }
+            if Instant::now() < limit
+                && let Ok(result) = time::timeout_at(limit, feed.changed()).await
+            {
+                result?;
+                let snapshot = feed.borrow_and_update().clone();
+                if let Some(t) = snapshot
+                    && let Some(bar) =
+                        t.eligible(self.step, cursor, self.last, Utc::now().timestamp_millis())
+                {
+                    self.next = Instant::now() + self.spacing;
+                    self.last = t.ms;
+                    return Ok(Event::Price(bar, t.ms));
+                }
+                // A missing prefix must not create an unbounded wake-up loop.
+                self.next = Instant::now() + self.spacing;
+            }
+        } else {
+            time::sleep_until(limit).await;
+        }
+        Ok(if Utc::now().timestamp_millis() >= end_ms + CLOSE_LAG_MS {
+            Event::Close
+        } else {
+            Event::Check
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const START: i64 = 1_800_000_000;
+    fn print(id: u64, offset: i64, price: f64) -> Print {
+        Print {
+            id,
+            ms: START * 1000 + offset,
+            price,
+            volume: 1.,
+        }
+    }
+    #[test]
+    fn same_second_trades_are_folded_once_and_never_backfill_a_disconnect() -> Result<()> {
+        let now = START * 1000 + 380;
+        let mut a = Accumulator::new(START * 1000 - 1000);
+        for p in [
+            print(1, 10, 100.),
+            print(2, 80, 105.),
+            print(2, 80, 105.),
+            print(3, 260, 95.),
+            print(4, 330, 102.),
+        ] {
+            a.push(p, now)?;
+        }
+        let bar = a.latest.eligible(60, START, 0, now).unwrap();
+        assert_eq!(
+            (bar.open, bar.high, bar.low, bar.close, bar.volume),
+            (100., 105., 95., 102., 4.)
+        );
+        assert!(a.latest.eligible(60, START, 0, now + 2100).is_none());
+        assert!(a.latest.eligible(60, START, a.latest.ms, now).is_none());
+        assert!(a.latest.eligible(60, START - 60, 0, now).is_none());
+        assert!(a.push(print(5, 240, 93.), now).is_err());
+        let mut reconnect = Accumulator::new(START * 1000 + 310);
+        reconnect.push(print(8, 350, 103.), now)?;
+        assert!(reconnect.latest.eligible(60, START, 0, now).is_none());
+        reconnect.push(print(9, 60020, 105.), now + 60000)?;
+        assert!(
+            reconnect
+                .latest
+                .eligible(60, START + 60, 0, now + 60000)
+                .is_some()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cadence_never_reuses_a_trade_and_close_path_is_independent() -> Result<()> {
+        let mut job: crate::config::Job =
+            crate::domain::decode(include_bytes!("../../examples/rising.json"))?;
+        let mut run = Research {
+            evaluation_ms: None,
+            exchange: "gate".into(),
+            profile: serde_json::Value::Null,
+            revision: None,
+            symbol: "ETH_USDT".into(),
+            start: String::new(),
+            end: String::new(),
+            research_settings: Default::default(),
+            sample_seconds: 60,
+            source: "public".into(),
+            rolling_snapshot: false,
+            from: 0,
+            until: 0,
+        };
+        assert_eq!(cadence(&run, &job.strategy), None);
+        job.strategy.timing = Timing::Intrabar;
+        assert_eq!(cadence(&run, &job.strategy), Some(200));
+        run.evaluation_ms = Some(20);
+        assert_eq!(cadence(&run, &job.strategy), Some(20));
+        run.source = "sample".into();
+        assert_eq!(cadence(&run, &job.strategy), None);
+        for delay in [20, 200] {
+            let now = Utc::now().timestamp_millis();
+            let cursor = now / 1000 - 1;
+            let mut prices = Accumulator::new(cursor * 1000);
+            let (tx, rx) = watch::channel(None);
+            let mut clock = Clock {
+                feed: Some(rx),
+                next: Instant::now(),
+                spacing: Duration::from_millis(delay),
+                last: 0,
+                step: 60,
+            };
+            assert!(clock.notice(cursor).is_some());
+            for i in [1, 2, 3] {
+                prices.push(
+                    Print {
+                        id: i as u64,
+                        ms: now - 40 + i,
+                        price: 100. + i as f64,
+                        volume: 1.,
+                    },
+                    now,
+                )?;
+                tx.send_replace(Some(Arc::new(prices.latest.clone())));
+                if i == 1 {
+                    assert!(matches!(clock.next(cursor).await?,Event::Price(_,t) if t==now-39));
+                }
+            }
+            let before = clock.next;
+            assert!(
+                matches!(clock.next(cursor).await?,Event::Price(b,t) if b.close==103. && t==now-37)
+            );
+            assert!(Instant::now() >= before);
+            assert!(clock.notice(cursor).is_none());
+            // A stale snapshot must not evaluate again, even if re-published.
+            tx.send_replace(Some(Arc::new(prices.latest.clone())));
+            assert!(matches!(clock.next(cursor).await?, Event::Check));
+            assert!(matches!(clock.next(cursor - 60).await?, Event::Close));
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "read-only public exchange WebSockets"]
+    async fn public_streams() -> Result<()> {
+        let mut probes = tokio::task::JoinSet::new();
+        for venue in ["gate", "okx", "bitget", "binance"] {
+            probes.spawn(async move {
+                let mut inst = super::super::tape::Source::Sample
+                    .instrument("gate", "ETH_USDT")
+                    .await?;
+                inst.exchange = venue.to_owned();
+                let feed = Feed::new(&inst, 60)?;
+                let (tx, mut rx) = watch::channel(None);
+                let result = tokio::select! {
+                    r=socket(&feed,&tx,venue=="gate")=>r,
+                    r=rx.changed()=>r.map_err(anyhow::Error::from),
+                    _=time::sleep(Duration::from_secs(20))=>Err(anyhow::anyhow!("timeout"))
+                };
+                println!(
+                    "public {venue} {:?}",
+                    result.as_ref().map(|_| rx.borrow().as_ref().map(|s| s.ms))
+                );
+                result?;
+                ensure!(rx.borrow().is_some(), "no frame");
+                Ok::<_, anyhow::Error>(())
+            });
+        }
+        let mut success = 0;
+        while let Some(p) = probes.join_next().await {
+            if p?.is_ok() {
+                success += 1;
+            }
+        }
+        ensure!(success == 4, "{success}/4 public feeds reachable");
+        Ok(())
+    }
+}

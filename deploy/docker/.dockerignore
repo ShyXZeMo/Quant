@@ -1,0 +1,13 @@
+**
+!quantxzemo
+!examples/
+!examples/**/*.json
+!examples/*.json
+!examples/public/
+!web/
+!web/**
+!config/
+!config/*.json
+!empty/
+!empty/.keep
+!Dockerfile

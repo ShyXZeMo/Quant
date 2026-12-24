@@ -1,0 +1,183 @@
+#![forbid(unsafe_code)]
+use anyhow::{Context, Result};
+mod cli;
+use clap::Parser;
+use cli::{Cli, Command, default_data};
+use quantxzemo::{
+    api, backtest,
+    config::{JOB_FORMAT, Job},
+    domain::{Bar, decode},
+    jobs,
+    market::{archive, collector},
+    storage::{Store, read_json, write_json},
+    strategy::{Plan, import_strategy},
+};
+use std::fs;
+
+#[tokio::main(worker_threads = 2)]
+async fn main() -> Result<()> {
+    let cli = Cli::parse();
+    let data_root = cli.data.unwrap_or_else(default_data);
+    let root = data_root.join("market/parquet");
+    match cli.command.unwrap_or(Command::Web {
+        listen: "127.0.0.1:8787".parse()?,
+        web_dir: None,
+        no_open: false,
+        no_worker: false,
+        no_runner: false,
+    }) {
+        Command::Web {
+            listen,
+            web_dir,
+            no_open,
+            no_worker,
+            no_runner,
+        } => {
+            api::serve(
+                Store::open(&data_root).await?,
+                listen,
+                web_dir,
+                !no_open,
+                !no_worker,
+                !no_runner,
+            )
+            .await?;
+        }
+        Command::Runner => {
+            let db = Store::open(&data_root).await?;
+            let owner = quantxzemo::workbench::supervisor::Supervisor::claim(db).await?;
+            println!("QuantXZeMo · 策略执行端已就绪");
+            owner.serve().await?;
+        }
+        Command::Trader(args) => args.execute(Store::open(&data_root).await?).await?,
+        Command::Backup {
+            output,
+            include_accounts,
+        } => {
+            let m = quantxzemo::storage::backup::snapshot(&data_root, &output, include_accounts)
+                .await?;
+            println!(
+                "备份已校验 · {} 个文件 · {}",
+                m.files.len(),
+                output.display()
+            );
+        }
+        Command::CheckBackup { from } => {
+            let m = quantxzemo::storage::backup::verify(&from).await?;
+            println!("备份校验通过 · {} 个文件", m.files.len());
+        }
+        Command::Restore { from, output } => {
+            let m = quantxzemo::storage::backup::restore(&from, &output).await?;
+            println!(
+                "已还原 {} 个文件 · 执行端已禁用 · {}",
+                m.files.len(),
+                output.display()
+            );
+        }
+        Command::Worker { once } => {
+            let db = Store::open(&data_root).await?;
+            if once {
+                jobs::once(&db).await?;
+            } else {
+                jobs::worker(db).await;
+            }
+        }
+        Command::Collect {
+            instrument,
+            interval_secs,
+            count,
+            end,
+            response,
+        } => {
+            let inst = read_json(&instrument)?;
+            let raw = response.as_ref().map(fs::read).transpose()?;
+            let request = collector::Request {
+                instrument: &inst,
+                interval: interval_secs,
+                count,
+                end,
+                response: raw.as_deref(),
+            };
+            let meta = collector::collect(&Store::open(&data_root).await?, request).await?;
+            println!("{}", serde_json::to_string_pretty(&meta)?);
+            eprintln!("历史回放假设 K 线收盘即已知，成交量采用基础币数量。");
+        }
+        Command::Events { file } => {
+            let events: Vec<_> = read_json(&file)?;
+            let count = collector::publish_events(&Store::open(&data_root).await?, &events).await?;
+            println!("新增 {count} 项公共事件");
+        }
+        Command::Backtest {
+            spec,
+            offline: _,
+            output,
+            resume,
+        } => {
+            let job: Job = read_json(&spec)?;
+            let summary = backtest::run(&job, &root, &output, resume.as_deref(), |_, _| Ok(()))?;
+            println!("{}", serde_json::to_string_pretty(&summary)?);
+        }
+        Command::Scan { spec, grid, output } => {
+            let trials =
+                backtest::scan::run(read_json(&spec)?, &read_json(&grid)?, &root, &output)?;
+            println!(
+                "扫描 {} 组，结果保存在 {}",
+                trials.len(),
+                output.join("ranking.json").display()
+            );
+        }
+        Command::Verify { report } => {
+            let manifest = backtest::verify(&report)?;
+            println!("校验通过 · {} 个文件", manifest.files.len());
+        }
+        Command::Import { file, output } => {
+            let result = import_strategy(&fs::read(file)?)?;
+            if let Some(path) = output {
+                write_json(&path, &result)?;
+            }
+            println!("{}", serde_json::to_string_pretty(&result)?);
+        }
+        Command::Validate { strategy } => {
+            let bytes = fs::read(strategy)?;
+            let input: serde_json::Value = decode(&bytes)?;
+            let plan = if input["format"] == JOB_FORMAT {
+                let job: Job = decode(&bytes)?;
+                let plan = job.compile()?;
+                if job.data.archive.is_some() {
+                    let _ = backtest::source(&job, &root)?;
+                }
+                plan
+            } else {
+                Plan::compile(&import_strategy(&bytes)?.strategy)?
+            };
+            println!("{}", serde_json::to_string_pretty(&plan.inspect())?);
+        }
+        Command::Archive { spec, csv, output } => {
+            let _guard = quantxzemo::storage::database::lock(&data_root, false)?;
+            let mut job: Job = read_json(&spec)?;
+            let data = &mut job.data;
+            let archive = if let Some(path) = csv {
+                let mut reader = csv::Reader::from_path(path).context("无法读取行情 CSV")?;
+                archive::create(
+                    &root,
+                    &job.instrument,
+                    data.interval_secs,
+                    reader.deserialize::<Bar>().map(|v| v.map_err(Into::into)),
+                )?
+            } else {
+                archive::create(
+                    &root,
+                    &job.instrument,
+                    data.interval_secs,
+                    data.bars.drain(..).map(Ok),
+                )?
+            };
+            data.bars.clear();
+            data.archive = Some(archive.id.clone());
+            job.compile()?;
+            write_json(&output, &job)?;
+            println!("{}", serde_json::to_string_pretty(&archive)?);
+        }
+    }
+    Ok(())
+}

@@ -1,0 +1,427 @@
+use super::library;
+use crate::{
+    domain::{valid_id, valid_name},
+    strategy::{Indicator, Library},
+};
+use crate::{storage::Store, workspace::Access};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::sync::LazyLock;
+
+static DEFAULTS: LazyLock<Catalog> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../config/workbench.json")).expect("packaged workbench")
+});
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Catalog {
+    pub revision: u64,
+    pub profiles: Vec<Value>,
+    pub factor_profiles: Vec<Value>,
+    pub managed_profiles: Vec<Value>,
+    pub active: Value,
+    pub indicator_catalog: Vec<Indicator>,
+    pub factor_groups: Vec<Group>,
+    #[serde(flatten)]
+    pub options: BTreeMap<String, Value>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Group {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub outputs: Vec<String>,
+}
+
+#[derive(Deserialize)]
+pub struct LibraryUpdate {
+    pub indicator_catalog: Vec<Indicator>,
+    pub factor_groups: Vec<Group>,
+    #[serde(default)]
+    pub renames: BTreeMap<String, String>,
+}
+
+impl Default for Catalog {
+    fn default() -> Self {
+        DEFAULTS.clone()
+    }
+}
+
+// Canonical JSON digests of the four 0.3.2 factory templates.
+fn preset_revision(p: &Value) -> Option<&str> {
+    let id = p.get("id")?.as_str()?;
+    let digest = match id {
+        "ETH-A1" => "99163ac43c9262e4bf652f32e9884c5a0a503f976d69ac1c56969c79aa903f4b",
+        "ETH-A1-FULL" => "c1719aa861c8c4c00109321e9fd8f44872cc76fe4d2daa2124d120e5e1e00d5c",
+        "ETH-A1-MARGIN-200" => "5c891753d16febb70b3ceca3716c93bcb7928c6e3b34fb176ae044b54f3c6de9",
+        "ETH-A1-NATIVE" => "6c60851592e336775d54c3eb249ddf0ff521f9d26617effceb6f10cbb7e16991",
+        _ => return None,
+    };
+    (crate::domain::fingerprint(p).ok()? == digest).then_some(id)
+}
+
+impl Catalog {
+    pub async fn load(db: &Store, a: &Access, revision: Option<u64>) -> Result<Self> {
+        if revision == Some(0) {
+            return Ok(Self::default());
+        }
+        let item:Option<String>=sqlx::query_scalar("SELECT content FROM desk_versions WHERE workspace=? AND (? IS NULL OR revision=?) ORDER BY revision DESC LIMIT 1")
+            .bind(&a.workspace).bind(revision.map(|r|r as i64)).bind(revision.map(|r|r as i64)).fetch_optional(&db.app).await?;
+        match item {
+            Some(s) => {
+                let mut catalog: Self = serde_json::from_str(&s)?;
+                if let Some(features) = DEFAULTS.options.get("event_features") {
+                    catalog
+                        .options
+                        .insert("event_features".into(), features.clone());
+                }
+                if revision.is_none() {
+                    catalog.upgrade_presets()?;
+                }
+                Ok(catalog)
+            }
+            None if revision.is_none() => Ok(Self::default()),
+            _ => anyhow::bail!("找不到该版本"),
+        }
+    }
+    // Only replace factory snapshots. Edited profiles, copies, explicit
+    // deletions and pinned historical revisions keep their original meaning.
+    fn upgrade_presets(&mut self) -> Result<()> {
+        let version = self
+            .options
+            .get("staged_version")
+            .and_then(Value::as_u64)
+            .unwrap_or_default();
+        if version >= 2 {
+            return Ok(());
+        }
+        let current = DEFAULTS.find("ETH-A1").context("缺少内置联动分仓策略")?;
+        if version == 0 && self.find("ETH-A1").is_none() {
+            self.managed_profiles.insert(0, current.clone());
+        }
+        for rows in [&mut self.factor_profiles, &mut self.managed_profiles] {
+            rows.retain_mut(|p| match preset_revision(p) {
+                Some("ETH-A1") => {
+                    *p = current.clone();
+                    true
+                }
+                Some(_) => false,
+                None => true,
+            });
+        }
+        if preset_revision(&self.active).is_some() {
+            self.active = self
+                .find("ETH-A1")
+                .or_else(|| self.find("baseline"))
+                .cloned()
+                .unwrap_or_default();
+        }
+        self.options.insert("staged_version".into(), json!(2));
+        self.refresh();
+        Ok(())
+    }
+
+    /// The unique workspace revision prevents silent overwrites by other
+    /// tabs or external clients. A stale revision is a recoverable conflict.
+    pub(crate) async fn commit(
+        self,
+        db: &Store,
+        a: &Access,
+        expected: u64,
+        changed: String,
+    ) -> Result<Option<Self>> {
+        ensure!(a.can_write(), "当前工作区只读");
+        let mut c = self;
+        if c.revision != expected {
+            return Ok(None);
+        }
+        c.revision += 1;
+        c.refresh();
+        let data = serde_json::to_string(&c)?;
+        if data.len() > 4 * 1024 * 1024 {
+            anyhow::bail!("工作区配置超过 4 MiB");
+        }
+        let _guard = db.write_guard()?;
+        let written=sqlx::query("INSERT INTO desk_versions(workspace,revision,changed,content) VALUES(?,?,?,?) ON CONFLICT(workspace,revision) DO NOTHING")
+        .bind(&a.workspace).bind(c.revision as i64).bind(changed).bind(data).execute(&db.app).await?;
+        if written.rows_affected() != 1 {
+            return Ok(None);
+        }
+        Ok(Some(c))
+    }
+
+    pub fn find(&self, id: &str) -> Option<&Value> {
+        self.factor_profiles
+            .iter()
+            .chain(&self.profiles)
+            .chain(&self.managed_profiles)
+            .find(|p| p["id"] == id)
+    }
+    pub fn put(&mut self, p: Value, create_only: bool) -> Result<()> {
+        let id = p["id"].as_str().context("缺少策略 ID")?;
+        ensure!(
+            valid_id(id)
+                && id.len() <= 48
+                && id != "baseline"
+                && p["name"]
+                    .as_str()
+                    .is_some_and(|n| valid_name(n) && n.chars().count() <= 64),
+            "策略名或 ID 无效"
+        );
+        ensure!(
+            !create_only || self.find(id).is_none(),
+            "ID 已被占用，请改用其他 ID"
+        );
+        ensure!(
+            serde_json::to_vec(&p)?.len() <= 262144,
+            "单个策略超过 256 KiB"
+        );
+        let rules = p.get("rules");
+        let module = p.get("execution_modules").is_some();
+        ensure!(
+            !self.find(id).is_some_and(|old| old.get("a1_full").is_some()
+                || old["execution_modules"].is_object()
+                    && old["execution_modules"]["context"].is_null()),
+            "历史校准模板只供查阅，请另存副本"
+        );
+        super::profile::validate(&p)?;
+        let lib = rules.unwrap_or(&p).get("indicator_library");
+        if let Some(defs) = lib {
+            Library::compile(&serde_json::from_value::<Vec<Indicator>>(defs.clone())?)?;
+        }
+        let bucket = if module {
+            &mut self.managed_profiles
+        } else if let Some(r) = rules {
+            ensure!(
+                r["format"] == "gatequant.factors.v1"
+                    && r["risk"].is_object()
+                    && r["groups"].is_object()
+                    && lib.is_some(),
+                "因子策略配置不完整"
+            );
+            &mut self.factor_profiles
+        } else {
+            ensure!(
+                p.get("direction_score").is_some() || p.get("custom_position").is_some(),
+                "策略配置不完整"
+            );
+            &mut self.profiles
+        };
+        let place = bucket.iter().position(|r| r["id"] == id);
+        if let Some(i) = place {
+            bucket[i] = p;
+        } else {
+            ensure!(
+                self.find(id).is_none(),
+                "不能覆盖不同类型的策略，请复制策略并选择新 ID"
+            );
+            ensure!(
+                self.profiles.len() + self.factor_profiles.len() + self.managed_profiles.len()
+                    < 256,
+                "策略数量达到上限"
+            );
+            if module {
+                self.managed_profiles.push(p)
+            } else if rules.is_some() {
+                self.factor_profiles.push(p)
+            } else {
+                self.profiles.push(p)
+            }
+        }
+        Ok(())
+    }
+    pub fn remove(&mut self, id: &str) -> Result<()> {
+        ensure!(
+            id != "baseline" && self.find(id).is_some(),
+            "无法删除系统基线或不存在的策略"
+        );
+        ensure!(self.active["id"] != id, "请先切换当前策略");
+        for rows in [
+            &mut self.factor_profiles,
+            &mut self.profiles,
+            &mut self.managed_profiles,
+        ] {
+            rows.retain(|row| row["id"] != id);
+        }
+        Ok(())
+    }
+    pub fn library(&mut self, update: LibraryUpdate) -> Result<()> {
+        library::replace(self, update)?;
+        for p in self
+            .profiles
+            .iter()
+            .chain(&self.factor_profiles)
+            .chain(&self.managed_profiles)
+        {
+            if p["id"] != "baseline"
+                && p["a1_full"].is_null()
+                && (p["execution_modules"].is_null()
+                    || p["execution_modules"]["context"].is_object())
+            {
+                super::profile::validate(p).with_context(|| format!("策略「{}」", p["name"]))?;
+            }
+        }
+        Ok(())
+    }
+    pub fn refresh(&mut self) {
+        let mut defaults = BTreeMap::new();
+        let mut usage: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+        let mut archived = vec!["baseline"];
+        for p in self
+            .factor_profiles
+            .iter()
+            .chain(&self.managed_profiles)
+            .chain(&self.profiles)
+        {
+            let Some(id) = p["id"].as_str() else { continue };
+            let r = &p["rules"];
+            let m = &p["execution_modules"];
+            if m.is_object() && m["context"].is_null() {
+                archived.push(id)
+            }
+            let amount = if r["replay"]["normalized"] == true {
+                100.
+            } else {
+                r["replay"]["capital_usdt"]
+                    .as_f64()
+                    .or_else(|| m["margin"]["initial_usdt"].as_f64())
+                    .unwrap_or(2000.)
+            };
+            let leverage = r["leverage"]
+                .as_u64()
+                .or_else(|| p["custom_position"]["leverage"].as_u64())
+                .or_else(|| m["leverage"].as_u64())
+                .unwrap_or(200);
+            defaults.insert(id, json!({"initial_usdt":amount,"leverage":leverage}));
+            if let Some(rows) = p["indicator_library"].as_array() {
+                for row in rows {
+                    if let Some(key) = row["id"].as_str() {
+                        usage
+                            .entry(key.to_owned())
+                            .or_default()
+                            .push(json!({"profile_id":id,"name":p["name"]}));
+                    }
+                }
+            }
+        }
+        self.options.insert("indicator_usage".into(), json!(usage));
+        self.options
+            .insert("research_defaults".into(), json!(defaults));
+        self.options.insert("archive_only".into(), json!(archived));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn a1_upgrade_preserves_history_user_edits_and_explicit_deletions() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let db = Store::open(root.path()).await?;
+        let a = Access {
+            workspace: "upgrade".into(),
+            role: "editor".into(),
+        };
+        sqlx::query("INSERT INTO workspaces(id) VALUES(?)")
+            .bind(&a.workspace)
+            .execute(&db.app)
+            .await?;
+        let save = async |mut c: Catalog, revision: i64| -> Result<()> {
+            c.revision = revision as u64;
+            sqlx::query("INSERT INTO desk_versions(workspace,revision,changed,content) VALUES(?,?,'test',?)")
+                .bind(&a.workspace).bind(revision).bind(serde_json::to_string(&c)?).execute(&db.app).await?;
+            Ok(())
+        };
+        let mut old = Catalog::default();
+        old.options.remove("staged_version");
+        old.managed_profiles.retain(|p| p["id"] != "ETH-A1");
+        save(old.clone(), 1).await?;
+        assert!(
+            Catalog::load(&db, &a, Some(1))
+                .await?
+                .find("ETH-A1")
+                .is_none()
+        );
+        let mut current = Catalog::load(&db, &a, None).await?;
+        assert!(current.find("ETH-A1").is_some());
+        assert!(current.find("ETH-A1-MARGIN-200").is_none());
+        current.managed_profiles.retain(|p| p["id"] != "ETH-A1");
+        save(current, 2).await?;
+        assert!(Catalog::load(&db, &a, None).await?.find("ETH-A1").is_none());
+        let mut own = Catalog::default().find("ETH-A1").unwrap().clone();
+        own["name"] = json!("用户已有策略");
+        old.managed_profiles.push(own.clone());
+        save(old, 3).await?;
+        assert_eq!(
+            Catalog::load(&db, &a, None).await?.find("ETH-A1"),
+            Some(&own)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn corrects_only_the_untouched_previous_factory_profile() -> Result<()> {
+        let mut c = Catalog::default();
+        let mut previous = c.find("ETH-A1").unwrap().clone();
+        let ctx = previous["execution_modules"]["context"]
+            .as_object_mut()
+            .unwrap();
+        ctx.remove("atr_exits");
+        ctx.insert("atr_multiple".into(), json!(2));
+        ctx.insert("reward_risk".into(), json!(1.5));
+        previous["custom_position"]["atr_multiple"] = json!(2.0);
+        let mut copy = previous.clone();
+        copy["id"] = json!("my-copy");
+        c.managed_profiles = vec![previous.clone(), copy.clone()];
+        c.active = previous.clone();
+        c.options.insert("staged_version".into(), json!(1));
+        c.upgrade_presets()?;
+        assert_eq!(c.find("ETH-A1"), DEFAULTS.find("ETH-A1"));
+        assert_eq!(c.active, *c.find("ETH-A1").unwrap());
+        assert_eq!(c.find("my-copy"), Some(&copy));
+        previous["execution_modules"]["allocation"]["pilot"] = json!(30);
+        c.managed_profiles = vec![previous.clone()];
+        c.options.insert("staged_version".into(), json!(1));
+        c.upgrade_presets()?;
+        assert_eq!(c.find("ETH-A1"), Some(&previous));
+        Ok(())
+    }
+
+    #[test]
+    fn presets_and_indicators_compile() {
+        let catalog = Catalog::default();
+        assert_eq!(catalog.factor_profiles.len(), 13);
+        assert_eq!(catalog.managed_profiles.len(), 1);
+        let defaults = catalog.options["research_defaults"].as_object().unwrap();
+        assert_eq!(
+            defaults.len(),
+            catalog.factor_profiles.len() + catalog.managed_profiles.len()
+        );
+        for p in catalog
+            .factor_profiles
+            .iter()
+            .chain(&catalog.managed_profiles)
+        {
+            assert!(defaults.contains_key(p["id"].as_str().unwrap()));
+        }
+        for id in ["SQ15-ETH", "SQ15-BTC"] {
+            assert!(catalog.find(id).is_none());
+        }
+        super::super::profile::validate(catalog.find("ETH-A1").unwrap()).unwrap();
+        assert_eq!(catalog.indicator_catalog.len(), 64);
+        Library::compile(&catalog.indicator_catalog).unwrap();
+        for p in &catalog.factor_profiles {
+            super::super::profile::validate(p).unwrap_or_else(|e| panic!("{} {e:#}", p["id"]));
+            let env = json!({"format":"gatequant.profile.v1","profile":p});
+            crate::strategy::import_strategy(&serde_json::to_vec(&env).unwrap())
+                .unwrap_or_else(|e| panic!("{} {e:#}", p["id"]));
+            let defs =
+                serde_json::from_value::<Vec<Indicator>>(p["rules"]["indicator_library"].clone())
+                    .unwrap();
+            Library::compile(&defs).unwrap_or_else(|e| panic!("{} {e:#}", p["id"]));
+        }
+    }
+}

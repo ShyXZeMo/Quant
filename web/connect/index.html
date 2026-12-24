@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>绑定 __QX_CLIENT__ · QuantXZeMo</title>
+    <link rel="icon" href="/favicon.ico?v=__QX_VERSION__" />
+    <link rel="stylesheet" href="/desk/oauth.css" />
+    <script defer src="/desk/oauth.js"></script>
+  </head>
+  <body>
+    <main>
+      <header>
+        <img src="/quantxzemo.png" alt="" width="34" height="34" />
+        <b>QuantXZeMo</b>
+        <span>插件授权</span>
+      </header>
+      <article>
+        <div class="site">
+          <i></i>
+          <span id="domain"></span>
+        </div>
+        <h1>绑定 __QX_CLIENT__</h1>
+        <p class="intro" id="hint">正在核对登录账号…</p>
+        <form id="login" hidden>
+          <label for="username">QuantXZeMo 账号</label>
+          <input id="username" name="username" autocomplete="username" required maxlength="48" />
+          <label for="password">密码</label>
+          <input
+            id="password"
+            name="password"
+            type="password"
+            autocomplete="current-password"
+            required
+            maxlength="128"
+          />
+          <button class="primary" type="submit">登录并继续</button>
+          <button id="back" type="button" hidden>返回当前账号</button>
+        </form>
+        <form id="permission" hidden>
+          <div class="identity">
+            <span id="initial"></span>
+            <div>
+              <b id="actor"></b>
+              <small>当前账号</small>
+            </div>
+            <button type="button" id="other">换个账号</button>
+          </div>
+          <label for="workspace">工作区</label>
+          <select id="workspace" required></select>
+          <fieldset>
+            <legend>授权范围</legend>
+            <label class="choice">
+              <input type="radio" name="scope" value="read" checked />
+              <span>
+                <b>只读查询</b>
+                <small id="read-hint">查看策略、指标、行情、回测报告和运行状态</small>
+              </span>
+            </label>
+            <label class="choice" id="research">
+              <input type="radio" name="scope" value="research" />
+              <span>
+                <b>策略研究</b>
+                <small>另可编辑策略与指标、管理回测和本地模拟</small>
+              </span>
+            </label>
+          </fieldset>
+          <div class="note">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 3 4 6v6q0 6 8 10 8-4 8-10V6zM8.5 12l2.5 2.5 5-5" />
+            </svg>
+            <p>
+              不开放实盘和密钥。授权会持续生效，退出网页后仍可用。可在「外部 AI → 插件绑定」切换或移除。
+            </p>
+          </div>
+          <div class="actions">
+            <button id="cancel" type="button">取消</button>
+            <button class="primary" type="submit">授权并绑定</button>
+          </div>
+        </form>
+        <button id="use-binding" type="button" hidden>使用已复制的绑定信息</button>
+        <form id="paste" hidden autocomplete="off">
+          <label for="binding">一次性绑定信息</label>
+          <input
+            type="password"
+            id="binding"
+            required
+            autocomplete="off"
+            maxlength="4096"
+            placeholder="粘贴以 QX1. 开头的绑定信息"
+          />
+          <small id="preview" aria-live="polite">
+            仅使用你刚才从本站复制的信息，请勿粘贴密码或 API 密钥。
+          </small>
+          <div class="actions">
+            <button id="go-back" type="button">返回</button>
+            <button class="primary" type="submit" id="bind">绑定</button>
+          </div>
+        </form>
+        <p role="alert" id="error" hidden></p>
+      </article>
+      <footer>
+        请仅批准由你本人发起的安装请求。
+        <span id="destination"></span>
+      </footer>
+    </main>
+  </body>
+</html>

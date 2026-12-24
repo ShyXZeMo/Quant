@@ -1,0 +1,169 @@
+{
+  "format": "gatequant.profile.v1",
+  "profile": {
+    "id": "A3-1",
+    "name": "A3-1 · ETH 双向",
+    "rules": {
+      "format": "gatequant.factors.v1",
+      "contract": "ETH_USDT",
+      "minutes": 15,
+      "timing": "intrabar",
+      "first": true,
+      "hedge": true,
+      "max_adds": 0,
+      "warmup": 310,
+      "clean_warmup": 202,
+      "leverage": 200,
+      "indicator_library": [
+        {
+          "id": "ut_trail",
+          "name": "UT 跟踪线",
+          "expression": "UTTRAIL(2, 6)",
+          "pane": "price"
+        },
+        {
+          "id": "ut_signal",
+          "name": "UT 实体确认",
+          "expression": "UTCROSS(ut_trail, 1)",
+          "pane": "separate"
+        },
+        {
+          "id": "hull_ma",
+          "name": "Hull 均线",
+          "expression": "HULL(55)",
+          "pane": "price"
+        },
+        {
+          "id": "hull_signal",
+          "name": "Hull 方向",
+          "expression": "(close > hull_ma) - (close < hull_ma)",
+          "pane": "separate"
+        },
+        {
+          "id": "atr_pct",
+          "name": "ATR 占比",
+          "expression": "100 * ATR(14) / close",
+          "pane": "separate"
+        },
+        {
+          "id": "price_close",
+          "name": "收盘价",
+          "expression": "close",
+          "pane": "separate"
+        },
+        {
+          "id": "floor48",
+          "name": "区间低点",
+          "expression": "LLV(low, 192)",
+          "pane": "separate"
+        },
+        {
+          "id": "ceiling48",
+          "name": "区间高点",
+          "expression": "HHV(high, 192)",
+          "pane": "separate"
+        },
+        {
+          "id": "atr_value",
+          "name": "波动距离",
+          "expression": "ATR(14)",
+          "pane": "separate"
+        }
+      ],
+      "groups": {
+        "market": {
+          "mode": "all",
+          "threshold": 1,
+          "rows": [
+            {
+              "formula": "bar.atr_pct < 0.3",
+              "weight": 1
+            }
+          ]
+        },
+        "long": {
+          "mode": "all",
+          "threshold": 1,
+          "rows": [
+            {
+              "formula": "cur.ut_signal > 0",
+              "weight": 1
+            },
+            {
+              "formula": "cur.hull_signal > 0",
+              "weight": 1
+            }
+          ]
+        },
+        "short": {
+          "mode": "all",
+          "threshold": 1,
+          "rows": [
+            {
+              "formula": "cur.ut_signal < 0",
+              "weight": 1
+            },
+            {
+              "formula": "cur.hull_signal < 0",
+              "weight": 1
+            }
+          ]
+        },
+        "exit_long": {
+          "mode": "all",
+          "threshold": 1,
+          "rows": [
+            {
+              "formula": "prev.price_close < prev.ut_trail",
+              "weight": 1
+            },
+            {
+              "formula": "gain >= 16",
+              "weight": 1
+            }
+          ]
+        },
+        "exit_short": {
+          "mode": "all",
+          "threshold": 1,
+          "rows": [
+            {
+              "formula": "prev.price_close > prev.ut_trail",
+              "weight": 1
+            },
+            {
+              "formula": "gain >= 16",
+              "weight": 1
+            }
+          ]
+        }
+      },
+      "risk": {
+        "size": "0.5",
+        "stop_long": "MIN(7.5, MAX(2, 100 * (entry - bar.floor48 + 8 * hour.atr_value) / entry))",
+        "stop_short": "MIN(7.5, MAX(2, 100 * (bar.ceiling48 - entry + 8 * hour.atr_value) / entry))",
+        "trailing": true,
+        "activation": "2.475",
+        "giveback": "67.5",
+        "wick": "deviation > 1",
+        "tighten": [
+          {
+            "when": "age >= 106",
+            "limit": "4"
+          },
+          {
+            "when": "age >= 192",
+            "limit": "3"
+          }
+        ]
+      },
+      "replay": {
+        "capital_usdt": 6.522629227502,
+        "fee_per_side_pct": 0.075,
+        "slippage_per_side_pct": 0.02,
+        "spread_full_pct": 0.02,
+        "maintenance_pct": 0.3
+      }
+    }
+  }
+}

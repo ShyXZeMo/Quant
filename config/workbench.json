@@ -1,0 +1,4470 @@
+{
+  "revision": 0,
+  "profiles": [
+    {
+      "id": "baseline",
+      "name": "原始趋势突破",
+      "up_rule": "breakout",
+      "down_rule": "breakout",
+      "range_rule": "off",
+      "up_lookback": 20,
+      "down_lookback": 20,
+      "range_lookback": 20,
+      "up_volume_multiple": null,
+      "down_volume_multiple": null,
+      "range_z": 1.5,
+      "event_policy": "off",
+      "event_max_age_min": 120,
+      "event_sources": [
+        "Gate",
+        "CoinDesk",
+        "Federal Reserve"
+      ],
+      "forecast_horizon_bars": 3,
+      "min_direction_probability": null,
+      "min_probability": null,
+      "min_net_bps": null,
+      "trailing_activation_r": 0.0,
+      "trailing_distance_r": 0.5,
+      "up_conditions": [],
+      "down_conditions": [],
+      "range_long_conditions": [],
+      "range_short_conditions": [],
+      "boll_short": null,
+      "boll_combo": null,
+      "demo_atr": null,
+      "custom_position": null,
+      "pause_on_daily_loss": true,
+      "entry_risk_mode": "legacy",
+      "entry_risk_config": {
+        "horizon_minutes": 15,
+        "adverse_bps": 40.0,
+        "max_probability": 0.35,
+        "min_samples": 80
+      },
+      "market_filters": {
+        "btc_shock_fraction": null,
+        "max_atr_fraction": null,
+        "max_spread_bps": null,
+        "min_depth_usdt": null,
+        "max_opposing_flow": null
+      },
+      "entry_factors": [],
+      "builtin_factors": {
+        "btc_shock": "inherit",
+        "entry_risk_probability": "inherit",
+        "price_shift": "inherit",
+        "btc_shock_side": "both",
+        "entry_risk_probability_side": "both",
+        "price_shift_side": "both",
+        "price_shift_basis": "absolute",
+        "price_shift_bps": null
+      },
+      "regime_config": {
+        "timeframe_minutes": 60,
+        "fast_ema": 50,
+        "slow_ema": 200,
+        "slope_lookback": 3
+      },
+      "regime_plan": null,
+      "boll_factors": []
+    }
+  ],
+  "active": {
+    "id": "A3-1",
+    "name": "A3-1 · ETH 双向",
+    "rules": {
+      "format": "gatequant.factors.v1",
+      "contract": "ETH_USDT",
+      "minutes": 15,
+      "timing": "intrabar",
+      "first": true,
+      "hedge": true,
+      "max_adds": 0,
+      "warmup": 310,
+      "clean_warmup": 202,
+      "leverage": 200,
+      "indicator_library": [
+        {
+          "id": "ut_trail",
+          "name": "UT 跟踪线",
+          "expression": "UTTRAIL(2, 6)",
+          "pane": "price"
+        },
+        {
+          "id": "ut_signal",
+          "name": "UT 实体确认",
+          "expression": "UTCROSS(ut_trail, 1)",
+          "pane": "separate"
+        },
+        {
+          "id": "hull_ma",
+          "name": "Hull 均线",
+          "expression": "HULL(55)",
+          "pane": "price"
+        },
+        {
+          "id": "hull_signal",
+          "name": "Hull 方向",
+          "expression": "(close > hull_ma) - (close < hull_ma)",
+          "pane": "separate"
+        },
+        {
+          "id": "atr_pct",
+          "name": "ATR 占比",
+          "expression": "100 * ATR(14) / close",
+          "pane": "separate"
+        },
+        {
+          "id": "price_close",
+          "name": "收盘价",
+          "expression": "close",
+          "pane": "separate"
+        },
+        {
+          "id": "floor48",
+          "name": "区间低点",
+          "expression": "LLV(low, 192)",
+          "pane": "separate"
+        },
+        {
+          "id": "ceiling48",
+          "name": "区间高点",
+          "expression": "HHV(high, 192)",
+          "pane": "separate"
+        },
+        {
+          "id": "atr_value",
+          "name": "波动距离",
+          "expression": "ATR(14)",
+          "pane": "separate"
+        }
+      ],
+      "groups": {
+        "market": {
+          "mode": "all",
+          "threshold": 1,
+          "rows": [
+            {
+              "formula": "bar.atr_pct < 0.3",
+              "weight": 1
+            }
+          ]
+        },
+        "long": {
+          "mode": "all",
+          "threshold": 1,
+          "rows": [
+            {
+              "formula": "cur.ut_signal > 0",
+              "weight": 1
+            },
+            {
+              "formula": "cur.hull_signal > 0",
+              "weight": 1
+            }
+          ]
+        },
+        "short": {
+          "mode": "all",
+          "threshold": 1,
+          "rows": [
+            {
+              "formula": "cur.ut_signal < 0",
+              "weight": 1
+            },
+            {
+              "formula": "cur.hull_signal < 0",
+              "weight": 1
+            }
+          ]
+        },
+        "exit_long": {
+          "mode": "all",
+          "threshold": 1,
+          "rows": [
+            {
+              "formula": "prev.price_close < prev.ut_trail",
+              "weight": 1
+            },
+            {
+              "formula": "gain >= 16",
+              "weight": 1
+            }
+          ]
+        },
+        "exit_short": {
+          "mode": "all",
+          "threshold": 1,
+          "rows": [
+            {
+              "formula": "prev.price_close > prev.ut_trail",
+              "weight": 1
+            },
+            {
+              "formula": "gain >= 16",
+              "weight": 1
+            }
+          ]
+        }
+      },
+      "risk": {
+        "size": "0.5",
+        "stop_long": "MIN(7.5, MAX(2, 100 * (entry - bar.floor48 + 8 * hour.atr_value) / entry))",
+        "stop_short": "MIN(7.5, MAX(2, 100 * (bar.ceiling48 - entry + 8 * hour.atr_value) / entry))",
+        "trailing": true,
+        "activation": "2.475",
+        "giveback": "67.5",
+        "wick": "deviation > 1",
+        "tighten": [
+          {
+            "when": "age >= 106",
+            "limit": "4"
+          },
+          {
+            "when": "age >= 192",
+            "limit": "3"
+          }
+        ]
+      },
+      "replay": {
+        "capital_usdt": 6.522629227502,
+        "fee_per_side_pct": 0.075,
+        "slippage_per_side_pct": 0.02,
+        "spread_full_pct": 0.02,
+        "maintenance_pct": 0.3
+      }
+    }
+  },
+  "indicator_catalog": [
+    {
+      "id": "ema20",
+      "name": "EMA 20",
+      "expression": "EMA(close, 20)",
+      "pane": "price"
+    },
+    {
+      "id": "ut_trail",
+      "name": "UT Bot 跟踪线",
+      "expression": "UTTRAIL(2, 6)",
+      "pane": "price"
+    },
+    {
+      "id": "ut_signal",
+      "name": "UT Bot 交叉方向",
+      "expression": "UTCROSS(ut_trail, 1)",
+      "pane": "separate"
+    },
+    {
+      "id": "hull_ma",
+      "name": "Hull 均线",
+      "expression": "HULL(55)",
+      "pane": "price"
+    },
+    {
+      "id": "hull_signal",
+      "name": "Hull 价格方向",
+      "expression": "(close > hull_ma) - (close < hull_ma)",
+      "pane": "separate"
+    },
+    {
+      "id": "stc_line",
+      "name": "STC",
+      "expression": "STC(80, 27, 50, 0.5)",
+      "pane": "separate"
+    },
+    {
+      "id": "stc_signal",
+      "name": "STC 高低位方向",
+      "expression": "STCTURN(stc_line, 25, 75)",
+      "pane": "separate"
+    },
+    {
+      "id": "macd_line",
+      "name": "MACD 快慢线差",
+      "expression": "EMA(close, 12) - EMA(close, 26)",
+      "pane": "separate"
+    },
+    {
+      "id": "macd_signal",
+      "name": "MACD 信号线",
+      "expression": "EMA(macd_line, 9)",
+      "pane": "separate"
+    },
+    {
+      "id": "bb_mid",
+      "name": "布林中轨",
+      "expression": "SMA(close, 20)",
+      "pane": "price"
+    },
+    {
+      "id": "bb_upper",
+      "name": "布林上轨",
+      "expression": "bb_mid + 2 * STD(close, 20)",
+      "pane": "price"
+    },
+    {
+      "id": "bb_lower",
+      "name": "布林下轨",
+      "expression": "bb_mid - 2 * STD(close, 20)",
+      "pane": "price"
+    },
+    {
+      "id": "ut_trail_2",
+      "name": "UT 跟踪线",
+      "expression": "UTTRAIL(2, 6)",
+      "pane": "price"
+    },
+    {
+      "id": "ut_signal_2",
+      "name": "UT 实体确认",
+      "expression": "UTCROSS(ut_trail_2, 1)",
+      "pane": "separate"
+    },
+    {
+      "id": "hull_signal_2",
+      "name": "Hull 方向",
+      "expression": "(close > hull_ma) - (close < hull_ma)",
+      "pane": "separate"
+    },
+    {
+      "id": "atr_pct",
+      "name": "ATR 占比",
+      "expression": "100 * ATR(14) / close",
+      "pane": "separate"
+    },
+    {
+      "id": "price_close",
+      "name": "收盘价",
+      "expression": "close",
+      "pane": "separate"
+    },
+    {
+      "id": "floor48",
+      "name": "区间低点",
+      "expression": "LLV(low, 192)",
+      "pane": "separate"
+    },
+    {
+      "id": "ceiling48",
+      "name": "区间高点",
+      "expression": "HHV(high, 192)",
+      "pane": "separate"
+    },
+    {
+      "id": "atr_value",
+      "name": "波动距离",
+      "expression": "ATR(14)",
+      "pane": "separate"
+    },
+    {
+      "id": "floor20",
+      "name": "区间低点",
+      "expression": "LLV(low, 20)",
+      "pane": "separate"
+    },
+    {
+      "id": "ceiling20",
+      "name": "区间高点",
+      "expression": "HHV(high, 20)",
+      "pane": "separate"
+    },
+    {
+      "id": "sq_dir",
+      "name": "超级趋势方向",
+      "expression": "STDIR(10, 3)",
+      "pane": "separate"
+    },
+    {
+      "id": "sq_flip",
+      "name": "趋势翻转",
+      "expression": "(sq_dir != REF(sq_dir, 1)) * sq_dir",
+      "pane": "separate"
+    },
+    {
+      "id": "sq_rsi",
+      "name": "平滑 RSI",
+      "expression": "EMA(RSI(close, 6), 5)",
+      "pane": "separate"
+    },
+    {
+      "id": "sq_width",
+      "name": "QQE 波动",
+      "expression": "EMA(ABS(sq_rsi - REF(sq_rsi, 1)), 11)",
+      "pane": "separate"
+    },
+    {
+      "id": "sq_line",
+      "name": "主 QQE 线",
+      "expression": "QQETRAIL(sq_rsi, 3 * sq_width) - 50",
+      "pane": "separate"
+    },
+    {
+      "id": "sq_second",
+      "name": "次 QQE 线",
+      "expression": "QQETRAIL(sq_rsi, 1.61 * sq_width) - 50",
+      "pane": "separate"
+    },
+    {
+      "id": "sq_hist",
+      "name": "QQE 柱",
+      "expression": "sq_rsi - 50",
+      "pane": "separate"
+    },
+    {
+      "id": "sq_mid",
+      "name": "主线均值",
+      "expression": "SMA(sq_line, 50)",
+      "pane": "separate"
+    },
+    {
+      "id": "sq_dev",
+      "name": "主线带宽",
+      "expression": "0.35 * STD(sq_line, 50)",
+      "pane": "separate"
+    },
+    {
+      "id": "sq_mom",
+      "name": "QQE 动能方向",
+      "expression": "(sq_hist > MAX(3, sq_mid + sq_dev)) - (sq_hist < MIN(-3, sq_mid - sq_dev))",
+      "pane": "separate"
+    },
+    {
+      "id": "ut_trail_3",
+      "name": "UT 跟踪线",
+      "expression": "UTTRAIL(1, 6)",
+      "pane": "price"
+    },
+    {
+      "id": "ut_signal_3",
+      "name": "UT 实体确认",
+      "expression": "UTCROSS(ut_trail_3, 1)",
+      "pane": "separate"
+    },
+    {
+      "id": "hull_ma_2",
+      "name": "Hull 均线",
+      "expression": "HULL(144)",
+      "pane": "price"
+    },
+    {
+      "id": "atr_value_2",
+      "name": "ATR 14",
+      "expression": "ATR(14)",
+      "pane": "separate"
+    },
+    {
+      "id": "atr_pct_2",
+      "name": "ATR 占比",
+      "expression": "100 * atr_value_2 / close",
+      "pane": "separate"
+    },
+    {
+      "id": "last_close",
+      "name": "前收参考",
+      "expression": "close",
+      "pane": "separate"
+    },
+    {
+      "id": "prior_close",
+      "name": "再前一根收盘",
+      "expression": "REF(close, 1)",
+      "pane": "separate"
+    },
+    {
+      "id": "sq_reach",
+      "name": "实体与前收距离",
+      "expression": "ABS(close - REF(close, 1)) / MAX(0.000001, REF(ATR(10), 1))",
+      "pane": "separate"
+    },
+    {
+      "id": "sq_turns",
+      "name": "最近四小时翻转数",
+      "expression": "16 * SMA(ABS(sq_flip), 16)",
+      "pane": "separate"
+    },
+    {
+      "id": "sq_late",
+      "name": "翻转后最多等两根",
+      "expression": "IF(sq_flip != 0, sq_flip, IF(REF(sq_flip, 1) != 0, REF(sq_flip, 1) * (REF(sq_mom, 1) != sq_dir), REF(sq_flip, 2) * (REF(sq_mom, 1) != sq_dir) * (REF(sq_mom, 2) != sq_dir)))",
+      "pane": "separate"
+    },
+    {
+      "id": "mid20",
+      "name": "布林中轨",
+      "expression": "SMA(close, 20)",
+      "pane": "price"
+    },
+    {
+      "id": "dev20",
+      "name": "布林标准差",
+      "expression": "STD(close, 20)",
+      "pane": "separate"
+    },
+    {
+      "id": "rsi14",
+      "name": "相对强弱",
+      "expression": "RSI(close, 14)",
+      "pane": "separate"
+    },
+    {
+      "id": "ut_trail_4",
+      "name": "UT 跟踪线",
+      "expression": "UTTRAIL(3, 10)",
+      "pane": "price"
+    },
+    {
+      "id": "ut_signal_4",
+      "name": "UT 实体确认",
+      "expression": "UTCROSS(ut_trail_4, 1)",
+      "pane": "separate"
+    },
+    {
+      "id": "e96",
+      "name": "e96",
+      "expression": "EMA(close, 96)",
+      "pane": "price"
+    },
+    {
+      "id": "e12ago",
+      "name": "e12ago",
+      "expression": "REF(e96, 12)",
+      "pane": "price"
+    },
+    {
+      "id": "ut_trail_5",
+      "name": "UT Bot 跟踪线",
+      "expression": "UTTRAIL(1, 6)",
+      "pane": "price"
+    },
+    {
+      "id": "ut_signal_5",
+      "name": "UT Bot 交叉方向",
+      "expression": "UTCROSS(ut_trail_5, 1)",
+      "pane": "separate"
+    },
+    {
+      "id": "hull_signal_3",
+      "name": "Hull 价格方向",
+      "expression": "(close > hull_ma_2) - (close < hull_ma_2)",
+      "pane": "separate"
+    },
+    {
+      "id": "ma5",
+      "name": "MA 5",
+      "expression": "SMA(close, 5)",
+      "pane": "price"
+    },
+    {
+      "id": "ma10",
+      "name": "MA 10",
+      "expression": "SMA(close, 10)",
+      "pane": "price"
+    },
+    {
+      "id": "ma20",
+      "name": "MA 20",
+      "expression": "SMA(close, 20)",
+      "pane": "price"
+    },
+    {
+      "id": "ma60",
+      "name": "MA 60",
+      "expression": "SMA(close, 60)",
+      "pane": "price"
+    },
+    {
+      "id": "ema60",
+      "name": "EMA 60",
+      "expression": "EMA(close, 60)",
+      "pane": "price"
+    },
+    {
+      "id": "vol_ratio",
+      "name": "量比 20",
+      "expression": "volume / MAX(0.000001, SMA(volume, 20))",
+      "pane": "separate"
+    },
+    {
+      "id": "rsv9",
+      "name": "KDJ · RSV",
+      "expression": "100 * (close - LLV(low, 9)) / MAX(0.000001, HHV(high, 9) - LLV(low,9))",
+      "pane": "separate"
+    },
+    {
+      "id": "k9",
+      "name": "KDJ · K",
+      "expression": "RMA(rsv9, 3)",
+      "pane": "separate"
+    },
+    {
+      "id": "d9",
+      "name": "KDJ · D",
+      "expression": "RMA(k9, 3)",
+      "pane": "separate"
+    },
+    {
+      "id": "j9",
+      "name": "KDJ · J",
+      "expression": "3 * k9 - 2 * d9",
+      "pane": "separate"
+    },
+    {
+      "id": "atr14",
+      "name": "ATR 14",
+      "expression": "ATR(14)",
+      "pane": "separate"
+    },
+    {
+      "id": "macd_hist",
+      "name": "MACD 柱",
+      "expression": "2 * (macd_line - macd_signal)",
+      "pane": "separate"
+    }
+  ],
+  "factor_groups": [
+    {
+      "id": "ema20",
+      "name": "EMA 20",
+      "kind": "ema",
+      "outputs": [
+        "ema20"
+      ]
+    },
+    {
+      "id": "ut_trail",
+      "name": "UT Bot",
+      "kind": "ut",
+      "outputs": [
+        "ut_trail",
+        "ut_signal"
+      ]
+    },
+    {
+      "id": "hull_ma",
+      "name": "Hull",
+      "kind": "hull",
+      "outputs": [
+        "hull_ma",
+        "hull_signal",
+        "hull_signal_2"
+      ]
+    },
+    {
+      "id": "stc_line",
+      "name": "STC",
+      "kind": "stc",
+      "outputs": [
+        "stc_line",
+        "stc_signal"
+      ]
+    },
+    {
+      "id": "macd_line",
+      "name": "MACD",
+      "kind": "macd",
+      "outputs": [
+        "macd_line",
+        "macd_signal"
+      ]
+    },
+    {
+      "id": "bb_mid",
+      "name": "布林带",
+      "kind": "boll",
+      "outputs": [
+        "bb_mid",
+        "bb_upper",
+        "bb_lower"
+      ]
+    },
+    {
+      "id": "ut_trail_2",
+      "name": "UT 跟踪线",
+      "kind": "ut",
+      "outputs": [
+        "ut_trail_2",
+        "ut_signal_2"
+      ]
+    },
+    {
+      "id": "atr_pct",
+      "name": "ATR 占比",
+      "kind": "custom",
+      "outputs": [
+        "atr_pct"
+      ]
+    },
+    {
+      "id": "price_close",
+      "name": "收盘价",
+      "kind": "custom",
+      "outputs": [
+        "price_close"
+      ]
+    },
+    {
+      "id": "floor48",
+      "name": "区间低点",
+      "kind": "custom",
+      "outputs": [
+        "floor48"
+      ]
+    },
+    {
+      "id": "ceiling48",
+      "name": "区间高点",
+      "kind": "custom",
+      "outputs": [
+        "ceiling48"
+      ]
+    },
+    {
+      "id": "atr_value",
+      "name": "波动距离",
+      "kind": "custom",
+      "outputs": [
+        "atr_value"
+      ]
+    },
+    {
+      "id": "floor20",
+      "name": "区间低点 · floor20",
+      "kind": "custom",
+      "outputs": [
+        "floor20"
+      ]
+    },
+    {
+      "id": "ceiling20",
+      "name": "区间高点 · ceiling20",
+      "kind": "custom",
+      "outputs": [
+        "ceiling20"
+      ]
+    },
+    {
+      "id": "sq_dir",
+      "name": "超级趋势方向",
+      "kind": "custom",
+      "outputs": [
+        "sq_dir"
+      ]
+    },
+    {
+      "id": "sq_flip",
+      "name": "趋势翻转",
+      "kind": "custom",
+      "outputs": [
+        "sq_flip"
+      ]
+    },
+    {
+      "id": "sq_rsi",
+      "name": "平滑 RSI",
+      "kind": "ema",
+      "outputs": [
+        "sq_rsi"
+      ]
+    },
+    {
+      "id": "sq_width",
+      "name": "QQE 波动",
+      "kind": "ema",
+      "outputs": [
+        "sq_width"
+      ]
+    },
+    {
+      "id": "sq_line",
+      "name": "主 QQE 线",
+      "kind": "custom",
+      "outputs": [
+        "sq_line"
+      ]
+    },
+    {
+      "id": "sq_second",
+      "name": "次 QQE 线",
+      "kind": "custom",
+      "outputs": [
+        "sq_second"
+      ]
+    },
+    {
+      "id": "sq_hist",
+      "name": "QQE 柱",
+      "kind": "custom",
+      "outputs": [
+        "sq_hist"
+      ]
+    },
+    {
+      "id": "sq_mid",
+      "name": "主线均值",
+      "kind": "custom",
+      "outputs": [
+        "sq_mid"
+      ]
+    },
+    {
+      "id": "sq_dev",
+      "name": "主线带宽",
+      "kind": "custom",
+      "outputs": [
+        "sq_dev"
+      ]
+    },
+    {
+      "id": "sq_mom",
+      "name": "QQE 动能方向",
+      "kind": "custom",
+      "outputs": [
+        "sq_mom"
+      ]
+    },
+    {
+      "id": "ut_trail_3",
+      "name": "UT 跟踪线 · ut_trail_3",
+      "kind": "ut",
+      "outputs": [
+        "ut_trail_3",
+        "ut_signal_3"
+      ]
+    },
+    {
+      "id": "hull_ma_2",
+      "name": "Hull · hull_ma_2",
+      "kind": "hull",
+      "outputs": [
+        "hull_ma_2",
+        "hull_signal_3"
+      ]
+    },
+    {
+      "id": "atr_value_2",
+      "name": "ATR 14",
+      "kind": "custom",
+      "outputs": [
+        "atr_value_2"
+      ]
+    },
+    {
+      "id": "atr_pct_2",
+      "name": "ATR 占比 · atr_pct_2",
+      "kind": "custom",
+      "outputs": [
+        "atr_pct_2"
+      ]
+    },
+    {
+      "id": "last_close",
+      "name": "前收参考",
+      "kind": "custom",
+      "outputs": [
+        "last_close"
+      ]
+    },
+    {
+      "id": "prior_close",
+      "name": "再前一根收盘",
+      "kind": "custom",
+      "outputs": [
+        "prior_close"
+      ]
+    },
+    {
+      "id": "sq_reach",
+      "name": "实体与前收距离",
+      "kind": "custom",
+      "outputs": [
+        "sq_reach"
+      ]
+    },
+    {
+      "id": "sq_turns",
+      "name": "最近四小时翻转数",
+      "kind": "custom",
+      "outputs": [
+        "sq_turns"
+      ]
+    },
+    {
+      "id": "sq_late",
+      "name": "翻转后最多等两根",
+      "kind": "custom",
+      "outputs": [
+        "sq_late"
+      ]
+    },
+    {
+      "id": "mid20",
+      "name": "布林中轨",
+      "kind": "custom",
+      "outputs": [
+        "mid20"
+      ]
+    },
+    {
+      "id": "dev20",
+      "name": "布林标准差",
+      "kind": "custom",
+      "outputs": [
+        "dev20"
+      ]
+    },
+    {
+      "id": "rsi14",
+      "name": "相对强弱",
+      "kind": "custom",
+      "outputs": [
+        "rsi14"
+      ]
+    },
+    {
+      "id": "ut_trail_4",
+      "name": "UT 跟踪线 · ut_trail_4",
+      "kind": "ut",
+      "outputs": [
+        "ut_trail_4",
+        "ut_signal_4"
+      ]
+    },
+    {
+      "id": "e96",
+      "name": "e96",
+      "kind": "ema",
+      "outputs": [
+        "e96"
+      ]
+    },
+    {
+      "id": "e12ago",
+      "name": "e12ago",
+      "kind": "custom",
+      "outputs": [
+        "e12ago"
+      ]
+    },
+    {
+      "id": "ut_trail_5",
+      "name": "UT Bot · ut_trail_5",
+      "kind": "ut",
+      "outputs": [
+        "ut_trail_5",
+        "ut_signal_5"
+      ]
+    },
+    {
+      "id": "ma5",
+      "name": "MA 5",
+      "kind": "custom",
+      "outputs": [
+        "ma5"
+      ]
+    },
+    {
+      "id": "ma10",
+      "name": "MA 10",
+      "kind": "custom",
+      "outputs": [
+        "ma10"
+      ]
+    },
+    {
+      "id": "ma20",
+      "name": "MA 20",
+      "kind": "custom",
+      "outputs": [
+        "ma20"
+      ]
+    },
+    {
+      "id": "ma60",
+      "name": "MA 60",
+      "kind": "custom",
+      "outputs": [
+        "ma60"
+      ]
+    },
+    {
+      "id": "ema60",
+      "name": "EMA 60",
+      "kind": "ema",
+      "outputs": [
+        "ema60"
+      ]
+    },
+    {
+      "id": "vol_ratio",
+      "name": "量比 20",
+      "kind": "custom",
+      "outputs": [
+        "vol_ratio"
+      ]
+    },
+    {
+      "id": "rsv9",
+      "name": "KDJ · RSV",
+      "kind": "custom",
+      "outputs": [
+        "rsv9"
+      ]
+    },
+    {
+      "id": "k9",
+      "name": "KDJ · K",
+      "kind": "custom",
+      "outputs": [
+        "k9"
+      ]
+    },
+    {
+      "id": "d9",
+      "name": "KDJ · D",
+      "kind": "custom",
+      "outputs": [
+        "d9"
+      ]
+    },
+    {
+      "id": "j9",
+      "name": "KDJ · J",
+      "kind": "custom",
+      "outputs": [
+        "j9"
+      ]
+    },
+    {
+      "id": "atr14",
+      "name": "ATR 14 · atr14",
+      "kind": "custom",
+      "outputs": [
+        "atr14"
+      ]
+    },
+    {
+      "id": "macd_hist",
+      "name": "MACD 柱",
+      "kind": "custom",
+      "outputs": [
+        "macd_hist"
+      ]
+    }
+  ],
+  "indicator_usage": {},
+  "active_fingerprint": "b98230fab7126e16fb9be27fef7dbf60e28e5fc500cd173fbbd6fbdb986ae5ac",
+  "active_since": 0,
+  "active_revision": 0,
+  "paper_symbol": "ETH_USDT",
+  "paper_position_mode": "single",
+  "bitget_a1_profile_ids": [],
+  "event_features": {
+    "rss": [],
+    "jin10": false,
+    "macro": true
+  },
+  "multifactor_preset": {
+    "id": "custom-multifactor",
+    "name": "新策略",
+    "event_policy": "off",
+    "event_max_age_min": 120,
+    "event_sources": [
+      "Gate",
+      "CoinDesk",
+      "Federal Reserve"
+    ],
+    "forecast_horizon_bars": 3,
+    "min_direction_probability": null,
+    "min_probability": null,
+    "min_net_bps": null,
+    "trailing_activation_r": 0.0,
+    "trailing_distance_r": 0.5,
+    "demo_atr": null,
+    "custom_position": {
+      "slider_pct": 50.0,
+      "take_roe_pct": 45.0,
+      "atr_multiple": 1.5,
+      "leverage": 200,
+      "kelly": {
+        "fraction": 0.25,
+        "use_replay": false,
+        "mode": "forecast",
+        "reward_risk": 1.7
+      }
+    },
+    "pause_on_daily_loss": true,
+    "entry_risk_mode": "legacy",
+    "entry_risk_config": {
+      "horizon_minutes": 15,
+      "adverse_bps": 40.0,
+      "max_probability": 0.35,
+      "min_samples": 80
+    },
+    "market_filters": {
+      "btc_shock_fraction": null,
+      "max_atr_fraction": null,
+      "max_spread_bps": null,
+      "min_depth_usdt": null,
+      "max_opposing_flow": null
+    },
+    "entry_factors": [],
+    "builtin_factors": {
+      "btc_shock": "off",
+      "entry_risk_probability": "off",
+      "price_shift": "off",
+      "btc_shock_side": "both",
+      "entry_risk_probability_side": "both",
+      "price_shift_side": "both",
+      "price_shift_basis": "absolute",
+      "price_shift_bps": null
+    },
+    "regime_config": {
+      "timeframe_minutes": 60,
+      "fast_ema": 50,
+      "slow_ema": 200,
+      "slope_lookback": 3
+    },
+    "boll_factors": [],
+    "direction_score": {
+      "long_threshold": 80.0,
+      "short_threshold": -80.0,
+      "horizon_bars": 48,
+      "factors": [
+        {
+          "name": "布林位置",
+          "metric": "boll_position",
+          "weight": 40.0,
+          "period": 20,
+          "deviations": 2.0,
+          "scoring": "formula",
+          "score_formula": "30 * softsign((50 - x) / 25)"
+        },
+        {
+          "name": "前高前低区间位置",
+          "metric": "range_position",
+          "weight": 60.0,
+          "period": 20,
+          "scoring": "formula",
+          "score_formula": "100 * softsign((x - 50) / 10)"
+        },
+        {
+          "name": "KDJ",
+          "metric": "kdj",
+          "weight": 0.0,
+          "scoring": "formula",
+          "score_formula": "x",
+          "sample_minutes": [
+            15
+          ],
+          "kdj_parameters": {
+            "period": 9,
+            "k_smoothing": 3,
+            "d_smoothing": 3,
+            "cross_weight": 15,
+            "divergence_weight": 15,
+            "cross_full_gap": 10,
+            "cross_bars": 3,
+            "pivot_left": 3,
+            "pivot_right": 2,
+            "pivot_min_gap": 4,
+            "pivot_max_gap": 32,
+            "divergence_full_k": 8,
+            "divergence_full_atr": 0.25,
+            "divergence_bars": 4
+          }
+        }
+      ]
+    },
+    "regime_score": {
+      "up_threshold": 40.0,
+      "down_threshold": -40.0,
+      "factors": [
+        {
+          "name": "高周期 EMA 趋势",
+          "metric": "ema_trend",
+          "weight": 100.0,
+          "scoring": "formula",
+          "score_formula": "100 * x",
+          "sample_minutes": [
+            60
+          ],
+          "ema_parameters": {
+            "fast_ema": 50,
+            "slow_ema": 200,
+            "slope_lookback": 3
+          }
+        }
+      ]
+    },
+    "score_directions": {
+      "trend_up": "both",
+      "trend_down": "both",
+      "range": "both"
+    },
+    "score_only": true,
+    "score_timing": "intrabar"
+  },
+  "market_filter_defaults": {
+    "btc_shock_fraction": 0.005,
+    "max_atr_fraction": 0.012,
+    "max_spread_bps": 5.0,
+    "min_depth_usdt": 10000.0,
+    "max_opposing_flow": 0.35
+  },
+  "performance_risk_defaults": {
+    "decay_window": 20,
+    "loss_streak": 3,
+    "daily_loss_fraction": 0.02,
+    "drawdown_fraction": 0.05,
+    "decay_action": "pause",
+    "streak_action": "pause"
+  },
+  "combo_editor": {
+    "base": {
+      "version": 2,
+      "contract": "ETH_USDT",
+      "minutes": 15,
+      "sample_seconds": 10,
+      "model": "202612"
+    },
+    "modules": {
+      "market": [
+        "direction",
+        "filter",
+        "flip",
+        "percentile",
+        "basis_flip",
+        "relative_vol"
+      ],
+      "entry": [
+        "entry",
+        "confirm"
+      ],
+      "allocation": [
+        "weighting",
+        "pilot",
+        "addition",
+        "pullback",
+        "budget"
+      ],
+      "protection": [
+        "harvest",
+        "same_bps",
+        "reverse_bps",
+        "recovery",
+        "failure",
+        "rescue",
+        "reduce1",
+        "reduce2",
+        "reduce3",
+        "weak",
+        "trail",
+        "tail"
+      ]
+    },
+    "score": {
+      "id": "score-new",
+      "name": "新评分策略",
+      "event_policy": "off",
+      "event_max_age_min": 120,
+      "event_sources": [
+        "Gate",
+        "CoinDesk",
+        "Federal Reserve"
+      ],
+      "forecast_horizon_bars": 3,
+      "min_direction_probability": null,
+      "min_probability": null,
+      "min_net_bps": null,
+      "trailing_activation_r": 0.0,
+      "trailing_distance_r": 0.5,
+      "demo_atr": null,
+      "custom_position": {
+        "slider_pct": 100.0,
+        "take_roe_pct": 45.0,
+        "atr_multiple": 2.0,
+        "leverage": 1,
+        "kelly": {
+          "fraction": 1.0,
+          "use_replay": false,
+          "mode": "forecast",
+          "reward_risk": 1.5
+        },
+        "fixed_notional_usdt": 50
+      },
+      "pause_on_daily_loss": false,
+      "entry_risk_mode": "legacy",
+      "entry_risk_config": {
+        "horizon_minutes": 15,
+        "adverse_bps": 40.0,
+        "max_probability": 0.35,
+        "min_samples": 80
+      },
+      "market_filters": {
+        "btc_shock_fraction": null,
+        "max_atr_fraction": null,
+        "max_spread_bps": null,
+        "min_depth_usdt": null,
+        "max_opposing_flow": null
+      },
+      "entry_factors": [],
+      "builtin_factors": {
+        "btc_shock": "off",
+        "entry_risk_probability": "off",
+        "price_shift": "off",
+        "btc_shock_side": "both",
+        "entry_risk_probability_side": "both",
+        "price_shift_side": "both",
+        "price_shift_basis": "absolute",
+        "price_shift_bps": null
+      },
+      "regime_config": {
+        "timeframe_minutes": 60,
+        "fast_ema": 50,
+        "slow_ema": 200,
+        "slope_lookback": 3
+      },
+      "boll_factors": [],
+      "direction_score": {
+        "long_threshold": 80.0,
+        "short_threshold": -80.0,
+        "horizon_bars": 48,
+        "factors": [
+          {
+            "name": "UT Bot",
+            "metric": "custom_indicator",
+            "weight": 100.0,
+            "metric_id": "ut_signal",
+            "scoring": "formula",
+            "score_formula": "100 * x",
+            "sample_minutes": [
+              15
+            ]
+          }
+        ]
+      },
+      "regime_score": {
+        "up_threshold": 40.0,
+        "down_threshold": -40.0,
+        "factors": [
+          {
+            "name": "Hull MA",
+            "metric": "custom_indicator",
+            "weight": 100.0,
+            "metric_id": "hull_signal",
+            "scoring": "formula",
+            "score_formula": "100 * x",
+            "sample_minutes": [
+              15
+            ]
+          }
+        ]
+      },
+      "score_directions": {
+        "trend_up": "long",
+        "trend_down": "short",
+        "range": "off"
+      },
+      "score_only": true,
+      "score_timing": "intrabar",
+      "decay_action": "warn",
+      "indicator_library": [
+        {
+          "id": "ut_trail",
+          "name": "UT Bot 跟踪线",
+          "expression": "UTTRAIL(2, 6)",
+          "pane": "price"
+        },
+        {
+          "id": "ut_signal",
+          "name": "UT Bot 交叉方向",
+          "expression": "UTCROSS(ut_trail, 1)",
+          "pane": "separate"
+        },
+        {
+          "id": "hull_ma",
+          "name": "Hull 均线",
+          "expression": "HULL(55)",
+          "pane": "price"
+        },
+        {
+          "id": "hull_signal",
+          "name": "Hull 价格方向",
+          "expression": "(close > hull_ma) - (close < hull_ma)",
+          "pane": "separate"
+        }
+      ],
+      "decision_rules": {
+        "minutes": 15,
+        "indicator_library": [
+          {
+            "id": "ut_trail",
+            "name": "UT Bot 跟踪线",
+            "expression": "UTTRAIL(2, 6)",
+            "pane": "price"
+          },
+          {
+            "id": "ut_signal",
+            "name": "UT Bot 交叉方向",
+            "expression": "UTCROSS(ut_trail, 1)",
+            "pane": "separate"
+          },
+          {
+            "id": "hull_ma",
+            "name": "Hull 均线",
+            "expression": "HULL(55)",
+            "pane": "price"
+          },
+          {
+            "id": "hull_signal",
+            "name": "Hull 价格方向",
+            "expression": "(close > hull_ma) - (close < hull_ma)",
+            "pane": "separate"
+          }
+        ],
+        "groups": {
+          "market": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": []
+          },
+          "long": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": [
+              {
+                "formula": "direction > 0",
+                "weight": 1
+              }
+            ]
+          },
+          "short": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": [
+              {
+                "formula": "direction < 0",
+                "weight": 1
+              }
+            ]
+          },
+          "exit_long": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": []
+          },
+          "exit_short": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": []
+          }
+        }
+      }
+    },
+    "launch_sync": true,
+    "chart_signals": true,
+    "confirmed_range_chart": true,
+    "confirmed_range_cache_only": true,
+    "fields": [
+      {
+        "step": 1,
+        "group": "行情与账户",
+        "key": "leverage",
+        "label": "全仓杠杆 · 倍",
+        "initial": 1,
+        "limits": [
+          1,
+          200,
+          1
+        ]
+      },
+      {
+        "step": 1,
+        "group": "行情与账户",
+        "key": "cap",
+        "label": "名义仓位上限 · USDT",
+        "initial": 50,
+        "limits": [
+          10,
+          100,
+          1
+        ]
+      },
+      {
+        "step": 2,
+        "group": "方向选择",
+        "key": "direction",
+        "label": "交易方向",
+        "initial": "both",
+        "limits": {
+          "both": "双向",
+          "long": "只开多",
+          "short": "只开空"
+        }
+      },
+      {
+        "step": 2,
+        "group": "方向选择",
+        "key": "filter",
+        "label": "方向过滤",
+        "initial": "raw",
+        "limits": {
+          "raw": "跟随触发方向",
+          "rank": "方向评分",
+          "basis": "方向评分 + ETH / BTC 基差"
+        }
+      },
+      {
+        "step": 2,
+        "group": "方向选择",
+        "key": "flip",
+        "label": "评分低于此值时反向",
+        "initial": 0.1,
+        "limits": [
+          0,
+          1,
+          0.01
+        ]
+      },
+      {
+        "step": 2,
+        "group": "方向选择",
+        "key": "percentile",
+        "label": "基差分位下限",
+        "initial": 0.75,
+        "limits": [
+          0,
+          1,
+          0.01
+        ]
+      },
+      {
+        "step": 2,
+        "group": "方向选择",
+        "key": "basis_flip",
+        "label": "高基差时的反向评分阈值",
+        "initial": 0.2,
+        "limits": [
+          0,
+          1,
+          0.01
+        ]
+      },
+      {
+        "step": 2,
+        "group": "波动与预警",
+        "key": "relative_vol",
+        "label": "相对强势的 ATR 门槛 · %",
+        "initial": 0.5,
+        "limits": [
+          0.01,
+          5,
+          0.01
+        ]
+      },
+      {
+        "step": 2,
+        "group": "波动与预警",
+        "key": "confirm",
+        "label": "宽幅与假突破预警",
+        "initial": 0,
+        "limits": {
+          "0": "关闭",
+          "300": "等待确认 · 最多 5 分钟",
+          "600": "等待确认 · 最多 10 分钟"
+        }
+      },
+      {
+        "step": 3,
+        "group": "触发条件",
+        "key": "trigger",
+        "label": "开仓条件",
+        "initial": "ut",
+        "limits": {
+          "ut": "UT Bot 穿越",
+          "ut_hull": "UT Bot 穿越 + Hull 同向"
+        }
+      },
+      {
+        "step": 3,
+        "group": "触发条件",
+        "key": "ut_key",
+        "label": "UT Bot 灵敏度",
+        "initial": 2,
+        "limits": [
+          0.1,
+          100,
+          0.1
+        ]
+      },
+      {
+        "step": 3,
+        "group": "触发条件",
+        "key": "ut_period",
+        "label": "UT Bot ATR 周期",
+        "initial": 6,
+        "limits": [
+          1,
+          200,
+          1
+        ]
+      },
+      {
+        "step": 3,
+        "group": "触发条件",
+        "key": "hull",
+        "label": "Hull 长度",
+        "initial": 55,
+        "limits": [
+          2,
+          288,
+          1
+        ]
+      },
+      {
+        "step": 3,
+        "group": "触发条件",
+        "key": "body",
+        "label": "K 线实体方向确认",
+        "initial": "yes",
+        "limits": {
+          "yes": "开启",
+          "no": "关闭"
+        }
+      },
+      {
+        "step": 3,
+        "group": "信号确认",
+        "key": "entry",
+        "label": "进场时机",
+        "initial": "direct",
+        "limits": {
+          "direct": "触发后进入虚拟仓",
+          "adaptive": "通道、趋势与 BTC 联动回踩后确认"
+        }
+      },
+      {
+        "step": 4,
+        "group": "开仓与追加",
+        "key": "weighting",
+        "label": "计划仓位",
+        "initial": "fixed",
+        "limits": {
+          "fixed": "按名义上限计算",
+          "model": "预警、波动与跨市场价格评分缩量"
+        }
+      },
+      {
+        "step": 4,
+        "group": "开仓与追加",
+        "key": "pilot",
+        "label": "首仓占计划量 · %",
+        "initial": 100,
+        "limits": [
+          1,
+          100,
+          1
+        ]
+      },
+      {
+        "step": 4,
+        "group": "开仓与追加",
+        "key": "addition",
+        "label": "回踩追加条件",
+        "initial": "pilot",
+        "limits": {
+          "pilot": "禁止追加",
+          "low_vol": "低波缩量时不追加",
+          "full_size": "仅足额计划追加",
+          "alert_score": "预警或弱评分缩量时不追加",
+          "standard": "允许一次追加"
+        }
+      },
+      {
+        "step": 4,
+        "group": "开仓与追加",
+        "key": "pullback",
+        "label": "回踩幅度 · %",
+        "initial": 0.007,
+        "limits": [
+          0.001,
+          0.04,
+          0.0001
+        ]
+      },
+      {
+        "step": 4,
+        "group": "开仓与追加",
+        "key": "budget",
+        "label": "追加风险预算 · USDT",
+        "initial": 2,
+        "limits": [
+          0.1,
+          3,
+          0.1
+        ]
+      },
+      {
+        "step": 4,
+        "group": "止盈与保护",
+        "key": "stop_pct",
+        "label": "额外止损上限 · %（0 仅用 ATR）",
+        "initial": 0,
+        "limits": [
+          0,
+          5,
+          0.01
+        ]
+      },
+      {
+        "step": 4,
+        "group": "止盈与保护",
+        "key": "take_pct",
+        "label": "额外止盈目标 · %（0 仅用动态退出）",
+        "initial": 0,
+        "limits": [
+          0,
+          10,
+          0.01
+        ]
+      },
+      {
+        "step": 4,
+        "group": "止盈与保护",
+        "key": "harvest",
+        "label": "预警后的净收益目标",
+        "initial": "off",
+        "limits": {
+          "off": "关闭",
+          "on": "按确认方向降低目标"
+        }
+      },
+      {
+        "step": 4,
+        "group": "止盈与保护",
+        "key": "same_bps",
+        "label": "预警同向目标 · 基点",
+        "initial": 25,
+        "limits": [
+          1,
+          200,
+          1
+        ]
+      },
+      {
+        "step": 4,
+        "group": "止盈与保护",
+        "key": "reverse_bps",
+        "label": "预警反向目标 · 基点",
+        "initial": 15,
+        "limits": [
+          1,
+          200,
+          1
+        ]
+      },
+      {
+        "step": 4,
+        "group": "分级退出",
+        "key": "recovery",
+        "label": "恢复风险模型",
+        "initial": "off",
+        "limits": {
+          "off": "关闭",
+          "on": "连续两次高风险后降低目标"
+        }
+      },
+      {
+        "step": 4,
+        "group": "分级退出",
+        "key": "failure",
+        "label": "无法恢复概率阈值",
+        "initial": 0.55,
+        "limits": [
+          0.01,
+          0.99,
+          0.01
+        ]
+      },
+      {
+        "step": 4,
+        "group": "分级退出",
+        "key": "rescue",
+        "label": "恢复阶段分批减仓",
+        "initial": "off",
+        "limits": {
+          "off": "关闭",
+          "on": "按三档累计减仓"
+        }
+      },
+      {
+        "step": 4,
+        "group": "分级退出",
+        "key": "reduce1",
+        "label": "第一档累计 · %",
+        "initial": 25,
+        "limits": [
+          1,
+          100,
+          1
+        ]
+      },
+      {
+        "step": 4,
+        "group": "分级退出",
+        "key": "reduce2",
+        "label": "第二档累计 · %",
+        "initial": 50,
+        "limits": [
+          1,
+          100,
+          1
+        ]
+      },
+      {
+        "step": 4,
+        "group": "分级退出",
+        "key": "reduce3",
+        "label": "第三档累计 · %",
+        "initial": 80,
+        "limits": [
+          1,
+          100,
+          1
+        ]
+      },
+      {
+        "step": 4,
+        "group": "分级退出",
+        "key": "weak",
+        "label": "弱势反弹保护",
+        "initial": "off",
+        "limits": {
+          "off": "关闭",
+          "on": "分批锁盈并跟踪"
+        }
+      },
+      {
+        "step": 4,
+        "group": "分级退出",
+        "key": "trail",
+        "label": "反弹后跟踪距离 · 百分点",
+        "initial": 0.24,
+        "limits": [
+          0.01,
+          3,
+          0.01
+        ]
+      },
+      {
+        "step": 4,
+        "group": "分级退出",
+        "key": "tail",
+        "label": "达到目标后处理",
+        "initial": "off",
+        "limits": {
+          "off": "平仓",
+          "on": "满足条件时保留受保护尾仓"
+        }
+      }
+    ],
+    "installed": true
+  },
+  "position_sizing_version": 1,
+  "factor_write_supported": true,
+  "factor_read_supported": true,
+  "factor_execution": true,
+  "supports_rule_groups": true,
+  "factor_launch_sync": true,
+  "factor_percentage_budget": true,
+  "a3_write_supported": true,
+  "factor_profiles": [
+    {
+      "id": "A3-1",
+      "name": "A3-1 · ETH 双向",
+      "rules": {
+        "format": "gatequant.factors.v1",
+        "contract": "ETH_USDT",
+        "minutes": 15,
+        "timing": "intrabar",
+        "first": true,
+        "hedge": true,
+        "max_adds": 0,
+        "warmup": 310,
+        "clean_warmup": 202,
+        "leverage": 200,
+        "indicator_library": [
+          {
+            "id": "ut_trail",
+            "name": "UT 跟踪线",
+            "expression": "UTTRAIL(2, 6)",
+            "pane": "price"
+          },
+          {
+            "id": "ut_signal",
+            "name": "UT 实体确认",
+            "expression": "UTCROSS(ut_trail, 1)",
+            "pane": "separate"
+          },
+          {
+            "id": "hull_ma",
+            "name": "Hull 均线",
+            "expression": "HULL(55)",
+            "pane": "price"
+          },
+          {
+            "id": "hull_signal",
+            "name": "Hull 方向",
+            "expression": "(close > hull_ma) - (close < hull_ma)",
+            "pane": "separate"
+          },
+          {
+            "id": "atr_pct",
+            "name": "ATR 占比",
+            "expression": "100 * ATR(14) / close",
+            "pane": "separate"
+          },
+          {
+            "id": "price_close",
+            "name": "收盘价",
+            "expression": "close",
+            "pane": "separate"
+          },
+          {
+            "id": "floor48",
+            "name": "区间低点",
+            "expression": "LLV(low, 192)",
+            "pane": "separate"
+          },
+          {
+            "id": "ceiling48",
+            "name": "区间高点",
+            "expression": "HHV(high, 192)",
+            "pane": "separate"
+          },
+          {
+            "id": "atr_value",
+            "name": "波动距离",
+            "expression": "ATR(14)",
+            "pane": "separate"
+          }
+        ],
+        "groups": {
+          "market": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": [
+              {
+                "formula": "bar.atr_pct < 0.3",
+                "weight": 1
+              }
+            ]
+          },
+          "long": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": [
+              {
+                "formula": "cur.ut_signal > 0",
+                "weight": 1
+              },
+              {
+                "formula": "cur.hull_signal > 0",
+                "weight": 1
+              }
+            ]
+          },
+          "short": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": [
+              {
+                "formula": "cur.ut_signal < 0",
+                "weight": 1
+              },
+              {
+                "formula": "cur.hull_signal < 0",
+                "weight": 1
+              }
+            ]
+          },
+          "exit_long": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": [
+              {
+                "formula": "prev.price_close < prev.ut_trail",
+                "weight": 1
+              },
+              {
+                "formula": "gain >= 16",
+                "weight": 1
+              }
+            ]
+          },
+          "exit_short": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": [
+              {
+                "formula": "prev.price_close > prev.ut_trail",
+                "weight": 1
+              },
+              {
+                "formula": "gain >= 16",
+                "weight": 1
+              }
+            ]
+          }
+        },
+        "risk": {
+          "size": "0.5",
+          "stop_long": "MIN(7.5, MAX(2, 100 * (entry - bar.floor48 + 8 * hour.atr_value) / entry))",
+          "stop_short": "MIN(7.5, MAX(2, 100 * (bar.ceiling48 - entry + 8 * hour.atr_value) / entry))",
+          "trailing": true,
+          "activation": "2.475",
+          "giveback": "67.5",
+          "wick": "deviation > 1",
+          "tighten": [
+            {
+              "when": "age >= 106",
+              "limit": "4"
+            },
+            {
+              "when": "age >= 192",
+              "limit": "3"
+            }
+          ]
+        },
+        "replay": {
+          "capital_usdt": 6.522629227502,
+          "fee_per_side_pct": 0.075,
+          "slippage_per_side_pct": 0.02,
+          "spread_full_pct": 0.02,
+          "maintenance_pct": 0.3
+        }
+      }
+    },
+    {
+      "id": "D2-1",
+      "name": "D2-1 · ETH 多周期回调",
+      "rules": {
+        "format": "gatequant.factors.v1",
+        "contract": "ETH_USDT",
+        "percentage_budget": true,
+        "minutes": 15,
+        "timing": "intrabar",
+        "first": true,
+        "hedge": true,
+        "max_adds": 1,
+        "warmup": 310,
+        "clean_warmup": 42,
+        "leverage": 200,
+        "indicator_library": [
+          {
+            "id": "ut_trail",
+            "name": "UT 跟踪线",
+            "expression": "UTTRAIL(2, 6)",
+            "pane": "price"
+          },
+          {
+            "id": "ut_signal",
+            "name": "UT 实体确认",
+            "expression": "UTCROSS(ut_trail, 1)",
+            "pane": "separate"
+          },
+          {
+            "id": "hull_ma",
+            "name": "Hull 均线",
+            "expression": "HULL(55)",
+            "pane": "price"
+          },
+          {
+            "id": "hull_signal",
+            "name": "Hull 方向",
+            "expression": "(close > hull_ma) - (close < hull_ma)",
+            "pane": "separate"
+          },
+          {
+            "id": "floor20",
+            "name": "区间低点",
+            "expression": "LLV(low, 20)",
+            "pane": "separate"
+          },
+          {
+            "id": "ceiling20",
+            "name": "区间高点",
+            "expression": "HHV(high, 20)",
+            "pane": "separate"
+          },
+          {
+            "id": "atr_value",
+            "name": "波动距离",
+            "expression": "ATR(14)",
+            "pane": "separate"
+          }
+        ],
+        "groups": {
+          "market": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": []
+          },
+          "long": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": [
+              {
+                "formula": "cur.ut_signal > 0",
+                "weight": 1
+              },
+              {
+                "formula": "cur.hull_signal > 0",
+                "weight": 1
+              }
+            ]
+          },
+          "short": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": [
+              {
+                "formula": "cur.ut_signal < 0",
+                "weight": 1
+              },
+              {
+                "formula": "cur.hull_signal < 0",
+                "weight": 1
+              }
+            ]
+          },
+          "exit_long": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": []
+          },
+          "exit_short": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": []
+          }
+        },
+        "risk": {
+          "size": "1",
+          "stop_long": "MIN(IF(adds > 0, 5, 6.5), MAX(1.5, 100 * (entry - bar.floor20 + IF(adds > 0, 5, 9) * hour.atr_value) / entry))",
+          "stop_short": "MIN(IF(adds > 0, 5, 6.5), MAX(1.5, 100 * (bar.ceiling20 - entry + IF(adds > 0, 5, 9) * hour.atr_value) / entry))",
+          "trailing": true,
+          "activation": "IF(adds > 0, 1.8, 2.25)",
+          "giveback": "55",
+          "wick": "deviation > 1",
+          "tighten": [
+            {
+              "when": "age >= IF(adds > 0, 106, 144)",
+              "limit": "4"
+            },
+            {
+              "when": "age >= IF(adds > 0, 192, 262)",
+              "limit": "3"
+            }
+          ]
+        },
+        "replay": {
+          "capital_usdt": 6.522629227502,
+          "fee_per_side_pct": 0.075,
+          "slippage_per_side_pct": 0.02,
+          "spread_full_pct": 0.02,
+          "maintenance_pct": 0.3,
+          "start_month": 202212,
+          "end_month": 202611,
+          "normalized": false
+        },
+        "execution": {
+          "setup": {
+            "ema_period": 20,
+            "lookback": 30,
+            "primary": "firm * aligned * (adx >= 20) * (vol_ratio >= 1.3) * (atr_pct < 0.34) * MAX(pullback * (room >= 1) * (votes >= 2), recent * (room > 1))",
+            "additional": "firm * aligned * (adx >= 20) * (vol_ratio >= 0.8) * (atr_pct < 0.55) * (rsi_bias < 20)",
+            "grade": "MIN(1, 0.8 + 0.1 * ((adx >= 25) + (vol_ratio >= 1.5) + burst))"
+          },
+          "confirmation": {
+            "confirmation_minutes": 10,
+            "breakout_atr": 0.5,
+            "rebound_atr": 0.3,
+            "retest_minutes": 15,
+            "retest_atr": 0.2,
+            "recovery_atr": 0.3
+          },
+          "lots": {
+            "add_scale": 0.5,
+            "add_interval_minutes": 60,
+            "risk_pct": 6.75,
+            "lot_risk_fraction": 0.7,
+            "daily_cut_pct": 1.5,
+            "daily_lock_pct": 99,
+            "loss_limit": 2,
+            "loss_scale": 0.75,
+            "partial_pct": 0,
+            "add_partial_pct": 50,
+            "max_hours": 720,
+            "add_max_hours": 336
+          }
+        }
+      }
+    },
+    {
+      "id": "D2-L",
+      "name": "D2-L · ETH 降风险回调对照（模拟研究）",
+      "rules": {
+        "format": "gatequant.factors.v1",
+        "contract": "ETH_USDT",
+        "minutes": 15,
+        "timing": "intrabar",
+        "first": true,
+        "hedge": false,
+        "max_adds": 0,
+        "warmup": 310,
+        "clean_warmup": 42,
+        "leverage": 2,
+        "indicator_library": [
+          {
+            "id": "ut_trail",
+            "name": "UT 跟踪线",
+            "expression": "UTTRAIL(2, 6)",
+            "pane": "price"
+          },
+          {
+            "id": "ut_signal",
+            "name": "UT 实体确认",
+            "expression": "UTCROSS(ut_trail, 1)",
+            "pane": "separate"
+          },
+          {
+            "id": "hull_ma",
+            "name": "Hull 均线",
+            "expression": "HULL(55)",
+            "pane": "price"
+          },
+          {
+            "id": "hull_signal",
+            "name": "Hull 方向",
+            "expression": "(close > hull_ma) - (close < hull_ma)",
+            "pane": "separate"
+          },
+          {
+            "id": "floor20",
+            "name": "区间低点",
+            "expression": "LLV(low, 20)",
+            "pane": "separate"
+          },
+          {
+            "id": "ceiling20",
+            "name": "区间高点",
+            "expression": "HHV(high, 20)",
+            "pane": "separate"
+          },
+          {
+            "id": "atr_value",
+            "name": "波动距离",
+            "expression": "ATR(14)",
+            "pane": "separate"
+          }
+        ],
+        "groups": {
+          "market": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": []
+          },
+          "long": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": [
+              {
+                "formula": "cur.ut_signal > 0",
+                "weight": 1
+              },
+              {
+                "formula": "cur.hull_signal > 0",
+                "weight": 1
+              }
+            ]
+          },
+          "short": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": [
+              {
+                "formula": "cur.ut_signal < 0",
+                "weight": 1
+              },
+              {
+                "formula": "cur.hull_signal < 0",
+                "weight": 1
+              }
+            ]
+          },
+          "exit_long": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": []
+          },
+          "exit_short": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": []
+          }
+        },
+        "risk": {
+          "size": "75",
+          "stop_long": "MIN(IF(adds > 0, 5, 6.5), MAX(1.5, 100 * (entry - bar.floor20 + IF(adds > 0, 5, 9) * hour.atr_value) / entry))",
+          "stop_short": "MIN(IF(adds > 0, 5, 6.5), MAX(1.5, 100 * (bar.ceiling20 - entry + IF(adds > 0, 5, 9) * hour.atr_value) / entry))",
+          "trailing": true,
+          "activation": "IF(adds > 0, 1.8, 2.25)",
+          "giveback": "55",
+          "wick": "deviation > 1",
+          "tighten": [
+            {
+              "when": "age >= IF(adds > 0, 106, 144)",
+              "limit": "4"
+            },
+            {
+              "when": "age >= IF(adds > 0, 192, 262)",
+              "limit": "3"
+            }
+          ]
+        },
+        "replay": {
+          "capital_usdt": 8.194162252502,
+          "fee_per_side_pct": 0.075,
+          "slippage_per_side_pct": 0.02,
+          "spread_full_pct": 0.02,
+          "maintenance_pct": 0.3,
+          "start_month": 202212,
+          "end_month": 202611,
+          "normalized": false
+        },
+        "execution": {
+          "setup": {
+            "ema_period": 20,
+            "lookback": 30,
+            "primary": "firm * aligned * (adx >= 20) * (vol_ratio >= 1.3) * (atr_pct < 0.34) * MAX(pullback * (room >= 1) * (votes >= 2), recent * (room > 1))",
+            "additional": "firm * aligned * (adx >= 20) * (vol_ratio >= 0.8) * (atr_pct < 0.55) * (rsi_bias < 20)",
+            "grade": "MIN(1, 0.8 + 0.1 * ((adx >= 25) + (vol_ratio >= 1.5) + burst))"
+          },
+          "confirmation": {
+            "confirmation_minutes": 10,
+            "breakout_atr": 0.5,
+            "rebound_atr": 0.3,
+            "retest_minutes": 15,
+            "retest_atr": 0.2,
+            "recovery_atr": 0.3
+          },
+          "lots": {
+            "add_scale": 0.5,
+            "add_interval_minutes": 60,
+            "risk_pct": 2,
+            "lot_risk_fraction": 0.7,
+            "daily_cut_pct": 1.5,
+            "daily_lock_pct": 99,
+            "loss_limit": 2,
+            "loss_scale": 0.75,
+            "partial_pct": 0,
+            "add_partial_pct": 50,
+            "max_hours": 720,
+            "add_max_hours": 336
+          }
+        },
+        "percentage_budget": true
+      }
+    },
+    {
+      "id": "D2-PB",
+      "name": "D2-PB · ETH 仅回调不读翻转（模拟对照）",
+      "rules": {
+        "format": "gatequant.factors.v1",
+        "contract": "ETH_USDT",
+        "minutes": 15,
+        "timing": "close",
+        "first": true,
+        "hedge": false,
+        "max_adds": 0,
+        "warmup": 310,
+        "clean_warmup": 42,
+        "leverage": 2,
+        "indicator_library": [
+          {
+            "id": "ut_trail",
+            "name": "UT 跟踪线",
+            "expression": "UTTRAIL(2, 6)",
+            "pane": "price"
+          },
+          {
+            "id": "ut_signal",
+            "name": "UT 实体确认",
+            "expression": "UTCROSS(ut_trail, 1)",
+            "pane": "separate"
+          },
+          {
+            "id": "hull_ma",
+            "name": "Hull 均线",
+            "expression": "HULL(55)",
+            "pane": "price"
+          },
+          {
+            "id": "hull_signal",
+            "name": "Hull 方向",
+            "expression": "(close > hull_ma) - (close < hull_ma)",
+            "pane": "separate"
+          },
+          {
+            "id": "floor20",
+            "name": "区间低点",
+            "expression": "LLV(low, 20)",
+            "pane": "separate"
+          },
+          {
+            "id": "ceiling20",
+            "name": "区间高点",
+            "expression": "HHV(high, 20)",
+            "pane": "separate"
+          },
+          {
+            "id": "atr_value",
+            "name": "波动距离",
+            "expression": "ATR(14)",
+            "pane": "separate"
+          }
+        ],
+        "groups": {
+          "market": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": []
+          },
+          "long": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": [
+              {
+                "formula": "0",
+                "weight": 1
+              }
+            ]
+          },
+          "short": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": [
+              {
+                "formula": "0",
+                "weight": 1
+              }
+            ]
+          },
+          "exit_long": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": []
+          },
+          "exit_short": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": []
+          }
+        },
+        "risk": {
+          "size": "75",
+          "stop_long": "MIN(IF(adds > 0, 5, 6.5), MAX(1.5, 100 * (entry - bar.floor20 + IF(adds > 0, 5, 9) * hour.atr_value) / entry))",
+          "stop_short": "MIN(IF(adds > 0, 5, 6.5), MAX(1.5, 100 * (bar.ceiling20 - entry + IF(adds > 0, 5, 9) * hour.atr_value) / entry))",
+          "trailing": true,
+          "activation": "IF(adds > 0, 1.8, 2.25)",
+          "giveback": "55",
+          "wick": "deviation > 1",
+          "tighten": [
+            {
+              "when": "age >= IF(adds > 0, 106, 144)",
+              "limit": "4"
+            },
+            {
+              "when": "age >= IF(adds > 0, 192, 262)",
+              "limit": "3"
+            }
+          ]
+        },
+        "replay": {
+          "capital_usdt": 8.194162252502,
+          "fee_per_side_pct": 0.075,
+          "slippage_per_side_pct": 0.02,
+          "spread_full_pct": 0.02,
+          "maintenance_pct": 0.3,
+          "start_month": 202212,
+          "end_month": 202611,
+          "normalized": false
+        },
+        "execution": {
+          "setup": {
+            "ema_period": 20,
+            "lookback": 30,
+            "primary": "firm * aligned * (adx >= 20) * (vol_ratio >= 1.3) * (atr_pct < 0.34) * MAX(pullback * (room >= 1) * (votes >= 2), recent * (room > 1))",
+            "additional": "firm * aligned * (adx >= 20) * (vol_ratio >= 0.8) * (atr_pct < 0.55) * (rsi_bias < 20)",
+            "grade": "MIN(1, 0.8 + 0.1 * ((adx >= 25) + (vol_ratio >= 1.5) + burst))"
+          },
+          "confirmation": {
+            "confirmation_minutes": 10,
+            "breakout_atr": 0.5,
+            "rebound_atr": 0.3,
+            "retest_minutes": 15,
+            "retest_atr": 0.2,
+            "recovery_atr": 0.3
+          },
+          "lots": {
+            "add_scale": 0.5,
+            "add_interval_minutes": 60,
+            "risk_pct": 2,
+            "lot_risk_fraction": 0.7,
+            "daily_cut_pct": 1.5,
+            "daily_lock_pct": 99,
+            "loss_limit": 2,
+            "loss_scale": 0.75,
+            "partial_pct": 0,
+            "add_partial_pct": 50,
+            "max_hours": 720,
+            "add_max_hours": 336
+          }
+        },
+        "percentage_budget": true
+      }
+    },
+    {
+      "id": "D2-SQ",
+      "name": "D2-SQ · ETH 双指标辅助回调（模拟研究）",
+      "rules": {
+        "format": "gatequant.factors.v1",
+        "contract": "ETH_USDT",
+        "minutes": 15,
+        "timing": "close",
+        "first": true,
+        "hedge": false,
+        "max_adds": 0,
+        "warmup": 310,
+        "clean_warmup": 42,
+        "leverage": 2,
+        "indicator_library": [
+          {
+            "id": "floor20",
+            "name": "区间低点",
+            "expression": "LLV(low, 20)",
+            "pane": "separate"
+          },
+          {
+            "id": "ceiling20",
+            "name": "区间高点",
+            "expression": "HHV(high, 20)",
+            "pane": "separate"
+          },
+          {
+            "id": "atr_value",
+            "name": "波动距离",
+            "expression": "ATR(14)",
+            "pane": "separate"
+          },
+          {
+            "id": "sq_dir",
+            "name": "超级趋势方向",
+            "expression": "STDIR(10, 3)",
+            "pane": "separate"
+          },
+          {
+            "id": "sq_flip",
+            "name": "趋势翻转",
+            "expression": "(sq_dir != REF(sq_dir, 1)) * sq_dir",
+            "pane": "separate"
+          },
+          {
+            "id": "sq_rsi",
+            "name": "平滑 RSI",
+            "expression": "EMA(RSI(close, 6), 5)",
+            "pane": "separate"
+          },
+          {
+            "id": "sq_width",
+            "name": "QQE 波动",
+            "expression": "EMA(ABS(sq_rsi - REF(sq_rsi, 1)), 11)",
+            "pane": "separate"
+          },
+          {
+            "id": "sq_line",
+            "name": "主 QQE 线",
+            "expression": "QQETRAIL(sq_rsi, 3 * sq_width) - 50",
+            "pane": "separate"
+          },
+          {
+            "id": "sq_second",
+            "name": "次 QQE 线",
+            "expression": "QQETRAIL(sq_rsi, 1.61 * sq_width) - 50",
+            "pane": "separate"
+          },
+          {
+            "id": "sq_hist",
+            "name": "QQE 柱",
+            "expression": "sq_rsi - 50",
+            "pane": "separate"
+          },
+          {
+            "id": "sq_mid",
+            "name": "主线均值",
+            "expression": "SMA(sq_line, 50)",
+            "pane": "separate"
+          },
+          {
+            "id": "sq_dev",
+            "name": "主线带宽",
+            "expression": "0.35 * STD(sq_line, 50)",
+            "pane": "separate"
+          },
+          {
+            "id": "sq_mom",
+            "name": "QQE 动能方向",
+            "expression": "(sq_hist > MAX(3, sq_mid + sq_dev)) - (sq_hist < MIN(-3, sq_mid - sq_dev))",
+            "pane": "separate"
+          }
+        ],
+        "groups": {
+          "market": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": []
+          },
+          "long": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": [
+              {
+                "formula": "cur.sq_flip > 0",
+                "weight": 1
+              },
+              {
+                "formula": "cur.sq_mom > 0",
+                "weight": 1
+              }
+            ]
+          },
+          "short": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": [
+              {
+                "formula": "cur.sq_flip < 0",
+                "weight": 1
+              },
+              {
+                "formula": "cur.sq_mom < 0",
+                "weight": 1
+              }
+            ]
+          },
+          "exit_long": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": []
+          },
+          "exit_short": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": []
+          }
+        },
+        "risk": {
+          "size": "75",
+          "stop_long": "MIN(IF(adds > 0, 5, 6.5), MAX(1.5, 100 * (entry - bar.floor20 + IF(adds > 0, 5, 9) * hour.atr_value) / entry))",
+          "stop_short": "MIN(IF(adds > 0, 5, 6.5), MAX(1.5, 100 * (bar.ceiling20 - entry + IF(adds > 0, 5, 9) * hour.atr_value) / entry))",
+          "trailing": true,
+          "activation": "IF(adds > 0, 1.8, 2.25)",
+          "giveback": "55",
+          "wick": "deviation > 1",
+          "tighten": [
+            {
+              "when": "age >= IF(adds > 0, 106, 144)",
+              "limit": "4"
+            },
+            {
+              "when": "age >= IF(adds > 0, 192, 262)",
+              "limit": "3"
+            }
+          ]
+        },
+        "replay": {
+          "capital_usdt": 8.194162252502,
+          "fee_per_side_pct": 0.075,
+          "slippage_per_side_pct": 0.02,
+          "spread_full_pct": 0.02,
+          "maintenance_pct": 0.3,
+          "start_month": 202212,
+          "end_month": 202611,
+          "normalized": false
+        },
+        "execution": {
+          "setup": {
+            "ema_period": 20,
+            "lookback": 30,
+            "primary": "firm * aligned * (adx >= 20) * (vol_ratio >= 1.3) * (atr_pct < 0.34) * MAX(pullback * (room >= 1) * (votes >= 2), recent * (room > 1))",
+            "additional": "firm * aligned * (adx >= 20) * (vol_ratio >= 0.8) * (atr_pct < 0.55) * (rsi_bias < 20)",
+            "grade": "MIN(1, 0.8 + 0.1 * ((adx >= 25) + (vol_ratio >= 1.5) + burst))"
+          },
+          "confirmation": {
+            "confirmation_minutes": 10,
+            "breakout_atr": 0.5,
+            "rebound_atr": 0.3,
+            "retest_minutes": 15,
+            "retest_atr": 0.2,
+            "recovery_atr": 0.3
+          },
+          "lots": {
+            "add_scale": 0.5,
+            "add_interval_minutes": 60,
+            "risk_pct": 2,
+            "lot_risk_fraction": 0.7,
+            "daily_cut_pct": 1.5,
+            "daily_lock_pct": 99,
+            "loss_limit": 2,
+            "loss_scale": 0.75,
+            "partial_pct": 0,
+            "add_partial_pct": 50,
+            "max_hours": 720,
+            "add_max_hours": 336
+          }
+        },
+        "percentage_budget": true
+      }
+    },
+    {
+      "id": "UT-A1",
+      "name": "UT-A1 · ETH 低波动防追价（模拟）",
+      "rules": {
+        "format": "gatequant.factors.v1",
+        "contract": "ETH_USDT",
+        "percentage_budget": true,
+        "minutes": 15,
+        "timing": "intrabar",
+        "first": true,
+        "hedge": false,
+        "max_adds": 0,
+        "warmup": 310,
+        "clean_warmup": 42,
+        "leverage": 2,
+        "indicator_library": [
+          {
+            "id": "ut_trail",
+            "name": "UT 跟踪线",
+            "expression": "UTTRAIL(2, 6)",
+            "pane": "price"
+          },
+          {
+            "id": "ut_signal",
+            "name": "UT 实体确认",
+            "expression": "UTCROSS(ut_trail, 1)",
+            "pane": "separate"
+          },
+          {
+            "id": "hull_ma",
+            "name": "Hull 均线",
+            "expression": "HULL(55)",
+            "pane": "price"
+          },
+          {
+            "id": "hull_signal",
+            "name": "Hull 方向",
+            "expression": "(close > hull_ma) - (close < hull_ma)",
+            "pane": "separate"
+          },
+          {
+            "id": "floor20",
+            "name": "区间低点",
+            "expression": "LLV(low, 20)",
+            "pane": "separate"
+          },
+          {
+            "id": "ceiling20",
+            "name": "区间高点",
+            "expression": "HHV(high, 20)",
+            "pane": "separate"
+          },
+          {
+            "id": "atr_value",
+            "name": "波动距离",
+            "expression": "ATR(14)",
+            "pane": "separate"
+          }
+        ],
+        "groups": {
+          "market": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": [
+              {
+                "formula": "IF(side > 0, price < 0.8 * prev.ceiling20 + 0.2 * prev.floor20, price > 0.2 * prev.ceiling20 + 0.8 * prev.floor20)",
+                "weight": 1
+              },
+              {
+                "formula": "100 * prev.atr_value < 0.34 * price",
+                "weight": 1
+              }
+            ]
+          },
+          "long": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": [
+              {
+                "formula": "cur.ut_signal > 0",
+                "weight": 1
+              },
+              {
+                "formula": "cur.hull_signal > 0",
+                "weight": 1
+              },
+              {
+                "formula": "price < 0.8 * prev.ceiling20 + 0.2 * prev.floor20",
+                "weight": 1
+              }
+            ]
+          },
+          "short": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": [
+              {
+                "formula": "cur.ut_signal < 0",
+                "weight": 1
+              },
+              {
+                "formula": "cur.hull_signal < 0",
+                "weight": 1
+              },
+              {
+                "formula": "price > 0.2 * prev.ceiling20 + 0.8 * prev.floor20",
+                "weight": 1
+              }
+            ]
+          },
+          "exit_long": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": []
+          },
+          "exit_short": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": []
+          }
+        },
+        "risk": {
+          "size": "MIN(40, 0.101 / MAX(0.001, capacity))",
+          "stop_long": "MIN(3, MAX(1.5, 100 * (entry - bar.floor20 + 8 * hour.atr_value) / entry))",
+          "stop_short": "MIN(3, MAX(1.5, 100 * (bar.ceiling20 - entry + 8 * hour.atr_value) / entry))",
+          "trailing": true,
+          "activation": "3",
+          "giveback": "55",
+          "wick": "deviation > 1",
+          "tighten": [
+            {
+              "when": "age >= 96",
+              "limit": "3.5"
+            },
+            {
+              "when": "age >= 168",
+              "limit": "2.5"
+            }
+          ]
+        },
+        "replay": {
+          "capital_usdt": 8.194162252502,
+          "fee_per_side_pct": 0.05,
+          "slippage_per_side_pct": 0.02,
+          "spread_full_pct": 0.02,
+          "maintenance_pct": 0.3,
+          "start_month": 202212,
+          "end_month": 202611,
+          "normalized": false
+        },
+        "execution": {
+          "lots": {
+            "add_scale": 0.5,
+            "add_interval_minutes": 60,
+            "risk_pct": 3,
+            "lot_risk_fraction": 1,
+            "daily_cut_pct": 1.5,
+            "daily_lock_pct": 2,
+            "loss_limit": 2,
+            "loss_scale": 1,
+            "partial_pct": 0,
+            "add_partial_pct": 0,
+            "max_hours": 336,
+            "add_max_hours": 336
+          }
+        }
+      }
+    },
+    {
+      "id": "UT-A2",
+      "name": "UT-A2 · ETH 低波动防追价 0.32%（模拟）",
+      "rules": {
+        "format": "gatequant.factors.v1",
+        "contract": "ETH_USDT",
+        "percentage_budget": true,
+        "minutes": 15,
+        "timing": "intrabar",
+        "first": true,
+        "hedge": false,
+        "max_adds": 0,
+        "warmup": 310,
+        "clean_warmup": 42,
+        "leverage": 2,
+        "indicator_library": [
+          {
+            "id": "ut_trail",
+            "name": "UT 跟踪线",
+            "expression": "UTTRAIL(2, 6)",
+            "pane": "price"
+          },
+          {
+            "id": "ut_signal",
+            "name": "UT 实体确认",
+            "expression": "UTCROSS(ut_trail, 1)",
+            "pane": "separate"
+          },
+          {
+            "id": "hull_ma",
+            "name": "Hull 均线",
+            "expression": "HULL(55)",
+            "pane": "price"
+          },
+          {
+            "id": "hull_signal",
+            "name": "Hull 方向",
+            "expression": "(close > hull_ma) - (close < hull_ma)",
+            "pane": "separate"
+          },
+          {
+            "id": "floor20",
+            "name": "区间低点",
+            "expression": "LLV(low, 20)",
+            "pane": "separate"
+          },
+          {
+            "id": "ceiling20",
+            "name": "区间高点",
+            "expression": "HHV(high, 20)",
+            "pane": "separate"
+          },
+          {
+            "id": "atr_value",
+            "name": "波动距离",
+            "expression": "ATR(14)",
+            "pane": "separate"
+          }
+        ],
+        "groups": {
+          "market": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": [
+              {
+                "formula": "IF(side > 0, price < 0.8 * prev.ceiling20 + 0.2 * prev.floor20, price > 0.2 * prev.ceiling20 + 0.8 * prev.floor20)",
+                "weight": 1
+              },
+              {
+                "formula": "100 * prev.atr_value < 0.32 * price",
+                "weight": 1
+              }
+            ]
+          },
+          "long": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": [
+              {
+                "formula": "cur.ut_signal > 0",
+                "weight": 1
+              },
+              {
+                "formula": "cur.hull_signal > 0",
+                "weight": 1
+              },
+              {
+                "formula": "price < 0.8 * prev.ceiling20 + 0.2 * prev.floor20",
+                "weight": 1
+              }
+            ]
+          },
+          "short": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": [
+              {
+                "formula": "cur.ut_signal < 0",
+                "weight": 1
+              },
+              {
+                "formula": "cur.hull_signal < 0",
+                "weight": 1
+              },
+              {
+                "formula": "price > 0.2 * prev.ceiling20 + 0.8 * prev.floor20",
+                "weight": 1
+              }
+            ]
+          },
+          "exit_long": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": []
+          },
+          "exit_short": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": []
+          }
+        },
+        "risk": {
+          "size": "MIN(40, 0.101 / MAX(0.001, capacity))",
+          "stop_long": "MIN(3, MAX(1.5, 100 * (entry - bar.floor20 + 8 * hour.atr_value) / entry))",
+          "stop_short": "MIN(3, MAX(1.5, 100 * (bar.ceiling20 - entry + 8 * hour.atr_value) / entry))",
+          "trailing": true,
+          "activation": "3",
+          "giveback": "55",
+          "wick": "deviation > 1",
+          "tighten": [
+            {
+              "when": "age >= 96",
+              "limit": "3.5"
+            },
+            {
+              "when": "age >= 168",
+              "limit": "2.5"
+            }
+          ]
+        },
+        "replay": {
+          "capital_usdt": 8.194162252502,
+          "fee_per_side_pct": 0.05,
+          "slippage_per_side_pct": 0.02,
+          "spread_full_pct": 0.02,
+          "maintenance_pct": 0.3,
+          "start_month": 202212,
+          "end_month": 202611,
+          "normalized": false
+        },
+        "execution": {
+          "lots": {
+            "add_scale": 0.5,
+            "add_interval_minutes": 60,
+            "risk_pct": 3,
+            "lot_risk_fraction": 1,
+            "daily_cut_pct": 1.5,
+            "daily_lock_pct": 2,
+            "loss_limit": 2,
+            "loss_scale": 1,
+            "partial_pct": 0,
+            "add_partial_pct": 0,
+            "max_hours": 336,
+            "add_max_hours": 336
+          }
+        }
+      }
+    },
+    {
+      "id": "UT-B25",
+      "name": "UT-B25 · ETH 15m UT + Hull · 布林防追价（模拟研究）",
+      "rules": {
+        "format": "gatequant.factors.v1",
+        "contract": "ETH_USDT",
+        "percentage_budget": true,
+        "minutes": 15,
+        "timing": "intrabar",
+        "first": true,
+        "hedge": false,
+        "max_adds": 0,
+        "warmup": 310,
+        "clean_warmup": 42,
+        "leverage": 2,
+        "indicator_library": [
+          {
+            "id": "ut_trail",
+            "name": "UT 跟踪线",
+            "expression": "UTTRAIL(2, 6)",
+            "pane": "price"
+          },
+          {
+            "id": "ut_signal",
+            "name": "UT 实体确认",
+            "expression": "UTCROSS(ut_trail, 1)",
+            "pane": "separate"
+          },
+          {
+            "id": "hull_ma",
+            "name": "Hull 均线",
+            "expression": "HULL(55)",
+            "pane": "price"
+          },
+          {
+            "id": "hull_signal",
+            "name": "Hull 方向",
+            "expression": "(close > hull_ma) - (close < hull_ma)",
+            "pane": "separate"
+          },
+          {
+            "id": "floor20",
+            "name": "区间低点",
+            "expression": "LLV(low, 20)",
+            "pane": "separate"
+          },
+          {
+            "id": "ceiling20",
+            "name": "区间高点",
+            "expression": "HHV(high, 20)",
+            "pane": "separate"
+          },
+          {
+            "id": "atr_value",
+            "name": "波动距离",
+            "expression": "ATR(14)",
+            "pane": "separate"
+          },
+          {
+            "id": "mid20",
+            "name": "布林中轨",
+            "expression": "SMA(close, 20)",
+            "pane": "price"
+          },
+          {
+            "id": "dev20",
+            "name": "布林标准差",
+            "expression": "STD(close, 20)",
+            "pane": "separate"
+          }
+        ],
+        "groups": {
+          "market": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": [
+              {
+                "formula": "IF(side > 0, price < 0.8 * prev.ceiling20 + 0.2 * prev.floor20, price > 0.2 * prev.ceiling20 + 0.8 * prev.floor20)",
+                "weight": 1
+              },
+              {
+                "formula": "100 * prev.atr_value < 0.32 * price",
+                "weight": 1
+              },
+              {
+                "formula": "side * (price - prev.mid20) < 2.5 * prev.dev20",
+                "weight": 1
+              }
+            ]
+          },
+          "long": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": [
+              {
+                "formula": "cur.ut_signal > 0",
+                "weight": 1
+              },
+              {
+                "formula": "cur.hull_signal > 0",
+                "weight": 1
+              },
+              {
+                "formula": "price < 0.8 * prev.ceiling20 + 0.2 * prev.floor20",
+                "weight": 1
+              }
+            ]
+          },
+          "short": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": [
+              {
+                "formula": "cur.ut_signal < 0",
+                "weight": 1
+              },
+              {
+                "formula": "cur.hull_signal < 0",
+                "weight": 1
+              },
+              {
+                "formula": "price > 0.2 * prev.ceiling20 + 0.8 * prev.floor20",
+                "weight": 1
+              }
+            ]
+          },
+          "exit_long": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": []
+          },
+          "exit_short": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": []
+          }
+        },
+        "risk": {
+          "size": "MIN(40, 0.101 / MAX(0.001, capacity))",
+          "stop_long": "MIN(3, MAX(1.5, 100 * (entry - bar.floor20 + 8 * hour.atr_value) / entry))",
+          "stop_short": "MIN(3, MAX(1.5, 100 * (bar.ceiling20 - entry + 8 * hour.atr_value) / entry))",
+          "trailing": true,
+          "activation": "3",
+          "giveback": "65",
+          "wick": "deviation > 1",
+          "tighten": [
+            {
+              "when": "age >= 48",
+              "limit": "2.5"
+            },
+            {
+              "when": "age >= 96",
+              "limit": "1.5"
+            }
+          ]
+        },
+        "replay": {
+          "capital_usdt": 10,
+          "fee_per_side_pct": 0.075,
+          "slippage_per_side_pct": 0.02,
+          "spread_full_pct": 0.02,
+          "maintenance_pct": 0.3,
+          "start_month": 202212,
+          "end_month": 202611,
+          "normalized": false
+        },
+        "execution": {
+          "lots": {
+            "add_scale": 0.5,
+            "add_interval_minutes": 60,
+            "risk_pct": 3,
+            "lot_risk_fraction": 1,
+            "daily_cut_pct": 1.5,
+            "daily_lock_pct": 2,
+            "loss_limit": 2,
+            "loss_scale": 1,
+            "partial_pct": 0,
+            "add_partial_pct": 0,
+            "max_hours": 336,
+            "add_max_hours": 336
+          }
+        }
+      }
+    },
+    {
+      "id": "UT-H16",
+      "name": "UT-H16 · ETH 15m UT + Hull · 十六日上限（事后模拟对照）",
+      "rules": {
+        "format": "gatequant.factors.v1",
+        "contract": "ETH_USDT",
+        "percentage_budget": true,
+        "minutes": 15,
+        "timing": "intrabar",
+        "first": true,
+        "hedge": false,
+        "max_adds": 0,
+        "warmup": 310,
+        "clean_warmup": 42,
+        "leverage": 2,
+        "indicator_library": [
+          {
+            "id": "ut_trail",
+            "name": "UT 跟踪线",
+            "expression": "UTTRAIL(2, 6)",
+            "pane": "price"
+          },
+          {
+            "id": "ut_signal",
+            "name": "UT 实体确认",
+            "expression": "UTCROSS(ut_trail, 1)",
+            "pane": "separate"
+          },
+          {
+            "id": "hull_ma",
+            "name": "Hull 均线",
+            "expression": "HULL(55)",
+            "pane": "price"
+          },
+          {
+            "id": "hull_signal",
+            "name": "Hull 方向",
+            "expression": "(close > hull_ma) - (close < hull_ma)",
+            "pane": "separate"
+          },
+          {
+            "id": "floor20",
+            "name": "区间低点",
+            "expression": "LLV(low, 20)",
+            "pane": "separate"
+          },
+          {
+            "id": "ceiling20",
+            "name": "区间高点",
+            "expression": "HHV(high, 20)",
+            "pane": "separate"
+          },
+          {
+            "id": "atr_value",
+            "name": "波动距离",
+            "expression": "ATR(14)",
+            "pane": "separate"
+          }
+        ],
+        "groups": {
+          "market": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": [
+              {
+                "formula": "IF(side > 0, price < 0.8 * prev.ceiling20 + 0.2 * prev.floor20, price > 0.2 * prev.ceiling20 + 0.8 * prev.floor20)",
+                "weight": 1
+              },
+              {
+                "formula": "100 * prev.atr_value < 0.32 * price",
+                "weight": 1
+              }
+            ]
+          },
+          "long": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": [
+              {
+                "formula": "cur.ut_signal > 0",
+                "weight": 1
+              },
+              {
+                "formula": "cur.hull_signal > 0",
+                "weight": 1
+              },
+              {
+                "formula": "price < 0.8 * prev.ceiling20 + 0.2 * prev.floor20",
+                "weight": 1
+              }
+            ]
+          },
+          "short": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": [
+              {
+                "formula": "cur.ut_signal < 0",
+                "weight": 1
+              },
+              {
+                "formula": "cur.hull_signal < 0",
+                "weight": 1
+              },
+              {
+                "formula": "price > 0.2 * prev.ceiling20 + 0.8 * prev.floor20",
+                "weight": 1
+              }
+            ]
+          },
+          "exit_long": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": []
+          },
+          "exit_short": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": []
+          }
+        },
+        "risk": {
+          "size": "MIN(40, 0.101 / MAX(0.001, capacity))",
+          "stop_long": "MIN(3, MAX(1.5, 100 * (entry - bar.floor20 + 8 * hour.atr_value) / entry))",
+          "stop_short": "MIN(3, MAX(1.5, 100 * (bar.ceiling20 - entry + 8 * hour.atr_value) / entry))",
+          "trailing": true,
+          "activation": "3",
+          "giveback": "65",
+          "wick": "deviation > 1",
+          "tighten": [
+            {
+              "when": "age >= 48",
+              "limit": "2.5"
+            },
+            {
+              "when": "age >= 96",
+              "limit": "1.5"
+            }
+          ]
+        },
+        "replay": {
+          "capital_usdt": 10,
+          "fee_per_side_pct": 0.075,
+          "slippage_per_side_pct": 0.02,
+          "spread_full_pct": 0.02,
+          "maintenance_pct": 0.3,
+          "start_month": 202212,
+          "end_month": 202611,
+          "normalized": false
+        },
+        "execution": {
+          "lots": {
+            "add_scale": 0.5,
+            "add_interval_minutes": 60,
+            "risk_pct": 3,
+            "lot_risk_fraction": 1,
+            "daily_cut_pct": 1.5,
+            "daily_lock_pct": 2,
+            "loss_limit": 2,
+            "loss_scale": 1,
+            "partial_pct": 0,
+            "add_partial_pct": 0,
+            "max_hours": 384,
+            "add_max_hours": 336
+          }
+        }
+      }
+    },
+    {
+      "id": "UT-P24",
+      "name": "UT-P24 · ETH 15m UT + Hull · 首日浮盈保护（模拟研究）",
+      "rules": {
+        "format": "gatequant.factors.v1",
+        "contract": "ETH_USDT",
+        "percentage_budget": true,
+        "minutes": 15,
+        "timing": "intrabar",
+        "first": true,
+        "hedge": false,
+        "max_adds": 0,
+        "warmup": 310,
+        "clean_warmup": 42,
+        "leverage": 2,
+        "indicator_library": [
+          {
+            "id": "ut_trail",
+            "name": "UT 跟踪线",
+            "expression": "UTTRAIL(2, 6)",
+            "pane": "price"
+          },
+          {
+            "id": "ut_signal",
+            "name": "UT 实体确认",
+            "expression": "UTCROSS(ut_trail, 1)",
+            "pane": "separate"
+          },
+          {
+            "id": "hull_ma",
+            "name": "Hull 均线",
+            "expression": "HULL(55)",
+            "pane": "price"
+          },
+          {
+            "id": "hull_signal",
+            "name": "Hull 方向",
+            "expression": "(close > hull_ma) - (close < hull_ma)",
+            "pane": "separate"
+          },
+          {
+            "id": "floor20",
+            "name": "区间低点",
+            "expression": "LLV(low, 20)",
+            "pane": "separate"
+          },
+          {
+            "id": "ceiling20",
+            "name": "区间高点",
+            "expression": "HHV(high, 20)",
+            "pane": "separate"
+          },
+          {
+            "id": "atr_value",
+            "name": "波动距离",
+            "expression": "ATR(14)",
+            "pane": "separate"
+          },
+          {
+            "id": "mid20",
+            "name": "布林中轨",
+            "expression": "SMA(close, 20)",
+            "pane": "price"
+          },
+          {
+            "id": "dev20",
+            "name": "布林标准差",
+            "expression": "STD(close, 20)",
+            "pane": "separate"
+          },
+          {
+            "id": "rsi14",
+            "name": "相对强弱",
+            "expression": "RSI(close, 14)",
+            "pane": "separate"
+          }
+        ],
+        "groups": {
+          "market": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": [
+              {
+                "formula": "IF(side > 0, price < 0.8 * prev.ceiling20 + 0.2 * prev.floor20, price > 0.2 * prev.ceiling20 + 0.8 * prev.floor20)",
+                "weight": 1
+              },
+              {
+                "formula": "100 * prev.atr_value < 0.32 * price",
+                "weight": 1
+              },
+              {
+                "formula": "side * (price - prev.mid20) < 2.5 * prev.dev20",
+                "weight": 1
+              }
+            ]
+          },
+          "long": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": [
+              {
+                "formula": "cur.ut_signal > 0",
+                "weight": 1
+              },
+              {
+                "formula": "cur.hull_signal > 0",
+                "weight": 1
+              },
+              {
+                "formula": "price < 0.8 * prev.ceiling20 + 0.2 * prev.floor20",
+                "weight": 1
+              }
+            ]
+          },
+          "short": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": [
+              {
+                "formula": "cur.ut_signal < 0",
+                "weight": 1
+              },
+              {
+                "formula": "cur.hull_signal < 0",
+                "weight": 1
+              },
+              {
+                "formula": "price > 0.2 * prev.ceiling20 + 0.8 * prev.floor20",
+                "weight": 1
+              }
+            ]
+          },
+          "exit_long": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": []
+          },
+          "exit_short": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": []
+          }
+        },
+        "risk": {
+          "size": "MIN(40, 0.101 / MAX(0.001, capacity))",
+          "stop_long": "MIN(3, MAX(1.5, 100 * (entry - bar.floor20 + 8 * hour.atr_value) / entry))",
+          "stop_short": "MIN(3, MAX(1.5, 100 * (bar.ceiling20 - entry + 8 * hour.atr_value) / entry))",
+          "trailing": true,
+          "activation": "IF((age <= 24) * (side * (prev.rsi14 - 50) > 20), 2.5, 3)",
+          "giveback": "65",
+          "wick": "deviation > 1",
+          "tighten": [
+            {
+              "when": "age >= 48",
+              "limit": "2.5"
+            },
+            {
+              "when": "age >= 96",
+              "limit": "1.5"
+            }
+          ]
+        },
+        "replay": {
+          "capital_usdt": 10,
+          "fee_per_side_pct": 0.075,
+          "slippage_per_side_pct": 0.02,
+          "spread_full_pct": 0.02,
+          "maintenance_pct": 0.3,
+          "start_month": 202212,
+          "end_month": 202611,
+          "normalized": false
+        },
+        "execution": {
+          "lots": {
+            "add_scale": 0.5,
+            "add_interval_minutes": 60,
+            "risk_pct": 3,
+            "lot_risk_fraction": 1,
+            "daily_cut_pct": 1.5,
+            "daily_lock_pct": 2,
+            "loss_limit": 2,
+            "loss_scale": 1,
+            "partial_pct": 0,
+            "add_partial_pct": 0,
+            "max_hours": 336,
+            "add_max_hours": 336
+          }
+        }
+      }
+    },
+    {
+      "id": "UT-R1",
+      "name": "UT-R1 · ETH 15m UT + Hull 阶梯止损（模拟研究）",
+      "rules": {
+        "format": "gatequant.factors.v1",
+        "contract": "ETH_USDT",
+        "percentage_budget": true,
+        "minutes": 15,
+        "timing": "intrabar",
+        "first": true,
+        "hedge": false,
+        "max_adds": 0,
+        "warmup": 310,
+        "clean_warmup": 42,
+        "leverage": 2,
+        "indicator_library": [
+          {
+            "id": "ut_trail",
+            "name": "UT 跟踪线",
+            "expression": "UTTRAIL(2, 6)",
+            "pane": "price"
+          },
+          {
+            "id": "ut_signal",
+            "name": "UT 实体确认",
+            "expression": "UTCROSS(ut_trail, 1)",
+            "pane": "separate"
+          },
+          {
+            "id": "hull_ma",
+            "name": "Hull 均线",
+            "expression": "HULL(55)",
+            "pane": "price"
+          },
+          {
+            "id": "hull_signal",
+            "name": "Hull 方向",
+            "expression": "(close > hull_ma) - (close < hull_ma)",
+            "pane": "separate"
+          },
+          {
+            "id": "floor20",
+            "name": "区间低点",
+            "expression": "LLV(low, 20)",
+            "pane": "separate"
+          },
+          {
+            "id": "ceiling20",
+            "name": "区间高点",
+            "expression": "HHV(high, 20)",
+            "pane": "separate"
+          },
+          {
+            "id": "atr_value",
+            "name": "波动距离",
+            "expression": "ATR(14)",
+            "pane": "separate"
+          }
+        ],
+        "groups": {
+          "market": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": [
+              {
+                "formula": "IF(side > 0, price < 0.8 * prev.ceiling20 + 0.2 * prev.floor20, price > 0.2 * prev.ceiling20 + 0.8 * prev.floor20)",
+                "weight": 1
+              },
+              {
+                "formula": "100 * prev.atr_value < 0.32 * price",
+                "weight": 1
+              }
+            ]
+          },
+          "long": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": [
+              {
+                "formula": "cur.ut_signal > 0",
+                "weight": 1
+              },
+              {
+                "formula": "cur.hull_signal > 0",
+                "weight": 1
+              },
+              {
+                "formula": "price < 0.8 * prev.ceiling20 + 0.2 * prev.floor20",
+                "weight": 1
+              }
+            ]
+          },
+          "short": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": [
+              {
+                "formula": "cur.ut_signal < 0",
+                "weight": 1
+              },
+              {
+                "formula": "cur.hull_signal < 0",
+                "weight": 1
+              },
+              {
+                "formula": "price > 0.2 * prev.ceiling20 + 0.8 * prev.floor20",
+                "weight": 1
+              }
+            ]
+          },
+          "exit_long": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": []
+          },
+          "exit_short": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": []
+          }
+        },
+        "risk": {
+          "size": "MIN(40, 0.101 / MAX(0.001, capacity))",
+          "stop_long": "MIN(3, MAX(1.5, 100 * (entry - bar.floor20 + 8 * hour.atr_value) / entry))",
+          "stop_short": "MIN(3, MAX(1.5, 100 * (bar.ceiling20 - entry + 8 * hour.atr_value) / entry))",
+          "trailing": true,
+          "activation": "3",
+          "giveback": "65",
+          "wick": "deviation > 1",
+          "tighten": [
+            {
+              "when": "age >= 48",
+              "limit": "2.5"
+            },
+            {
+              "when": "age >= 96",
+              "limit": "1.5"
+            }
+          ]
+        },
+        "replay": {
+          "capital_usdt": 8.194162252502,
+          "fee_per_side_pct": 0.075,
+          "slippage_per_side_pct": 0.02,
+          "spread_full_pct": 0.02,
+          "maintenance_pct": 0.3,
+          "start_month": 202212,
+          "end_month": 202611,
+          "normalized": false
+        },
+        "execution": {
+          "lots": {
+            "add_scale": 0.5,
+            "add_interval_minutes": 60,
+            "risk_pct": 3,
+            "lot_risk_fraction": 1,
+            "daily_cut_pct": 1.5,
+            "daily_lock_pct": 2,
+            "loss_limit": 2,
+            "loss_scale": 1,
+            "partial_pct": 0,
+            "add_partial_pct": 0,
+            "max_hours": 336,
+            "add_max_hours": 336
+          }
+        }
+      }
+    },
+    {
+      "id": "UT-R2",
+      "name": "UT-R2 · ETH 15m UT + Hull · RSI 过滤与十日退出（模拟研究）",
+      "rules": {
+        "format": "gatequant.factors.v1",
+        "contract": "ETH_USDT",
+        "percentage_budget": true,
+        "minutes": 15,
+        "timing": "intrabar",
+        "first": true,
+        "hedge": false,
+        "max_adds": 0,
+        "warmup": 310,
+        "clean_warmup": 42,
+        "leverage": 2,
+        "indicator_library": [
+          {
+            "id": "ut_trail",
+            "name": "UT 跟踪线",
+            "expression": "UTTRAIL(2, 6)",
+            "pane": "price"
+          },
+          {
+            "id": "ut_signal",
+            "name": "UT 实体确认",
+            "expression": "UTCROSS(ut_trail, 1)",
+            "pane": "separate"
+          },
+          {
+            "id": "hull_ma",
+            "name": "Hull 均线",
+            "expression": "HULL(55)",
+            "pane": "price"
+          },
+          {
+            "id": "hull_signal",
+            "name": "Hull 方向",
+            "expression": "(close > hull_ma) - (close < hull_ma)",
+            "pane": "separate"
+          },
+          {
+            "id": "floor20",
+            "name": "区间低点",
+            "expression": "LLV(low, 20)",
+            "pane": "separate"
+          },
+          {
+            "id": "ceiling20",
+            "name": "区间高点",
+            "expression": "HHV(high, 20)",
+            "pane": "separate"
+          },
+          {
+            "id": "atr_value",
+            "name": "波动距离",
+            "expression": "ATR(14)",
+            "pane": "separate"
+          },
+          {
+            "id": "rsi14",
+            "name": "相对强弱",
+            "expression": "RSI(close, 14)",
+            "pane": "separate"
+          }
+        ],
+        "groups": {
+          "market": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": [
+              {
+                "formula": "IF(side > 0, price < 0.8 * prev.ceiling20 + 0.2 * prev.floor20, price > 0.2 * prev.ceiling20 + 0.8 * prev.floor20)",
+                "weight": 1
+              },
+              {
+                "formula": "100 * prev.atr_value < 0.32 * price",
+                "weight": 1
+              },
+              {
+                "formula": "side * (prev.rsi14 - 50) < 10",
+                "weight": 1
+              }
+            ]
+          },
+          "long": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": [
+              {
+                "formula": "cur.ut_signal > 0",
+                "weight": 1
+              },
+              {
+                "formula": "cur.hull_signal > 0",
+                "weight": 1
+              },
+              {
+                "formula": "price < 0.8 * prev.ceiling20 + 0.2 * prev.floor20",
+                "weight": 1
+              }
+            ]
+          },
+          "short": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": [
+              {
+                "formula": "cur.ut_signal < 0",
+                "weight": 1
+              },
+              {
+                "formula": "cur.hull_signal < 0",
+                "weight": 1
+              },
+              {
+                "formula": "price > 0.2 * prev.ceiling20 + 0.8 * prev.floor20",
+                "weight": 1
+              }
+            ]
+          },
+          "exit_long": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": []
+          },
+          "exit_short": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": []
+          }
+        },
+        "risk": {
+          "size": "MIN(40, 0.101 / MAX(0.001, capacity))",
+          "stop_long": "MIN(3, MAX(1.5, 100 * (entry - bar.floor20 + 8 * hour.atr_value) / entry))",
+          "stop_short": "MIN(3, MAX(1.5, 100 * (bar.ceiling20 - entry + 8 * hour.atr_value) / entry))",
+          "trailing": true,
+          "activation": "3",
+          "giveback": "65",
+          "wick": "deviation > 1",
+          "tighten": [
+            {
+              "when": "age >= 48",
+              "limit": "2.5"
+            },
+            {
+              "when": "age >= 96",
+              "limit": "1.5"
+            }
+          ]
+        },
+        "replay": {
+          "capital_usdt": 10,
+          "fee_per_side_pct": 0.075,
+          "slippage_per_side_pct": 0.02,
+          "spread_full_pct": 0.02,
+          "maintenance_pct": 0.3,
+          "start_month": 202212,
+          "end_month": 202611,
+          "normalized": false
+        },
+        "execution": {
+          "lots": {
+            "add_scale": 0.5,
+            "add_interval_minutes": 60,
+            "risk_pct": 3,
+            "lot_risk_fraction": 1,
+            "daily_cut_pct": 1.5,
+            "daily_lock_pct": 2,
+            "loss_limit": 2,
+            "loss_scale": 1,
+            "partial_pct": 0,
+            "add_partial_pct": 0,
+            "max_hours": 240,
+            "add_max_hours": 336
+          }
+        }
+      }
+    },
+    {
+      "id": "UT-S1",
+      "name": "UT-S1 · ETH 方向过滤与移动止盈（模拟）",
+      "rules": {
+        "format": "gatequant.factors.v1",
+        "contract": "ETH_USDT",
+        "percentage_budget": true,
+        "minutes": 15,
+        "timing": "intrabar",
+        "first": true,
+        "hedge": false,
+        "max_adds": 0,
+        "warmup": 310,
+        "clean_warmup": 42,
+        "leverage": 2,
+        "indicator_library": [
+          {
+            "id": "ut_trail",
+            "name": "UT 跟踪线",
+            "expression": "UTTRAIL(3, 10)",
+            "pane": "price"
+          },
+          {
+            "id": "ut_signal",
+            "name": "UT 实体确认",
+            "expression": "UTCROSS(ut_trail, 1)",
+            "pane": "separate"
+          },
+          {
+            "id": "hull_ma",
+            "name": "Hull 均线",
+            "expression": "HULL(55)",
+            "pane": "price"
+          },
+          {
+            "id": "hull_signal",
+            "name": "Hull 方向",
+            "expression": "(close > hull_ma) - (close < hull_ma)",
+            "pane": "separate"
+          },
+          {
+            "id": "floor20",
+            "name": "区间低点",
+            "expression": "LLV(low, 20)",
+            "pane": "separate"
+          },
+          {
+            "id": "ceiling20",
+            "name": "区间高点",
+            "expression": "HHV(high, 20)",
+            "pane": "separate"
+          },
+          {
+            "id": "atr_value",
+            "name": "波动距离",
+            "expression": "ATR(14)",
+            "pane": "separate"
+          },
+          {
+            "id": "e96",
+            "expression": "EMA(close, 96)",
+            "name": "e96",
+            "pane": "price"
+          },
+          {
+            "id": "e12ago",
+            "expression": "REF(e96, 12)",
+            "name": "e12ago",
+            "pane": "price"
+          }
+        ],
+        "groups": {
+          "market": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": [
+              {
+                "formula": "IF(side > 0, price < 0.8 * prev.ceiling20 + 0.2 * prev.floor20, price > 0.2 * prev.ceiling20 + 0.8 * prev.floor20)",
+                "weight": 1
+              }
+            ]
+          },
+          "long": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": [
+              {
+                "formula": "cur.ut_signal > 0",
+                "weight": 1
+              },
+              {
+                "formula": "cur.hull_signal > 0",
+                "weight": 1
+              },
+              {
+                "formula": "price < 0.8 * prev.ceiling20 + 0.2 * prev.floor20",
+                "weight": 1
+              },
+              {
+                "formula": "1 * (prev.e96 - prev.e12ago) > 0",
+                "weight": 1
+              }
+            ]
+          },
+          "short": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": [
+              {
+                "formula": "cur.ut_signal < 0",
+                "weight": 1
+              },
+              {
+                "formula": "cur.hull_signal < 0",
+                "weight": 1
+              },
+              {
+                "formula": "price > 0.2 * prev.ceiling20 + 0.8 * prev.floor20",
+                "weight": 1
+              },
+              {
+                "formula": "-1 * (prev.e96 - prev.e12ago) > 0",
+                "weight": 1
+              }
+            ]
+          },
+          "exit_long": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": []
+          },
+          "exit_short": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": []
+          }
+        },
+        "risk": {
+          "size": "MIN(40, 0.101 / MAX(0.001, capacity))",
+          "stop_long": "MIN(3, MAX(1.5, 100 * (entry - bar.floor20 + 8 * hour.atr_value) / entry))",
+          "stop_short": "MIN(3, MAX(1.5, 100 * (bar.ceiling20 - entry + 8 * hour.atr_value) / entry))",
+          "trailing": true,
+          "activation": "1.5",
+          "giveback": "45",
+          "wick": "deviation > 1",
+          "tighten": [
+            {
+              "when": "age >= 96",
+              "limit": "3.5"
+            },
+            {
+              "when": "age >= 168",
+              "limit": "2.5"
+            }
+          ]
+        },
+        "replay": {
+          "capital_usdt": 8.194162252502,
+          "fee_per_side_pct": 0.05,
+          "slippage_per_side_pct": 0.02,
+          "spread_full_pct": 0.02,
+          "maintenance_pct": 0.3,
+          "start_month": 202212,
+          "end_month": 202611,
+          "normalized": false
+        },
+        "execution": {
+          "lots": {
+            "add_scale": 0.5,
+            "add_interval_minutes": 60,
+            "risk_pct": 3,
+            "lot_risk_fraction": 1,
+            "daily_cut_pct": 1.5,
+            "daily_lock_pct": 2,
+            "loss_limit": 2,
+            "loss_scale": 1,
+            "partial_pct": 0,
+            "add_partial_pct": 0,
+            "max_hours": 336,
+            "add_max_hours": 336
+          }
+        }
+      }
+    }
+  ],
+  "managed_profiles": [
+    {
+      "event_policy": "off",
+      "event_max_age_min": 120,
+      "event_sources": [
+        "Gate",
+        "CoinDesk",
+        "Federal Reserve"
+      ],
+      "forecast_horizon_bars": 3,
+      "min_direction_probability": null,
+      "min_probability": null,
+      "min_net_bps": null,
+      "trailing_activation_r": 0.0,
+      "trailing_distance_r": 0.5,
+      "demo_atr": null,
+      "custom_position": {
+        "slider_pct": 100.0,
+        "take_roe_pct": 45.0,
+        "atr_multiple": 11.5,
+        "leverage": 200,
+        "kelly": {
+          "fraction": 1.0,
+          "use_replay": false,
+          "mode": "forecast",
+          "reward_risk": 1.5
+        },
+        "fixed_notional_usdt": 7500
+      },
+      "pause_on_daily_loss": false,
+      "entry_risk_mode": "legacy",
+      "entry_risk_config": {
+        "horizon_minutes": 15,
+        "adverse_bps": 40.0,
+        "max_probability": 0.35,
+        "min_samples": 80
+      },
+      "market_filters": {
+        "btc_shock_fraction": null,
+        "max_atr_fraction": null,
+        "max_spread_bps": null,
+        "min_depth_usdt": null,
+        "max_opposing_flow": null
+      },
+      "entry_factors": [],
+      "builtin_factors": {
+        "btc_shock": "off",
+        "entry_risk_probability": "off",
+        "price_shift": "off",
+        "btc_shock_side": "both",
+        "entry_risk_probability_side": "both",
+        "price_shift_side": "both",
+        "price_shift_basis": "absolute",
+        "price_shift_bps": null
+      },
+      "regime_config": {
+        "timeframe_minutes": 60,
+        "fast_ema": 50,
+        "slow_ema": 200,
+        "slope_lookback": 3
+      },
+      "boll_factors": [],
+      "direction_score": {
+        "long_threshold": 80.0,
+        "short_threshold": -80.0,
+        "horizon_bars": 48,
+        "factors": [
+          {
+            "name": "UT Bot",
+            "metric": "custom_indicator",
+            "weight": 100.0,
+            "metric_id": "ut_signal",
+            "scoring": "formula",
+            "score_formula": "100 * x",
+            "sample_minutes": [
+              15
+            ]
+          }
+        ]
+      },
+      "regime_score": {
+        "up_threshold": 40.0,
+        "down_threshold": -40.0,
+        "factors": [
+          {
+            "name": "Hull MA",
+            "metric": "custom_indicator",
+            "weight": 100.0,
+            "metric_id": "hull_signal",
+            "scoring": "formula",
+            "score_formula": "100 * x",
+            "sample_minutes": [
+              15
+            ]
+          }
+        ]
+      },
+      "score_directions": {
+        "trend_up": "long",
+        "trend_down": "short",
+        "range": "off"
+      },
+      "score_only": true,
+      "score_timing": "intrabar",
+      "decay_action": "warn",
+      "indicator_library": [
+        {
+          "id": "ut_trail",
+          "name": "UT Bot 跟踪线",
+          "expression": "UTTRAIL(1, 6)",
+          "pane": "price"
+        },
+        {
+          "id": "ut_signal",
+          "name": "UT Bot 交叉方向",
+          "expression": "UTCROSS(ut_trail, 1)",
+          "pane": "separate"
+        },
+        {
+          "id": "hull_ma",
+          "name": "Hull 均线",
+          "expression": "HULL(144)",
+          "pane": "price"
+        },
+        {
+          "id": "hull_signal",
+          "name": "Hull 价格方向",
+          "expression": "(close > hull_ma) - (close < hull_ma)",
+          "pane": "separate"
+        }
+      ],
+      "execution_modules": {
+        "market": {
+          "direction": "both",
+          "filter": "basis",
+          "flip": 0.1,
+          "percentile": 0.75,
+          "basis_flip": 0.2,
+          "relative_vol": 0.5
+        },
+        "entry": {
+          "entry": "adaptive",
+          "confirm": 300
+        },
+        "allocation": {
+          "weighting": "model",
+          "pilot": 20,
+          "addition": "low_vol",
+          "pullback": 0.007,
+          "budget": 3.0
+        },
+        "protection": {
+          "harvest": "on",
+          "same_bps": 25,
+          "reverse_bps": 15,
+          "recovery": "on",
+          "failure": 0.55,
+          "rescue": "on",
+          "reduce1": 25,
+          "reduce2": 50,
+          "reduce3": 80,
+          "weak": "on",
+          "trail": 0.24,
+          "tail": "on"
+        },
+        "margin": {
+          "pct": 10.0,
+          "initial_usdt": 2000.0
+        },
+        "context": {
+          "contract": "ETH_USDT",
+          "reference": "BTC_USDT",
+          "cap": 7500,
+          "atr_multiple": 11.5,
+          "opposite": "ignore",
+          "atr_exits": {
+            "stop": [
+              1.2,
+              3.98
+            ],
+            "take": [
+              0.32,
+              1.8
+            ],
+            "take_multiple": 1
+          }
+        }
+      },
+      "id": "ETH-A1",
+      "name": "ETH A1 · UT + Hull 联动分仓（无校准）",
+      "decision_rules": {
+        "minutes": 15,
+        "indicator_library": [
+          {
+            "id": "ut_trail",
+            "name": "UT Bot 跟踪线",
+            "expression": "UTTRAIL(1, 6)",
+            "pane": "price"
+          },
+          {
+            "id": "ut_signal",
+            "name": "UT Bot 交叉方向",
+            "expression": "UTCROSS(ut_trail, 1)",
+            "pane": "separate"
+          },
+          {
+            "id": "hull_ma",
+            "name": "Hull 均线",
+            "expression": "HULL(144)",
+            "pane": "price"
+          },
+          {
+            "id": "hull_signal",
+            "name": "Hull 价格方向",
+            "expression": "(close > hull_ma) - (close < hull_ma)",
+            "pane": "separate"
+          }
+        ],
+        "groups": {
+          "market": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": []
+          },
+          "long": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": [
+              {
+                "formula": "direction > 0",
+                "weight": 1
+              }
+            ]
+          },
+          "short": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": [
+              {
+                "formula": "direction < 0",
+                "weight": 1
+              }
+            ]
+          },
+          "exit_long": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": []
+          },
+          "exit_short": {
+            "mode": "all",
+            "threshold": 1,
+            "rows": []
+          }
+        }
+      }
+    }
+  ],
+  "research_defaults": {
+    "A3-1": {
+      "initial_usdt": 6.522629227502,
+      "leverage": 200
+    },
+    "D2-1": {
+      "initial_usdt": 6.522629227502,
+      "leverage": 200
+    },
+    "D2-L": {
+      "initial_usdt": 8.194162252502,
+      "leverage": 2
+    },
+    "D2-PB": {
+      "initial_usdt": 8.194162252502,
+      "leverage": 2
+    },
+    "D2-SQ": {
+      "initial_usdt": 8.194162252502,
+      "leverage": 2
+    },
+    "UT-A1": {
+      "initial_usdt": 8.194162252502,
+      "leverage": 2
+    },
+    "UT-A2": {
+      "initial_usdt": 8.194162252502,
+      "leverage": 2
+    },
+    "UT-B25": {
+      "initial_usdt": 10,
+      "leverage": 2
+    },
+    "UT-H16": {
+      "initial_usdt": 10,
+      "leverage": 2
+    },
+    "UT-P24": {
+      "initial_usdt": 10,
+      "leverage": 2
+    },
+    "UT-R1": {
+      "initial_usdt": 8.194162252502,
+      "leverage": 2
+    },
+    "UT-R2": {
+      "initial_usdt": 10,
+      "leverage": 2
+    },
+    "UT-S1": {
+      "initial_usdt": 8.194162252502,
+      "leverage": 2
+    },
+    "ETH-A1": {
+      "initial_usdt": 2000.0,
+      "leverage": 200
+    }
+  },
+  "archive_only": [
+    "baseline"
+  ],
+  "staged_version": 2
+}

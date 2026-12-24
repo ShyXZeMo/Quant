@@ -1,0 +1,77 @@
+/* Keep the main row and the window inspector separate keyboard targets. */
+#report-orders {--tape-action:52px}
+#report-orders:has(.order-prints) .order-labels {width:calc(100% - var(--tape-action))}
+.order-exec {display:flex;align-items:stretch;border-top:1px solid #202d27}
+#report-orders .order-prints {
+  flex:0 0 var(--tape-action);padding:0 2px;font-size:11px;line-height:1.4;
+  white-space:nowrap;color:#aacbc0;border-left:1px solid var(--study-line);
+}
+#report-orders .order-prints:hover,#print-view button:hover:not(:disabled) {color:var(--lime);background:#20332a}
+#report-orders .order-prints:focus-visible {outline-offset:-2px}
+#report-orders .order-fill {grid-template-columns:46px 58px minmax(0,1fr) minmax(0,1.2fr) minmax(0,1fr)}
+#report-orders .order-fill > :last-child {display:none}
+@container orders (max-width:400px){
+  #report-orders .order-row {grid-template-columns:38px 75px minmax(0,1fr) minmax(0,1.15fr);gap:3px;font-size:11px}
+  .order-times .order-seconds {display:none}
+  #report-orders .order-fill {gap:2px;padding-inline:3px}
+}
+@container orders (max-width:315px){
+  #report-orders .order-row {grid-template-columns:36px 74px minmax(0,1fr)}
+  .order-row > :nth-child(3) {display:none}
+  #report-orders .order-fill {grid-template-columns:46px 56px repeat(2,minmax(0,1fr))}
+  .order-fill > :nth-child(3) {display:none}
+}
+@container orders (min-width:475px){
+  #report-orders .order-fill {grid-template-columns:50px 68px repeat(4,minmax(0,1fr))}
+}
+#report-orders.viewing-prints > :not(#print-view) {display:none!important}
+#print-view {font-size:12px;color:var(--ink);font-variant-numeric:tabular-nums}
+.print-bar,.print-buttons {display:flex;align-items:center;justify-content:space-between;gap:4px}
+#print-view button {min-width:26px;min-height:28px;padding:3px 6px;font-size:12px;border-radius:4px;color:#b9d3ca}
+#print-view button:disabled {opacity:.38}
+#print-view .print-buttons button {background:#1c2b25;font-size:11px}
+#print-view #print-play {color:var(--lime)}
+#print-view #print-back {padding-left:0}
+#print-order {
+  margin:4px 0 8px;padding:6px 8px;border-left:2px solid var(--lime);background:#1b2923;
+  font:12px/1.6 var(--mono);overflow-wrap:anywhere;
+}
+#print-message {margin:6px 0;color:var(--amber);line-height:1.5}
+#print-message:empty {display:none}
+#print-caption,.print-note {color:var(--muted);font-size:11px;line-height:1.55}
+.print-note {margin:8px 0}
+#print-list {
+  position:relative;overflow:auto;overflow-anchor:none;overscroll-behavior:contain;
+  height:clamp(225px,calc(100dvh - 465px),575px);scrollbar-gutter:stable;scrollbar-width:thin;
+  border-bottom:1px solid var(--study-line);outline-offset:1px;
+}
+#print-list:focus:not(:focus-visible) {outline:none}
+#print-strip {position:relative}
+.print-row {
+  display:grid;grid-template-columns:90px 36px minmax(0,1.25fr) minmax(0,1fr);
+  gap:4px;align-items:center;text-align:right;font:12px/1.3 var(--mono);padding-inline:5px;
+}
+.print-row span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.print-row span:first-child {text-align:left}
+.print-row span:nth-child(2) {text-align:center}
+.print-labels {
+  height:29px;color:var(--muted);font:11px/1.3 system-ui,sans-serif;
+  overflow:hidden;scrollbar-gutter:stable;scrollbar-width:thin;border-bottom:1px solid var(--study-line);
+}
+#print-strip .print-row {position:absolute;left:0;right:0;height:25px;cursor:pointer}
+#print-strip .print-row:hover {background:#1d2b25}
+#print-strip .print-active {background:#25382f;box-shadow:inset 2px 0 var(--lime)}
+#print-strip .print-marker {color:var(--lime);border-block:1px dashed #719561;background:#293522}
+@container orders (max-width:335px){
+  .print-row {font-size:11px;grid-template-columns:82px 26px minmax(0,1.3fr) minmax(0,1fr);gap:3px;padding-inline:3px}
+}
+#view-replay #ir-time[step="10"] {width:128px}
+@container chart (max-width:450px){
+  #view-replay #ir-frames button {padding-inline:3px}
+  .ir-market-tools {flex-wrap:wrap}
+  .ir-instrument {min-width:155px}
+}
+@container stage (max-width:410px){
+  #view-replay #ir-time[step="10"] {width:116px}
+  .ir-calendar:has(#ir-time[step="10"]) {flex-wrap:wrap}
+}

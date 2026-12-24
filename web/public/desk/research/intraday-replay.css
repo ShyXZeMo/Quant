@@ -1,0 +1,251 @@
+/* Replay and price drawdowns */
+#workstation>#view-replay.view {
+  --ir-line:#28332f;--ir-panel:#121a17;--ir-bg:#0e1513;--ir-text:#dce5df;--ir-muted:#9aaba3;
+  --ir-positive:#5bd6ac;--ir-negative:#ff827f;
+  container:chart / inline-size;padding:0;display:flex;flex-direction:column;flex:1;min-height:0;color:var(--ir-text);
+  background:var(--ir-bg);font-size:13px;line-height:1.45;font-variant-numeric:tabular-nums;
+}
+#view-replay.ir-expanded {position:fixed;inset:0;z-index:30;overflow:auto}
+.ir-expanded .ir-study {display:none}
+.ir-expanded .ir-body {grid-template-columns:minmax(0,1fr)}
+#view-replay :is(button,select,input) {
+  width:auto;margin:0;min-height:30px;border:1px solid transparent;border-radius:5px;padding:4px 9px;
+  font:inherit;line-height:1.25;white-space:nowrap;color:var(--ir-text);background:none;
+}
+#view-replay :is(input,select){border-color:#34413c;background:#0e1613}
+#view-replay select {padding-inline:6px 3px;font-size:12px}
+#view-replay button:disabled {opacity:.38}
+.ir-toolbar,.ir-market-tools,.ir-instrument,.ir-group,.ir-plot-tools,.ir-tools,
+.ir-readout,#ir-quote,.ir-seek,.ir-calendar,#ir-session,.ir-playback,.ir-track,.ir-keys,.ir-study header {
+  display:flex;align-items:center;
+}
+#view-replay button svg {
+  display:block;width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.75;
+  stroke-linejoin:round;stroke-linecap:round;pointer-events:none;
+}
+#view-replay :is(.ir-tools,.ir-calendar,.ir-keys) button,#view-replay #ir-begin {
+  display:grid;place-items:center;padding:0;width:30px;min-height:29px;color:#bdcdc3;
+}
+#view-replay button:is(:hover:enabled,:focus-visible) {background:#25352c;color:var(--lime)}
+#view-replay button[aria-pressed=true] {color:var(--lime);background:#293924}
+#view-replay #ir-ma[aria-pressed=true] {color:var(--amber);background:#e3bd7910}
+#layer-toggle[aria-pressed=true] .eye-off,
+:is(#ir-expand,#ir-play)[aria-pressed=false] path+path,
+:is(#ir-expand,#ir-play)[aria-pressed=true] path:first-child {display:none}
+
+/* Keep instruments, drawing tools, overlays and view controls together. */
+.ir-toolbar {
+  --tool-gap:10px;gap:4px var(--tool-gap);flex-wrap:wrap;
+  padding:5px 10px;min-height:41px;background:var(--ir-panel);border-bottom:1px solid var(--ir-line);
+}
+.ir-instrument,.ir-group,.ir-tools {gap:2px}
+.ir-market-tools,.ir-plot-tools {gap:var(--tool-gap)}
+.ir-plot-tools {flex:1}
+.ir-tools:last-child {margin-left:auto}
+.ir-tools::before,#ir-frames::before,.ir-track::before {
+  content:"";width:1px;height:20px;flex:none;background:#304036;margin-right:calc(var(--tool-gap,10px) - 2px);
+}
+#view-replay #ir-venue,#view-replay #ir-speed {
+  background:transparent;border-color:transparent;font-weight:600;padding-inline:2px;
+}
+#view-replay #ir-symbol {
+  font:650 14px var(--mono);width:134px;border-color:transparent;background:transparent;padding-inline:4px;
+}
+#view-replay :is(#ir-symbol,#ir-venue,#ir-speed):is(:hover,:focus) {border-color:#435447}
+#view-replay .ir-group button {min-height:28px;padding:2px 7px;font-size:13px;color:#b8c8bf}
+#view-replay .ir-group button[aria-pressed=true] {color:var(--lime);font-weight:600}
+#view-replay .ir-group button:hover {color:var(--lime)}
+.ir-tools button {position:relative}
+.ir-tools button::after {
+  content:attr(aria-label);position:absolute;z-index:5;top:calc(100% + 7px);left:50%;transform:translateX(-50%);
+  background:#22312a;border:1px solid #43574b;border-radius:5px;color:#eef4ef;box-shadow:0 3px 10px #0003;
+  padding:5px 8px;font-size:12px;white-space:nowrap;pointer-events:none;visibility:hidden;
+}
+.ir-tools button:is(:hover,:focus-visible)::after {visibility:visible;transition:visibility 0s .18s}
+#ir-expand::after,#ir-fit::after {left:auto;right:0;transform:none}
+.ir-body {flex:1;min-height:480px;display:grid;grid-template-columns:minmax(0,1fr) clamp(310px,24vw,380px)}
+.ir-stage {min-width:0;display:flex;flex-direction:column;container:stage / inline-size}
+.ir-readout {gap:10px;padding:5px 12px 3px;min-height:28px;justify-content:space-between}
+#view-replay #ir-live {
+  flex:none;display:inline-flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap;
+  border:1px solid #415446;border-radius:6px;background:#1c2a21;color:#c6e0c6;
+  cursor:pointer;font-size:12px;font-weight:500;line-height:1.4;padding:4px 9px;min-height:26px;
+}
+#view-replay #ir-live[hidden] {display:none}
+#ir-live::before {content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+#view-replay #ir-live:is(:hover,[aria-pressed=true]) {background:#1c3024;color:#96e0ac;border-color:#345b42}
+#view-replay #ir-live[data-mode=sample] {color:#95c5ef;background:#192736;border-color:#314963}
+#view-replay #ir-live[data-mode=stale] {color:#eac078;background:#322c1d;border-color:#705533}
+#view-replay #ir-live[aria-pressed=false]::before {width:6px;height:6px;border:solid currentColor;border-width:1.5px 1.5px 0 0;transform:rotate(45deg);background:none;border-radius:0}
+#ir-quote {flex:1;min-width:0}
+#ir-quote,#ir-coverage {font:12px/1.5 var(--mono);color:var(--ir-muted)}
+#ir-quote {gap:1px 13px;flex-wrap:wrap}
+#ir-quote span {white-space:nowrap}
+#ir-coverage {font-size:11px;white-space:nowrap}
+#ir-coverage.ir-aggregate {color:#9bc4dc}
+#ir-coverage.ir-warning {font-family:inherit;color:var(--amber);white-space:normal;overflow-wrap:anywhere}
+#ir-quote b {font-weight:500}
+.ir-gain {color:var(--ir-positive)}
+.ir-loss {color:var(--ir-negative)}
+.ir-average {color:#e3bd79}
+.ir-plot {position:relative;flex:1;min-height:310px;min-width:0}
+#ir-chart {position:absolute;inset:0;width:100%;height:100%;touch-action:none;user-select:none;-webkit-touch-callout:none;cursor:crosshair;outline-offset:-2px}
+#ir-chart[data-mode=""] {cursor:grab}
+#view-replay:not(.ir-expanded) #ir-chart[data-mode=""] {touch-action:pan-y pinch-zoom}
+#ir-empty,#ir-hint {position:absolute;left:50%;transform:translateX(-50%);color:var(--ir-muted);text-align:center;pointer-events:none}
+#ir-empty {top:40%;width:min(90%,500px)}
+#ir-order-tip {
+  position:absolute;pointer-events:none;user-select:none;padding:6px 8px;box-sizing:border-box;
+  width:max-content;max-width:min(238px,calc(100% - 12px));border:1px solid #d2e8da42;border-radius:9px;
+  background:#18231d;color:#f2faf5;box-shadow:inset 0 1px 0 #ffffff16,0 3px 14px #0003;
+  font:11px/15px var(--mono);font-variant-numeric:tabular-nums;
+}
+#ir-empty:not([hidden]) ~ #ir-order-tip,#ir-order-tip[hidden] {display:none}
+#ir-order-tip div {display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+#ir-order-tip span {color:#c5d3ca;flex:none}
+#ir-order-tip b {font:inherit;font-weight:600;text-align:right;overflow-wrap:anywhere}
+#ir-order-tip[data-side="buy"] div:first-child span {color:#66edbb;font-weight:700}
+#ir-order-tip[data-side="sell"] div:first-child span {color:#ff948b;font-weight:700}
+@supports ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))) {
+  #ir-order-tip {
+    background:linear-gradient(145deg,#d3f8dc1c,transparent 72%),rgba(16,26,21,.58);
+    -webkit-backdrop-filter:blur(7px) saturate(1.5);backdrop-filter:blur(7px) saturate(1.5);
+  }
+}
+@media(prefers-reduced-transparency:reduce) {
+  #ir-order-tip {background:#18231d;-webkit-backdrop-filter:none;backdrop-filter:none}
+}
+#ir-hint {top:4px;width:max-content;max-width:95%;padding:6px 14px;border:1px solid #506850;border-radius:6px;background:#18261fea;color:var(--lime)}
+/* Date and range share one row above a continuous playback timeline. */
+.ir-transport {padding:4px 10px 7px;background:var(--ir-panel);border-top:1px solid var(--ir-line)}
+.ir-seek {flex-wrap:wrap;gap:3px 14px;font-size:12px}
+.ir-calendar {gap:2px}
+#view-replay .ir-calendar :is(input,select) {
+  min-height:26px;padding:1px 3px;background:transparent;border-color:transparent;font-size:12px;
+}
+#view-replay .ir-calendar :is(input,select):is(:hover,:focus) {border-color:#435447}
+#view-replay .ir-calendar input {font-family:var(--mono);font-variant-numeric:tabular-nums}
+#view-replay .ir-calendar button,#view-replay #ir-begin {width:26px;min-height:26px}
+#view-replay .ir-calendar svg,#view-replay #ir-begin svg {width:16px;height:16px}
+#ir-session {gap:6px;flex:1;min-width:0}
+#view-replay #ir-session button {font-size:12px;min-height:26px;white-space:nowrap}
+#ir-session .ir-group {flex:none}
+#view-replay #ir-session .ir-group button {padding-inline:6px}
+#ir-dates,#ir-state {color:var(--ir-muted);font-size:12px;white-space:nowrap}
+#ir-dates {font:11px var(--mono);overflow:hidden;text-overflow:ellipsis}
+#ir-state {margin-left:auto}
+.ir-playback {gap:12px;margin-top:4px}
+.ir-track {flex:1;min-width:0;font:12px var(--mono);color:var(--ir-muted);gap:12px}
+.ir-track::before {margin:0}
+#ir-clock {color:var(--lime);font-size:14px;font-weight:600;white-space:nowrap}
+#ir-count {white-space:nowrap}
+.ir-keys {gap:4px}
+#view-replay #ir-play {width:33px;height:33px;border-radius:50%;background:var(--lime);color:#172010}
+#view-replay #ir-play svg {fill:currentColor;stroke-width:1}
+#view-replay #ir-speed {margin-left:3px}
+.ir-study {min-width:0;padding:11px 12px;border-left:1px solid var(--ir-line);overflow:auto;scrollbar-width:thin;background:var(--ir-panel)}
+.ir-study header {justify-content:space-between}
+.ir-study h2 {font-size:16px;font-weight:630;letter-spacing:.6px}
+.ir-study h3 {font-size:13px;font-weight:600;margin-right:auto}
+#ir-period {margin-top:4px;font:12px/1.6 var(--mono);color:var(--ir-muted)}
+#ir-stats {display:grid;grid-template-columns:1fr 1fr;gap:9px 10px;margin:12px 0}
+#ir-stats dt,#ir-detail span,#ir-levels span {font-size:12px;color:var(--ir-muted)}
+#ir-stats dd {margin:2px 0 0;font:600 17px/1.3 var(--mono);overflow-wrap:anywhere}
+#ir-stats div:nth-child(-n+2) dd {font-size:clamp(20px,1.7vw,26px)}
+#ir-detail:not(:empty),#ir-fib-panel,.ir-list-tools {border-top:1px solid var(--ir-line);padding-top:10px}
+#ir-detail,#ir-fib-panel {margin-bottom:12px}
+#ir-detail header,#ir-fib-panel header {margin-bottom:5px}
+#view-replay :is(#ir-detail,#ir-fib-panel,.ir-list-tools) button {font-size:12px;padding:4px 6px;color:var(--lime);min-height:28px}
+#ir-detail>div,#ir-levels>div {display:flex;justify-content:space-between;align-items:center;gap:8px;min-height:25px}
+#ir-detail b,#ir-levels b {font:13px var(--mono);text-align:right}
+#ir-levels {display:grid;grid-template-columns:1fr 1fr;column-gap:15px}
+#ir-levels span {font:12px var(--mono)}
+#ir-levels>div:nth-child(2) span {color:#f29490}
+#ir-levels>div:nth-child(3) span {color:#edbd79}
+#ir-levels>div:nth-child(4) span {color:#c6da83}
+#ir-levels>div:nth-child(5) span {color:#65d6ae}
+#ir-levels>div:nth-child(6) span {color:#86baf5}
+#view-replay .ir-row {display:grid;grid-template-columns:1fr 1fr 1.25fr 1fr;align-items:center;width:100%;padding:6px 5px;font:12px var(--mono);text-align:right}
+.ir-row span:first-child {text-align:left}
+.ir-row span:nth-child(2) {text-align:center}
+#ir-list span:nth-child(3) {color:var(--ir-negative)}
+#view-replay .ir-heading {color:var(--ir-muted);margin-top:4px}
+#ir-list {max-height:248px;overflow:auto;scrollbar-width:thin}
+#ir-list p,#ir-note {color:var(--ir-muted);font-size:12px;line-height:1.6;margin-top:10px}
+#ir-note {padding-top:9px;border-top:1px solid var(--ir-line)}
+@container chart (max-width:820px){
+  .ir-toolbar {--tool-gap:6px;padding-inline:6px}
+  #view-replay #ir-symbol {width:108px;font-size:13px}
+  #view-replay #ir-frames button {padding-inline:5px;font-size:12px}
+  #view-replay .ir-tools button {width:27px}
+  .ir-tools {gap:1px}
+}
+@container chart (max-width:690px){
+  .ir-market-tools,.ir-plot-tools {width:100%;justify-content:space-between}
+  .ir-tools:first-child::before,#ir-frames::before {display:none}
+  .ir-tools:last-child {margin-left:0}
+  #view-replay #ir-pick::after {left:0;transform:none}
+  #view-replay .ir-tools button {width:clamp(26px,8.3cqi,34px)}
+  .ir-instrument {flex:1;min-width:0}
+  #view-replay #ir-symbol {flex:1;min-width:0}
+  #ir-frames {flex:none}
+}
+@container chart (max-width:380px){
+  .ir-toolbar {--tool-gap:3px;padding-inline:4px}
+  #view-replay #ir-venue {max-width:60px}
+  #view-replay #ir-frames button {padding-inline:3px}
+  #view-replay #ir-symbol {font-size:12px;padding-inline:1px}
+  .ir-group {gap:0}
+}
+@container stage (max-width:1080px){
+  #ir-session:not([hidden])~#ir-state {display:none}
+}
+@container stage (max-width:815px){
+  #ir-session {flex:none;margin-left:auto}
+  #ir-dates,#ir-coverage:not(.ir-warning,.ir-aggregate) {display:none}
+  #ir-quote {gap:1px 9px}
+}
+@container stage (max-width:640px){
+  .ir-transport {padding-inline:6px}
+  .ir-seek {gap:2px 6px}
+  #ir-state,.ir-track::before {display:none}
+  #ir-session {flex:1 0 100%;margin:0}
+  #ir-dates {display:block}
+  #ir-quote {font-size:11px}
+  .ir-readout {padding-inline:8px;flex-wrap:wrap;gap:1px}
+  .ir-keys {gap:1px}
+  .ir-track,.ir-playback {gap:6px}
+  #ir-clock {font-size:12px}
+}
+@container stage (max-width:480px){
+  .ir-calendar {width:100%;justify-content:space-between;gap:0}
+  #view-replay .ir-calendar :is(input,select) {padding-inline:1px;min-width:0}
+  #view-replay .ir-calendar button {min-width:23px}
+  #view-replay #ir-date {width:115px}
+  #view-replay #ir-time {width:102px}
+  #ir-dates {font-size:10px}
+  .ir-playback {flex-direction:column-reverse;gap:1px;margin-top:1px}
+  .ir-track {width:100%;flex:auto}
+  .ir-keys {width:100%;justify-content:space-around}
+  #view-replay .ir-keys button {width:35px;min-height:33px}
+}
+@container stage (max-width:380px){
+  #view-replay .ir-calendar :is(input,select) {font-size:11px}
+  #view-replay #ir-zone {max-width:84px}
+  #ir-session {flex-wrap:wrap;gap:2px 6px}
+  #ir-dates {white-space:normal}
+}
+@media(max-width:960px){
+  .ir-body {grid-template-columns:100%;grid-template-rows:100% auto;min-height:490px}
+  .ir-plot {min-height:230px}
+  .ir-study {border:0;border-top:1px solid var(--ir-line);overflow:visible}
+  #ir-stats {grid-template-columns:repeat(4,1fr)}
+}
+@media(max-width:620px){
+  #ir-stats {grid-template-columns:repeat(2,1fr)}
+  #ir-levels {column-gap:18px}
+}
+@media(pointer:coarse){
+  #view-replay .ir-tools button,#view-replay .ir-group button,
+  #view-replay .ir-calendar button,#view-replay #ir-begin {min-height:33px}
+}

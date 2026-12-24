@@ -1,0 +1,463 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>回测研究 · QuantXZeMo</title>
+  <link rel="stylesheet" href="/desk/shell/style.css">
+  <link rel="stylesheet" href="/desk/research/research.css">
+  <link rel="stylesheet" href="/desk/research/intraday-replay.css">
+  <link rel="stylesheet" href="/desk/research/research-layout.css">
+  <link rel="stylesheet" href="/desk/research/research-prints.css">
+  <link rel="stylesheet" href="/desk/research/research-toolbar.css">
+  <link rel="stylesheet" href="/desk/research/follows.css">
+  <script defer src="/desk/session-sync.js"></script>
+  <script defer src="/desk/session.js"></script>
+  <script defer src="/desk/agent-remote.js"></script>
+    <script defer src="/desk/agent.js"></script>
+  <script defer src="/desk/live.js"></script>
+  <script defer src="/desk/sources.js"></script>
+  <script defer src="/desk/evidence.js"></script>
+  <script defer src="/desk/research/live-window.js"></script>
+  <script defer src="/desk/research/intraday-replay.js"></script>
+  <script defer src="/desk/research/research-prints.js"></script>
+  <script defer src="/desk/research/research-orders.js"></script>
+  <script defer src="/desk/research/research-layout.js"></script>
+  <script defer src="/desk/research/basis.js"></script>
+  <script defer src="/desk/research/research-toolbar.js"></script>
+  <script defer src="/desk/research/navigation.js"></script>
+  <script defer src="/desk/research/selection.js"></script>
+  <script defer src="/desk/research/analysis.js"></script>
+  <script defer src="/desk/research/follows.js"></script>
+  <script defer src="/desk/research/research.js"></script>
+  <link rel="apple-touch-icon" href="/quantxzemo.png">
+  <link rel="icon" href="/favicon.ico" type="image/x-icon" sizes="16x16 32x32 48x48 64x64">
+  <link rel="stylesheet" href="/desk/agent.css" />
+    <link rel="stylesheet" href="/desk/agent-remote.css" />
+  <link rel="stylesheet" href="/desk/desk.css">
+</head>
+<body class="research-page">
+  <div class="sidebar-dock">
+    <aside class="workspace-sidebar" aria-label="工作区导航">
+      <div class="sidebar-head">
+        <div class="brand"><img class="brandmark" src="/quantxzemo.png" alt="" width="32" height="32" /><b>Quant<span>XZeMo</span></b></div>
+        <button type="button" class="icon-button" id="nav-close" aria-label="关闭导航">×</button>
+      </div>
+      <nav aria-label="工作区">
+        <a data-desk-route="overview">交易总览</a>
+        <a data-desk-route="run">交易运行</a>
+        <a data-desk-route="strategies">策略工作台</a>
+        <a href="#backtest" aria-current="page">回测研究</a>
+        <a data-desk-route="events">事件情报</a>
+      </nav>
+      <div class="sidebar-account">
+        <button type="button" id="qx-agent-open" class="workspace-user" aria-haspopup="dialog" aria-controls="qx-agent" hidden>
+            <span><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3v5m8-5v5M6 8h12v3a6 6 0 0 1-12 0zm-2 0h16m-8 9v4" /></svg>外部 AI</span>
+            <i aria-hidden="true"></i>
+          </button>
+          <button type="button" id="qx-source-open" class="workspace-user" hidden><span id="qx-source-name">行情源</span><span aria-hidden="true">⌄</span></button>
+        <a id="workspace-user-open" class="workspace-user" data-desk-route="login/backtest"><span id="workspace-user-label">登录工作台</span><span aria-hidden="true">›</span></a>
+        <a class="connect" href="/lab/#trading"><span class="key-icon" aria-hidden="true"></span><span>模拟账本</span></a>
+      </div>
+    </aside>
+  </div>
+  <dialog id="qx-sources" aria-labelledby="qx-sources-title">
+    <div class="dialog-head"><h2 id="qx-sources-title">行情与工作区</h2><form method="dialog"><button class="icon-button" aria-label="关闭行情与工作区">×</button></form></div>
+    <p class="form-note">交易运行、策略指标和回测使用同一行情源。切换后会重新加载当前页面。</p>
+    <label>行情来源<select id="qx-source"></select></label>
+    <label>默认行情平台<select id="qx-source-venue"></select></label>
+    <p id="qx-source-info" class="form-note" role="status"></p>
+    <div class="qx-actions"><button type="button" class="button primary" id="qx-source-confirm">切换行情</button><a class="button secondary" href="/lab/#market">导入行情</a></div>
+    <div class="qx-actions qx-tools"><a class="text-link" href="/lab/#jobs">批量回测</a><a class="text-link" href="/lab/#reports">报告与开仓依据</a><a class="text-link" href="/lab/#trading">模拟账本</a><a class="text-link" href="/lab/#settings">账号设置</a></div>
+    <details class="wallet-details" id="qx-history"><summary>策略与指标版本</summary>
+      <label>配置快照<select id="qx-revisions"></select></label>
+      <div class="qx-actions"><button class="button secondary" id="qx-restore" type="button">恢复此版本</button><span id="qx-revision-note" role="status"></span></div>
+    </details>
+  </dialog>
+  <dialog id="nav-drawer" aria-label="工作区导航"></dialog>
+  <main>
+    <div class="title-row">
+      <div class="page-heading">
+        <button type="button" id="nav-open" aria-label="打开导航" aria-haspopup="dialog" aria-expanded="false" aria-controls="nav-drawer"><span aria-hidden="true">☰</span></button>
+        <h1 id="page-title">回测研究</h1>
+      </div>
+      <nav class="research-tabs" id="research-tabs" aria-label="研究工具">
+        <a href="#replay" data-section="replay" aria-controls="view-replay">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5v14M8 5l12 7-12 7Z"/></svg>日内回放
+        </a>
+        <a href="#records" data-section="records" aria-controls="view-records">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11a9 9 0 1 1 2 7M3 5v6h6M12 7v6l3 2"/></svg>回测记录 <span id="follow-count" hidden></span>
+        </a>
+      </nav>
+      <div id="tester-actions" hidden>
+        <button id="toggle-tester" type="button" aria-expanded="false" aria-controls="view-backtest">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3v18h18M7 15l5-6 4 3 5-7M16 5h5v5"/></svg><span id="tester-label">策略回测</span>
+        </button>
+      </div>
+      <div class="sync" id="research-sync">
+        <time id="updated-clock" title="上次刷新回测记录（北京时间）"></time>
+        <button id="refresh" type="button" aria-label="刷新回测记录" title="刷新回测记录"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 6M20 4v6h-6"/></svg></button>
+      </div>
+    </div>
+    <p id="message" class="notice" role="status" aria-live="polite">正在连接回测服务…</p>
+    <section class="view" id="research-access" aria-labelledby="access-title" hidden>
+      <div class="panel access-panel">
+        <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M4 4v24h24M9 22v-5m6 5V11m6 11v-8m6 8V6"/></svg>
+        <h2 id="access-title">策略回测</h2>
+        <p id="access-description"></p>
+        <div><a class="button primary" data-desk-route="login/backtest">登录工作台</a>
+          <a class="button secondary" href="#replay">打开日内回放</a></div>
+      </div>
+    </section>
+    <section class="view" id="view-records" aria-label="回测记录" hidden>
+      <section id="follow-history" class="panel" aria-labelledby="follow-title" hidden>
+        <header class="panel-head">
+          <h2 id="follow-title"><span class="heading-mark"></span>后台自动回测</h2>
+          <span id="follow-overview"></span>
+        </header>
+        <div id="follow-list"></div>
+      </section>
+      <section class="panel job-history">
+        <div class="panel-head">
+          <h2><span class="heading-mark"></span>回测记录 <small id="history-count"></small></h2>
+          <div class="history-filters">
+            <input type="search" id="history-query" placeholder="搜索策略、合约或日期" aria-label="搜索已加载的记录" autocomplete="off">
+            <select id="history-status" aria-label="任务状态">
+              <option value="">所有状态</option><option value="done">已完成</option>
+              <option value="active">运行中 / 排队中</option><option value="failed">失败</option><option value="cancelled">已取消</option>
+            </select>
+          </div>
+        </div>
+        <div id="history" class="jobs"></div>
+        <button id="more-jobs" type="button" class="button secondary" hidden>加载更早记录</button>
+      </section>
+    </section>
+    <section id="tester-settings" hidden aria-label="回测设置">
+      <form id="research-form" aria-label="策略回测工具栏">
+        <fieldset id="strategy-fields" class="bt-fieldset">
+          <div class="bt-selector">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 16 5-6 4 3 7-9M4 21h16M15 4h5v5"/></svg>
+            <select id="profile" required aria-label="回测策略" title="切换策略自动加载回测"></select>
+            <input id="symbol" type="text" value="ETH_USDT" aria-label="回测合约" title="回测合约" required maxlength="40" pattern="[A-Za-z0-9_]+" autocomplete="off">
+            <small id="symbol-lock" hidden>跟随策略</small>
+          </div>
+          <div class="bt-wallet" role="group" aria-label="本次回测资金和杠杆">
+            <label title="模拟初始资金，仅本次回测生效">
+              <input id="bt-capital" aria-label="模拟初始资金 USDT" type="number" step="any" min="0.00000001" max="1000000000000" list="bt-amounts" placeholder="默认" autocomplete="off">
+              <span>USDT</span>
+            </label>
+            <datalist id="bt-amounts"><option value="100"></option><option value="500"></option><option value="1000"></option><option value="5000"></option><option value="10000"></option></datalist>
+            <label title="模拟杠杆，仅本次回测生效">
+              <input id="bt-leverage" aria-label="模拟杠杆倍数" type="number" step="1" min="1" max="200" list="bt-multiples" placeholder="默认" autocomplete="off">
+              <span>×</span>
+            </label>
+            <datalist id="bt-multiples"><option value="1"></option><option value="5"></option><option value="10"></option><option value="20"></option><option value="50"></option><option value="100"></option><option value="200"></option></datalist>
+          </div>
+          <div class="bt-calendar" role="group" aria-label="回测区间（北京时间）">
+            <small title="起止时间均按北京时间（UTC+8）显示。区间包含起点，不含结束时刻">北京时间</small>
+            <div class="bt-instant" id="start-field" title="开始时间（北京时间）">
+              <input id="start" type="date" required aria-label="开始日期（北京时间）" aria-describedby="date-range">
+              <input id="start-clock" type="time" step="60" value="00:00" required aria-label="开始时间（北京时间）" aria-describedby="date-range">
+            </div>
+            <span aria-hidden="true">→</span>
+            <div class="bt-instant" id="end-field" title="结束时间（北京时间），不含该时刻">
+              <input id="end" type="date" required aria-label="结束日期（北京时间）" aria-describedby="date-range">
+              <input id="end-clock" type="time" step="60" value="00:00" required aria-label="结束时间（北京时间）" aria-describedby="date-range">
+            </div>
+            <button type="button" id="bt-period" class="bt-icon" aria-label="快捷区间" title="选择区间、开启后台自动回测或使用回放日" aria-expanded="false" aria-controls="bt-period-menu">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14v15H5zM8 3v4m8-4v4M5 10h14M9 14h2m2 0h2m-6 3h2"/></svg>
+            </button>
+          </div>
+        </fieldset>
+        <div class="bt-toolbar-actions">
+          <button type="submit" id="submit" disabled>运行回测</button>
+          <button type="submit" id="fresh" class="bt-icon" hidden aria-label="重新计算" title="忽略已存报告，按当前配置重新计算"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 6M20 4v6h-6"/></svg></button>
+          <button type="button" id="bt-more" class="bt-icon" aria-label="更多回测设置" title="回测假设与行情状态" aria-expanded="false" aria-controls="tester-config">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h4m4 0h10M3 12h11m4 0h3M3 19h1m4 0h13"/><circle cx="9" cy="5" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="6" cy="19" r="2"/></svg>
+          </button>
+          <output id="bt-auto" aria-live="polite">自动匹配</output>
+        </div>
+        <div id="bt-period-menu" class="bt-flyout" hidden>
+          <strong>回测区间 · 北京时间</strong>
+          <p id="bt-period-bounds" class="form-note"></p>
+          <div id="bt-period-presets" class="presets" role="group" aria-label="从结束时间往前选取区间">
+            <button type="button" class="text-link" data-minutes="60">1 小时</button>
+            <button type="button" class="text-link" data-days="1">1 天</button>
+            <button type="button" class="text-link" data-days="7">7 天</button>
+            <button type="button" class="text-link" data-days="14">14 天</button>
+            <button type="button" class="text-link" data-days="30">30 天</button>
+            <button type="button" class="text-link" data-days="45">45 天</button>
+            <button type="button" class="text-link" data-days="60">60 天</button>
+            <button type="button" class="text-link" data-days="90">90 天</button>
+            <button type="button" class="text-link" data-days="180">180 天</button>
+            <button type="button" class="text-link" data-years="1">1 年</button>
+            <button type="button" class="text-link" data-years="2">2 年</button>
+            <button type="button" class="text-link" data-years="4">4 年</button>
+            <button type="button" class="text-link" id="bt-all-history" data-all="true">全部历史</button>
+            <button type="button" class="text-link" id="bt-model-start" data-model-start="true" hidden>从校准起点</button>
+          </div>
+          <button type="button" id="follow-end" aria-pressed="false">开启后台自动回测</button>
+          <p class="form-note" id="follow-note">固定首次起点，每次收盘只计算新行情。关闭网页后继续，可在回测记录中暂停。</p>
+          <div class="bt-period-actions">
+            <button type="button" class="text-link" id="recent-live">重置为近 7 天</button>
+            <button type="button" class="text-link" id="reset-dates">策略默认</button>
+            <button type="button" class="text-link" id="use-chart-day" title="带入回放合约和图表所选时区的整日区间，按北京时间显示">使用回放日</button>
+          </div>
+          <p class="form-note">默认从最新收盘倒推。编辑起止时间或在图上框选可固定区间，选区向外对齐到采样周期。</p>
+
+        </div>
+        <div id="tester-config" class="bt-flyout" hidden>
+          <header><strong>更多设置</strong><small id="settings-caption">北京时间</small></header>
+          <label id="research-win-rate-field" hidden>本次回测的凯利净胜率 <small>% · 可选</small>
+                <input id="research-win-rate" type="number" min="0" max="100" step="any" placeholder="留空使用历史净胜率" disabled>
+                <small class="field-hint">初始值取自所选策略。填 90 按假设胜率 90% 调整张数，留空使用历史净胜率。修改仅用于本次回测。</small>
+              </label>
+          <label id="qx-basis-field" hidden>凯利样本
+            <select id="qx-basis" aria-label="凯利样本" disabled></select>
+            <small class="field-hint" id="qx-basis-hint"></small>
+          </label>
+          <label>策略采样周期<select id="bt-sampling" aria-label="策略采样周期">
+            <option value="10">10 秒</option><option value="60">1 分钟</option><option value="300">5 分钟</option>
+          </select></label><p id="bt-origin" class="form-note"></p>
+          <p id="hint" class="form-note"></p>
+          <button type="button" class="text-link" id="bt-reset">恢复策略资金与杠杆</button>
+          <a class="text-link" data-desk-route="strategies">管理策略 ↗</a>
+        </div>
+      </form>
+      <div class="bt-notices">
+        <span id="date-range"></span>
+        <span id="chart-sync-note" role="status"></span>
+      </div>
+    </section>
+    <div id="workstation">
+    <section id="view-replay" class="view" hidden aria-label="日内回放与回撤研究">
+      <form class="ir-toolbar" id="ir-market">
+        <div class="ir-market-tools">
+          <div class="ir-instrument">
+            <select id="ir-venue" aria-label="行情平台"><option value="gate">Gate</option><option value="bitget">Bitget</option><option value="okx">OKX</option><option value="binance">Binance</option></select>
+            <datalist id="ir-symbol-catalog"></datalist>
+            <input type="search" id="ir-symbol" list="ir-symbol-catalog" required maxlength="100" autocomplete="off" aria-label="回放合约">
+          </div>
+          <div id="ir-frames" class="ir-group" role="group" aria-label="回放周期">
+            <button type="button" value="10s" title="Gate 10 秒 K 线">10秒</button>
+            <button type="button" value="1m">1分</button><button type="button" value="5m">5分</button>
+            <button type="button" value="15m">15分</button><button type="button" value="30m">30分</button><button type="button" value="1h">1小时</button>
+          </div>
+        </div>
+        <div class="ir-plot-tools">
+          <div class="ir-tools" role="group" aria-label="选点与绘图">
+            <button type="button" id="ir-pick" aria-label="选起点" aria-description="点选一根已显示的 K 线作为回放起点">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 22V4c6-5 10 5 16 0v11c-6 5-10-5-16 0"/></svg>
+            </button>
+            <button type="button" id="ir-range" aria-label="选区间" aria-description="拖选 K 线按所选区间回测，包含末根。选区向外对齐到采样周期">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h5v5H3zM16 16h5v5h-5zM11 5.5h2m3 0h2.5V8m0 3v2M5.5 11v2m0 3v2.5H8m3 0h2"/></svg>
+            </button>
+            <button type="button" id="ir-fib" aria-label="斐波那契回撤" aria-description="选择两个高低点绘制回撤线">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 4h19m-19 5h16m-16 5h13m-13 6h19M4 20 20 4"/></svg>
+            </button>
+            <button type="button" id="ir-clear" aria-label="清除绘图" aria-description="清除区间和斐波那契线">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 13 10-10a1.5 1.5 0 0 1 2 0l6 6a1.5 1.5 0 0 1 0 2l-9 9H8l-5-5a1.5 1.5 0 0 1 0-2ZM8 8l8 8m-4 4h10"/></svg>
+            </button>
+          </div>
+          <div class="ir-tools" role="group" aria-label="图表叠加">
+            <button type="button" id="ir-ma" aria-label="均线 MA20" aria-pressed="true" aria-description="最近 20 根连续收盘均线">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 16c4 0 5-8 8-8s3 5 6 4 3-4 6-7M2 20c7 0 10-6 20-5"/></svg>
+            </button>
+            <button type="button" id="layer-toggle" aria-label="订单标记" aria-description="显示或隐藏回测成交标记" aria-pressed="true" hidden>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="eye-off" d="M3 3l18 18"/></svg>
+            </button>
+          </div>
+          <div class="ir-tools" role="group" aria-label="图表视图">
+            <button type="button" id="ir-out" aria-label="缩小图表"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>
+            <button type="button" id="ir-in" aria-label="放大图表"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg></button>
+            <button type="button" id="ir-fit" aria-label="适配图表" aria-description="适配已播放区间">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4v16M21 4v16M6 12h12m-9-3-3 3 3 3m6-6 3 3-3 3"/></svg>
+            </button>
+            <button type="button" id="ir-expand" aria-label="专注模式" aria-pressed="false" aria-description="展开图表，按 Esc 还原">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6"/><path d="M10 4v6H4m16 0h-6V4m0 16v-6h6M4 14h6v6"/></svg>
+            </button>
+          </div>
+        </div>
+      </form>
+      <div class="ir-body">
+        <section class="ir-stage" aria-label="K 线、成交量与价格回撤">
+          <div class="ir-readout">
+            <button type="button" id="ir-live" hidden aria-pressed="false" title="回到最新行情">回到最新</button>
+            <div id="ir-quote" aria-live="off"></div>
+            <span id="ir-coverage" role="status"></span>
+          </div>
+          <div class="ir-plot">
+            <canvas id="ir-chart" tabindex="0" aria-describedby="ir-order-tip" aria-label="日内 K 线。空格播放或暂停，左右键逐根回放，滚轮缩放，拖动平移。"></canvas>
+            <p id="ir-empty" role="status"></p>
+            <div id="ir-order-tip" role="tooltip" hidden></div>
+            <div id="ir-hint" hidden></div>
+          </div>
+          <div class="ir-transport">
+            <div class="ir-seek">
+              <div class="ir-calendar" role="group" aria-label="跳转日期与时间">
+                <button type="button" id="ir-yesterday" aria-label="前一天" title="前一天"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg></button>
+                <input id="ir-date" form="ir-market" type="date" min="2018-01-01" required aria-label="回放日期">
+                <button type="button" id="ir-tomorrow" aria-label="后一天" title="后一天"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button>
+                <input id="ir-time" type="time" aria-label="跳至 K 线开盘时间" title="跳至 K 线开盘时间">
+                <select id="ir-zone" aria-label="回放时区"><option value="8" title="北京时间（UTC+8）">北京时间</option><option value="0">UTC</option></select>
+                <button type="submit" id="ir-reload" form="ir-market" aria-label="加载行情" title="加载所选日期已收盘的 K 线">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 6M20 4v6h-6"/></svg>
+                </button>
+              </div>
+              <div id="ir-session" hidden>
+                <div class="ir-group" role="group" aria-label="回放范围">
+                  <button id="ir-browse" aria-pressed="false" title="自由浏览整个回测区间，拖动图表自动补载两侧行情">全区间</button>
+                  <button id="ir-whole" aria-pressed="false" title="只显示播放时刻前已收盘的 K 线，可连续跨日播放">区间回放</button>
+                  <button id="ir-single" aria-pressed="true">单日</button>
+                </div>
+                <button id="ir-begin" aria-label="区间起点" title="跳到整个回测区间的第一根 K 线"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5v14m16-13-7 6 7 6m-8-12-7 6 7 6"/></svg></button>
+                <span id="ir-dates"></span>
+              </div>
+              <small id="ir-state" role="status"></small>
+            </div>
+            <div class="ir-playback">
+              <div class="ir-keys" role="group" aria-label="回放控制">
+                <button id="ir-reset" title="返回起点 (Home)" aria-label="返回回放起点">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10a8 8 0 1 1 2 8M4 4v6h6"/></svg>
+                </button>
+                <button id="ir-back" title="上一根 (←)" aria-label="上一根"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5v14M19 5 9 12l10 7Z"/></svg></button>
+                <button id="ir-play" aria-label="播放" title="播放或暂停 (空格)">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4v16l13-8Z"/><path d="M6 5h3v14H6ZM15 5h3v14h-3Z"/></svg>
+                </button>
+                <button id="ir-next" title="下一根 (→)" aria-label="下一根"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 5v14M5 5l10 7-10 7Z"/></svg></button>
+                <button id="ir-end" aria-label="看全天" title="显示当日全部已收盘 K 线 (End)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 5v14M4 6l7 6-7 6m8-12 7 6-7 6"/></svg></button>
+                <select id="ir-speed" aria-label="播放速度" title="1× 每秒一根"><option>0.25×</option><option>0.5×</option><option selected>1×</option><option>2×</option><option>4×</option><option>8×</option><option>16×</option><option>32×</option><option>64×</option></select>
+              </div>
+              <div class="ir-track">
+                <span id="ir-clock">—</span>
+                <input id="ir-progress" type="hidden" value="1">
+                <span id="ir-count"></span>
+              </div>
+            </div>
+          </div>
+        </section>
+        <aside class="ir-study" aria-label="价格回撤研究">
+          <header><h2>回撤研究</h2>
+            <select id="ir-basis" aria-label="价格回撤口径"><option value="close">收盘价</option><option value="low">盘中低点</option></select>
+          </header>
+          <div id="ir-period"></div>
+          <dl id="ir-stats"></dl>
+          <div id="ir-detail"></div>
+          <section id="ir-fib-panel" hidden>
+            <header><h3>斐波那契回撤</h3>
+              <button id="ir-reverse" aria-label="反向" title="反向"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8h17l-4-4M21 16H4l4 4"/></svg></button>
+              <button id="ir-remove" aria-label="移除斐波那契线" title="移除斐波那契线"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/></svg></button>
+            </header>
+            <div id="ir-levels"></div>
+          </section>
+          <header class="ir-list-tools"><h3>回撤区间</h3>
+            <select id="ir-min" aria-label="最低回撤幅度"><option value="0">全部</option><option value="0.1">≥ 0.1%</option><option value="0.5">≥ 0.5%</option><option value="1">≥ 1%</option><option value="2">≥ 2%</option></select>
+            <button id="ir-export" aria-label="导出回撤区间" title="导出筛选后的回撤区间 CSV"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg></button>
+          </header>
+          <div class="ir-row ir-heading"><span>峰值</span><span>谷底</span><span>回撤 ↓</span><span>收复</span></div>
+          <div id="ir-list" aria-label="按回撤深度排序"></div>
+          <p id="ir-note"></p>
+        </aside>
+      </div>
+    </section>
+
+    <section class="view" id="view-backtest" aria-label="策略回测" hidden>
+      <div id="tester-login" hidden>
+        <h2>策略回测</h2>
+        <p>登录工作台后，可在图表旁运行回测，查看模拟成交和策略回撤。</p>
+        <a class="button primary" data-desk-route="login/backtest">登录工作台</a>
+      </div>
+      <div class="research-grid" id="tester-body">
+        <section class="panel bt-result" id="report-panel" aria-label="回测报告">
+          <div id="bt-summary" hidden></div>
+          <section id="follow-strip" aria-label="自动回测状态" hidden></section>
+          <div class="panel-head" id="report-head">
+            <h2><span class="heading-mark"></span>回测报告</h2>
+            <div id="report-tabs" class="report-tabs" role="group" aria-label="报告内容" hidden>
+              <button type="button" data-report="orders" aria-label="回测订单" aria-controls="report-orders">订单</button>
+              <button type="button" data-report="evidence" aria-label="开仓依据">依据</button>
+              <button type="button" data-report="metrics">绩效</button>
+              <button type="button" data-report="drawdown">回撤</button>
+              <button type="button" data-report="data">导出</button>
+            </div>
+            <span id="status" class="micro-tag" aria-live="polite">待运行</span>
+          </div>
+          <div id="result" class="result-content"></div>
+          <section id="report-orders" aria-label="回测订单明细" hidden>
+            <section id="print-view" aria-label="Gate 逐笔成交" hidden>
+              <div class="print-bar">
+                <button type="button" id="print-back">‹ 返回订单</button>
+                <strong>逐笔成交</strong>
+                <button type="button" id="print-anchor" title="回到模拟成交时刻">定位订单</button>
+              </div>
+              <p id="print-order"></p>
+              <div class="print-bar">
+                <span id="print-caption"></span>
+                <div class="print-buttons">
+                  <button type="button" id="print-prev" title="上一笔" aria-label="上一笔市场成交">❮</button>
+                  <button type="button" id="print-play" title="逐笔播放">▶</button>
+                  <button type="button" id="print-next" title="下一笔" aria-label="下一笔市场成交">❯</button>
+                </div>
+              </div>
+              <p id="print-message" role="status"></p>
+              <div class="print-row print-labels">
+                <span>时间</span><span>方向</span><span>价格</span><span>数量</span>
+              </div>
+              <div id="print-list" tabindex="0" aria-label="逐笔列表，上下键逐笔查看">
+                <div id="print-strip"></div>
+              </div>
+              <p class="print-note">Gate 市场逐笔 · 数量单位为张，方向为主动买卖。模拟成交仅作时间对照。</p>
+            </section>
+            <div class="order-tools">
+              <select id="order-scope" aria-label="订单范围">
+                <option id="order-window" value="played">已播放窗口</option>
+                <option value="all">完整报告</option>
+              </select>
+              <select id="order-side" aria-label="仓位方向">
+                <option value="">全部方向</option>
+                <option value="long">多仓</option>
+                <option value="short">空仓</option>
+              </select>
+              <span class="order-step">
+                <button type="button" id="first-order" title="定位报告中首笔匹配成交">首笔</button>
+                <button type="button" id="prev-order" aria-label="上一笔成交" title="跳至上一笔成交">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg>
+                </button>
+                <button type="button" id="next-order" aria-label="下一笔成交" title="前进到下一笔成交">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg>
+                </button>
+              </span>
+            </div>
+            <p id="order-context"></p>
+            <p id="order-message" role="status"></p>
+            <div id="order-detail" hidden></div>
+            <div class="order-row order-labels">
+              <span>交易</span>
+              <button type="button" id="order-sort" title="按退出时间排序">进入 / 退出 ↓</button>
+              <span title="累计入场数量及杠杆">数量</span>
+              <span class="order-value" title="累计入场名义金额 USDT">金额</span>
+              <span title="总盈亏 USDT，百分比按累计入场名义金额计算">总盈亏</span>
+            </div>
+            <div id="order-list" aria-label="交易清单"></div>
+            <div id="order-pages" hidden>
+              <button type="button" id="order-page-back" aria-label="上一页订单" title="上一页订单">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m11 6-6 6 6 6m7-12-6 6 6 6"/></svg>
+              </button>
+              <span id="order-page"></span>
+              <button type="button" id="order-page-next" aria-label="下一页订单" title="下一页订单">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 6 6-6 6m7-12 6 6-6 6"/></svg>
+              </button>
+            </div>
+            <p id="order-note"></p>
+          </section>
+          <button type="button" class="button secondary" id="cancel" hidden>取消本次回测</button>
+        </section>
+      </div>
+    </section>
+    </div>
+    <footer><span class="footer-brand">QuantXZeMo</span><span>多平台 · USDT 永续</span><span class="footer-local">本地量化工作区</span></footer>
+  </main>
+  <script defer src="/desk/research/bridge.js"></script>
+</body>
+</html>

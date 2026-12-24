@@ -1,0 +1,153 @@
+# 工作台接口
+
+静态工作台和 `GET /health` 公开。以下路径以 `/api` 开头。注册与登录成功后，服务端通过 HttpOnly Cookie `qx_session` 维持 12 小时的登录状态。其他受保护请求使用同一 Cookie。所有写请求须带 `X-QuantXZeMo: 1`，浏览器还需同源。已登录请求可带 `X-Quant-Workspace` 检测其他标签页是否切换工作区。工作区由服务端会话确定。
+
+请求和响应主要为 JSON。账号相关请求体上限 4 KiB，其他接口上限 16 MiB，资产文档上限 512 KiB。
+
+| 方法及相对路径 | 内容 |
+|---|---|
+| GET /auth/options | 当前浏览器能否在注册时关联本机旧工作区 |
+| POST /auth/register、/auth/login | 传 username、password，成功后返回账号信息并设置会话。仅桌面升级注册可选 import_local=true |
+| GET /me | 当前账号、个人及当前工作区、所有者、editor 或 viewer 权限 |
+| POST /auth/logout | 注销当前会话 |
+| POST /auth/password | 传 current 和 next，成功后全部会话失效 |
+| GET、POST /auth/spaces | 列出可进入的工作区，或传 workspace 切换 |
+| GET、POST、DELETE /auth/shares | 列出本人的只读访问者，或传 username 添加和撤销 |
+| GET /templates | 四个可直接运行的合成样例任务 |
+| POST /validate | 编译原生策略，返回节点数量、预热及额外周期 |
+| POST /check-job | 编译并校验任务及归档。查询参数 normalize=true 时校验策略、任务结构和样本来源，填齐可选字段，不读取主行情归档 |
+| POST /import | 解析允许的策略格式和转换说明 |
+| POST /preview | 传 indicators、bars、interval_secs，返回逐点指标值，最多 2,000 根 |
+| GET /assets | 当前工作区草稿和最新发布版本 |
+| GET /assets/{kind}/{id}/versions | 最近 500 个版本 |
+| GET、PUT /assets/{kind}/{id} | 查询或保存。可选 draft=true 指定草稿，读取可指定 revision |
+| DELETE /assets/{kind}/{id}?draft=true&revision=N | 只删除匹配版本的草稿 |
+| GET /market | 分开列出 shared 和 private 归档 |
+| POST /market | 传 instrument、interval_secs 和 bars，写私有归档 |
+| GET /market/{id}?limit=500&before=T | 截止 T 之前的行情，升序返回，最多 2,000 根 |
+| GET /events?from=T1&to=T2 | 按首次可见时间取闭区间内的公共事件，最多 10,000 条 |
+| POST /jobs | 传 job、可选 source_revision 和 resume_from。接收后返回 202 及 id |
+| POST /scans | 传 job、grid，全部校验后入队并返回 batch 和 ids |
+| GET /jobs?before=ID | 每次最多 100 条任务。省略 before 从最新开始，用上一页最后一条 ID 向前翻页 |
+| GET、DELETE /jobs/{id} | 查询任务或取消排队中、运行中的任务 |
+| GET /jobs/{id}/files/{file} | 下载输入或指定报告文件 |
+| GET /jobs/{id}/basis | 提取当前工作区已完成回测的累计平仓统计及匹配条件摘要 |
+| GET /execution | 当前工作区模拟账本视图 |
+| POST /execution | 传 job_id，校验已完成报告后按原快照模拟回放，同一任务复用同一账本 |
+
+`kind` 支持 strategy、indicators 和 model。PUT 传入 `{"base":0,"name":"示例","content":{}}` 这样的结构，将 content 换为完整策略、指标数组或模型对象。新建时 base=0，更新时使用上次返回的 revision。草稿和发布版本各有独立修订号，冲突返回 409。发布版本只追加。只读授权可编译、导入预览、查看和下载，不能保存、删除或提交任务。
+
+策略的 content 可为纯策略或完整任务。网页发布时使用完整任务。任务提交若指定 source_revision，纯策略版本须匹配所有策略参数，完整任务版本还须匹配合约、成本和输入数据。改过的配置可以不带 source_revision 直接提交为独立运行快照。工作区私有归档在发布、提交和备份时均会核验。
+
+## 软件更新
+
+登录后 `GET /api/software` 读取程序、页面和缓存的发行版本。`POST /api/software` 传 `{"action":"check"}` 查询签名清单，传 `{"action":"install","version":"x.y.z"}` 安装已经检查过的版本。安装限本机便携版的首个所有者。服务端固定下载来源，拒绝任意 URL、无效签名和降级。
+
+## 交易工作台
+
+本节的相对路径使用 `/api/desk` 前缀，沿用上文的登录和工作区。行情请求头 `X-Quant-Tape` 取 `public`（默认）、`sample` 或本工作区可访问的归档标识。平台名为 `gate`、`bitget`、`okx`、`binance`。时间戳是 UTC 秒。浏览器把回测日期控件的北京时间转换为 UTC 日期、分钟或秒字符串再提交。
+
+| 方法与路径 | 约定 |
+|---|---|
+| GET /profiles | 当前策略库、指标、分组和 revision，可加 revision 查询旧版 |
+| POST /profiles/save | revision、profile，可传 create_only。/profiles/a3/save 为相同入口 |
+| POST /profiles/activate、/profiles/delete | revision、id。/profiles/a3/delete 为删除别名 |
+| GET /profiles/versions | 最近 100 个版本及内置版本 0 |
+| POST /profiles/restore | revision、target，将原版本内容存成新版本 |
+| POST /indicators/save | revision、indicator_catalog、factor_groups，可带 renames 映射 |
+| POST /indicator-series | indicator_library、interval、bars，可选 offset。每根为 [开盘秒,开,高,低,收,量] |
+| GET /symbols、/overview | 合约列表、当前工作区总览 |
+| GET /terminal/candles、/terminal/overview | symbol、exchange、interval，按 before、after 等请求图表窗口 |
+| GET /terminal/live | symbol、exchange、interval，返回同源认证的 SSE 盘中行情。仅 public 与 sample 可用，归档不订阅 |
+| GET /terminal/prices、/terminal/prints | 行情价格片段、逐笔明细。平台和数据源须支持所选粒度 |
+| POST /terminal/signals、/terminal/preview | 传 profile、symbol、exchange 等参数，计算图表信号或仓位预览，不向账户写入成交 |
+| GET /events、POST /events/refresh | 读取事件与资讯、刷新公开资讯 |
+| POST /event-study | 使用历史事件因子做分时间段研究 |
+| POST /range | 按策略、合约、平台和采样解析全部可用历史。与 /backtest 共用策略参数，返回 UTC 起止边界，不生成回测 |
+| POST /backtest | 传已保存的 strategy_id 和 revision，或一份 profile 草稿，另传 symbol、start、end、exchange、sample_seconds、research_settings。all_history 为 true 时由服务端计算开始时刻，lookup_only 只查报告，prefer_existing 优先复用 |
+| POST /follow | 传 /backtest 的策略和区间参数，显式启动后台自动回测。仅支持 public 和 sample，不能传 lookup_only=true。返回任务状态，id 为首轮报告编号 |
+| GET /follows | 列出当前工作区持续更新和暂停的任务，列表字段 follows。只读，不会创建任务 |
+| GET /follow?id=ID | 返回 follow。首轮完成后另含动态结果 job，job.follow_id 等于 ID，job.id 固定这次读取的收盘时刻，供依据分页查询 |
+| POST /follow/control | 传 id 和 action。pause 暂停续算，resume 沿用原进度，首轮失败或取消后重试会返回新的 id。save 返回固定回测报告 id |
+| GET /jobs?offset=0 | 每页 8 条，列表字段 research_jobs |
+| GET /job/status?id=ID、/job?id=ID | 分别返回轻量进度和完整报告，工作台的完成状态为 done。result.replacements 列明跨平台补行情的交易所、合约、UTC 秒区间、采样与根数。直接任务的 /job 返回策略快照，状态为 direct |
+| GET /job/evidence?id=ID&before=N | 从信号序号 N 往前读取至多 100 条，下一次用返回的 before，0 表示已到起点 |
+| GET /job/signals?id=ID&start=T1&end=T2 | 从报告提取已记录的图表标记。按收盘秒 T1 < ts ≤ T2 查询，单次不超过 31 天及 50,000 个候选，包含方向、判断、价格和委托标记 |
+| POST /jobs/cancel、/jobs/delete | 传 id。删除将已结束的记录从工作台隐藏，正在运行或待对账的任务所引用的依据不可移除 |
+| GET /accounts | 当前工作区的账户和 runner_online。owner_confirmation 表示当前所有者可核对实盘任务，不代表已授权。live_enabled 是旧部署标记，不作为启动依据。密钥和凭据引用不返回 |
+| POST /accounts/save | label、exchange、environment。编辑须带 id、revision。外部凭据只接受对应环境的 credentials 对象，包含 key、secret 和平台要求的 passphrase |
+| POST /accounts/remove、/accounts/verify | id、revision。核验会调用外部账户接口 |
+| POST /runner/preview | 传 strategy_id、revision、symbol、sample_seconds、source（public 或 sample），可选 evaluation_ms（20 或 200，仅用于公开盘中策略），读取已保存策略的参数，不读取私有账户 |
+| POST /runner/prepare | 从报告启动传 job_id，直接运行传 direct 对象（字段同 preview），另传 targets。每户传 account_id、revision，可加 initial_usdt、leverage、max_notional_usdt、fixed_notional_usdt。返回每户的 job_id。直接启动的编号以 direct- 开头，绑定账户版本，使用该编号启动时必须传对应账户和 follow=true。本步不启动交易 |
+| POST /runner/review | 所有者核对实盘时提交 targets，每项为 account_id、revision、job_id、follow。返回 180 秒内一次有效的 review_id，绑定当前登录会话和完整目标列表，此时没有交易任务 |
+| POST /runner/start、/runner/batch | 单户传 job_id、account_id、revision、follow，批量时包在 targets 数组。未指定账户的单户请求使用本地模拟。外部账户要求核验与确认。主网实盘必须走 batch，携带 review_id，无需输入逐户确认文字，任一项不匹配则整批不启动 |
+| GET /runners | 以 task_id 选中运行任务，也可按 job_id 定位。direct_runs 提供直接任务的策略和账户摘要。reports 中的 matches_current 表示报告策略快照与当前库中的同编号策略是否相同。before 查看更早流水。同一报告可以对应多个任务，推荐使用 task_id |
+| POST /runner/stop | 传 task_id、generation，避免过时页面停止重启后的任务。外部账户进入待对账 |
+| POST /runner/remove | 传 task_id、generation。只允许所有者移除当前代次的 stopped 任务。历史执行流水不变 |
+| POST /runner/reconcile | 传 task_id、generation 和人工核对确认。服务端重新核对账户身份、空仓和挂单 |
+
+**回测任务** 接受 UTC 日期、分钟或秒，需与所选采样周期对齐。成功后先返回任务编号，轮询 `GET /api/desk/job/status?id=...` 即可，不必保持提交连接。工作区中未完成的同一请求会返回同一编号。`market.phase` 在准备期间为 `waiting`、`checking`、`loading` 或 `writing`，提交完整输入快照后为空。`market.reused` 与 `market.fetched` 分别为复用和新增的主行情根数。计算阶段用 `completed_bars`、`total_bars` 读取进度。旧记录可能没有 `market`。
+
+**后台自动回测** 首次按请求区间生成或匹配一份普通回测。后续固定 `start`，只追加从 `cursor` 到下一个可用收盘的行情。`initial_end` 为初次请求的终点，`cursor` 和 `next_at` 为 UTC 秒，`cursor` 在首轮完成前为空。`last_count` 是最近一次续算根数，`added` 是首轮之后累计新增根数，不包含预热。`enabled` 表示允许续算，`ready` 表示首份报告可用。`phase` 可为首轮任务阶段、`following`、`updating`、`retry`、`paused`、`failed` 或 `cancelled`。重试期间可读取 `error` 和 `failures`。
+
+普通 `/backtest` 和旧的 `rolling_snapshot` 请求都不会开启持续更新。自动任务使用提交时的策略和参数快照。每个工作区最多开启 32 个。动态报告不提供可交易的归档编号。需要导出或引用固定报告时，传 `{"id":"首轮编号","action":"save"}`，再用返回值查询 `/job/status`。尚无新增行情时返回首轮编号。移除首轮记录之前要暂停续算。
+
+**图表订阅** 通过带 `X-Quant-Workspace`、`X-Quant-Tape` 的 GET 获取 `text/event-stream`。事件字段为 `symbol`、`exchange`、`source`、`interval`、`step`、`as_of`、`forming`、`mode` 和 `bar`。时间为 UTC 秒，`bar.ts` 是图表开盘时间。`mode` 取 `ws`、`rest` 或 `sample`。收到同一开盘时间的更新应覆盖末根。事件流不保证逐笔送达，重连或换周期时从 `/terminal/candles` 补读已收盘部分，不能用最后一次推送代替确认值。连接定期断开以重新检查会话。
+
+**本地模拟示例**。先读取策略库的当前 revision。以下示例假设内置策略库尚未修改，所有行情请求都带 `X-Quant-Tape: sample`。向 `POST /api/desk/backtest` 提交
+
+```json
+{
+  "strategy_id": "A3-1", "revision": 0, "exchange": "gate",
+  "symbol": "ETH_USDT", "sample_seconds": 60,
+  "start": "2026-10-01T00:00", "end": "2026-10-02T00:00",
+  "research_settings": { "initial_usdt": 500 }
+}
+```
+
+取返回的 id，等待状态 done。向 `POST /api/desk/accounts/save` 传 `{"exchange":"gate","environment":"paper","label":"本地验证"}`。用返回的账户 id、revision 和报告编号准备本地回放，按下面的结构替换值。
+
+```json
+{
+  "job_id": "原回测编号",
+  "targets": [
+    { "account_id": "本地模拟账户编号", "revision": 1, "initial_usdt": 500 }
+  ]
+}
+```
+
+等 `/runner/prepare` 返回的每个 job_id 对应的回测完成，核对逐户参数。调用 `/runner/batch` 时，targets 每项只保留 account_id、revision、该户的 job_id 和 `"follow":false`。返回的 id 是任务编号，generation 是当前启动代次。用这两项定位和停止任务。可直接在[运行页](workbench.md)完成同一流程。
+
+## 原生任务请求示例
+
+先在网页注册。下例在发布目录运行，交互输入用户名和密码，用临时 Cookie 容器登录，向本机提交样例并退出会话。也可直接在网页操作。
+
+```python
+import getpass, http.cookiejar, json, pathlib, urllib.request
+
+opener = urllib.request.build_opener(
+    urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar())
+)
+
+def post(path, payload):
+    req = urllib.request.Request(
+        'http://127.0.0.1:8787/api/' + path,
+        headers={'X-QuantXZeMo': '1', 'Content-Type': 'application/json'},
+        data=json.dumps(payload).encode()
+    )
+    with opener.open(req, timeout=30) as response:
+        return json.loads(response.read() or b'null')
+
+post('auth/login', {'username': input('用户名 '), 'password': getpass.getpass('密码 ')})
+try:
+    job = json.loads(pathlib.Path('examples/rising.json').read_bytes())
+    print(post('jobs', {'job': job}))
+finally:
+    post('auth/logout', {})
+```
+
+历史样本凯利和结算凯利任务须带 `basis`，使用样本回测的 `GET /jobs/{id}/basis` 原始结果。服务端验证来源和内容。新报告的 `summary.json` 通过 `basis_source` 标明来源，`preview.json` 在信号中给出 `estimate.closed` 及 `estimate.share`。后者为 0–1 的比例，样本不满足条件时为 null。
+
+任务状态为 queued、running、completed、failed 或 cancelled。单独的 `job.json` 从任务接收后即可下载。报告正式发布后还可下载 `manifest.json`、`summary.json`、`preview.json`、`checkpoint.json` 和 `trades.parquet`、`equity.parquet`、`orders.parquet`、`signals.parquet`、`cancelled.parquet`。工作台报告还包含 `evidence.parquet`，记录逐条依据。多周期信号的 `evidence.qualification` 保存候选时刻、价格、ATR、`setup` 条件输入与 `confirmation` 确认结果。额外加仓信号不要求回踩，确认结果可为空。普通方向信号无此字段。大文件使用流式下载。校验报告时需保持原始文件名和全部文件。
+
+401 表示缺少或失效的授权，403 表示权限或同源校验失败，404 表示目标不可见，409 表示版本或用户名冲突，429 表示账号请求过于频繁或已有模拟回放在运行。输入错误主要使用 400、413、422，服务端异常使用 500。客户端应同时接受 JSON 的 error 字段和框架返回的纯文本格式错误。

@@ -1,0 +1,170 @@
+/* The middle grid track occupies no space. Both panels share the scrollbar. */
+.replay-workspace #workstation.with-tester[data-fold] {
+  --rail:0px;
+  grid-template-columns:minmax(0,1fr) var(--rail) var(--tester-width,clamp(320px,25%,420px));
+  grid-template-rows:auto;
+  overflow:hidden auto;
+  align-items:start;
+  scrollbar-width:thin;
+}
+#workstation[data-fold] #view-backtest {
+  container:tester / inline-size;
+  overflow:visible;
+  min-height:100%;
+  border:0;
+}
+#workstation[data-fold] #view-replay:not(.ir-expanded) {
+  position:sticky;
+  top:min(0px,calc(var(--study-height) - 520px));
+  height:max(520px,var(--study-height));
+}
+#workstation.with-tester #view-replay:not(.ir-expanded) .ir-body {
+  min-height:0;
+  grid-template-rows:minmax(0,1fr);
+}
+#workstation.with-tester #view-replay .ir-plot {min-height:210px}
+#workstation.with-tester #view-replay .ir-stage {min-height:0}
+.replay-workspace #workstation.with-tester[data-fold=chart] {grid-template-columns:var(--rail) minmax(0,1fr)}
+.replay-workspace #workstation.with-tester[data-fold=tester] {grid-template-columns:minmax(0,1fr) var(--rail)}
+#workstation[data-fold=chart] #view-replay:not(.ir-expanded),
+#workstation[data-fold=tester] #view-backtest {display:none}
+
+#research-divider {
+  position:sticky;
+  top:0;
+  height:var(--study-height);
+  min-width:0;
+  z-index:2;
+  user-select:none;
+}
+.divider-grip {
+  position:absolute;
+  inset-block:0;
+  left:-7px;
+  width:14px;
+  display:grid;
+  place-items:center;
+  cursor:col-resize;
+  touch-action:none;
+  color:#9aada2;
+  -webkit-tap-highlight-color:transparent;
+}
+/* A small visible grip with a continuous hit area along the shared edge. */
+.divider-grip::before,.divider-grip::after {content:"";grid-area:1/1;border-radius:12px}
+.divider-grip::before {
+  box-sizing:border-box;width:12px;height:36px;
+  border:1px solid #3a4b42;background:#1b2822;
+  box-shadow:0 1px 4px #0004;
+}
+.divider-grip::after {width:3px;height:3px;background:currentColor;box-shadow:0 -6px,0 6px}
+.divider-grip:is(:hover,:focus-visible),#workstation[data-dragging] .divider-grip {color:var(--lime)}
+.divider-grip:is(:hover,:focus-visible)::before,#workstation[data-dragging] .divider-grip::before {
+  background:#283922;border-color:#718c50;
+}
+#workstation[data-fold=chart] .divider-grip {left:0;cursor:e-resize}
+#workstation[data-fold=tester] .divider-grip {left:-14px;cursor:w-resize}
+.divider-grip:focus-visible {outline:none}
+.divider-grip:focus-visible::before {outline:2px solid var(--lime);outline-offset:1px}
+/* Leave space for the end of a price label beside the folded grip. */
+@media(min-width:901px){
+  #workstation[data-fold=tester] .ir-plot {margin-inline-end:10px}
+}
+/* Follow the pointer right up to the edge. Clip instead of squeezing
+   form controls or the chart into unusably narrow columns mid-gesture. */
+.replay-workspace #workstation.with-tester[data-dragging][data-fold=none] {
+  grid-template-columns:minmax(0,1fr) 0 var(--drag-width);
+}
+#workstation[data-dragging] {cursor:col-resize;user-select:none}
+#workstation[data-dragging] :is(#view-replay,#view-backtest) {overflow:clip}
+#workstation[data-dragging] :is(.ir-toolbar,.ir-body) {min-width:490px}
+#workstation[data-dragging] :is(#tester-body,#tester-login) {min-width:320px}
+
+/* Resolve density against the panel itself, including when a pane is folded. */
+@container tester (max-width:365px){
+  #tester-config .replay-dates {gap:6px}
+  #tester-config input[type=date] {padding-inline:5px;font-size:12px}
+  #tester-config .presets {gap:6px 9px}
+  #report-orders .order-tools {gap:4px}
+  #report-orders .order-tools select {padding-inline:3px}
+  #report-orders .order-row {gap:3px;font-size:11px}
+}
+@container orders (min-width:355px){
+  .order-row {grid-template-columns:48px 102px minmax(0,1fr) minmax(0,1fr)}
+  .order-times .order-seconds {display:inline}
+  .order-fill {grid-template-columns:47px 65px repeat(3,minmax(0,1fr)) 13px;gap:6px;padding-inline:8px}
+  .order-fill .order-year,#order-detail .order-year {display:inline}
+}
+@container orders (min-width:475px){
+  .order-row {grid-template-columns:54px 110px repeat(3,minmax(0,1fr));gap:8px}
+  .order-row .order-value,.order-fill > :nth-child(5) {display:block}
+  .order-times time,.order-times time + time {font-size:12px}
+  .order-fill {grid-template-columns:52px 74px repeat(4,minmax(0,1fr)) 16px;font-size:12px}
+  .order-fill small {font-size:11px}
+}
+@container orders (min-width:610px){
+  .order-row {grid-template-columns:68px 145px repeat(3,minmax(0,1fr));padding-right:12px}
+  .order-times .order-year {display:inline}
+  .order-row:not(.order-labels) {font-size:13px}
+  .order-fill {padding-inline:16px;gap:10px}
+}
+@container tester (min-width:530px){
+  #report-panel .result-metrics {grid-template-columns:repeat(3,minmax(0,1fr))}
+  #report-panel .dd-stats {grid-template-columns:repeat(4,minmax(0,1fr))}
+  #report-panel .dd-detail :is(time,b,small),#report-panel .job-row small {font-size:12px}
+  #report-panel .dd-plot {height:clamp(180px,25vh,320px)}
+  #report-panel .equity-chart .dd-plot {height:clamp(205px,30vh,350px)}
+}
+@container tester (min-width:760px){
+  #report-panel .result-metrics {grid-template-columns:repeat(4,minmax(0,1fr))}
+  #report-panel .result-metrics b {font-size:19px}
+  #report-panel .dd-stats b {font-size:18px}
+  #report-panel .result-content h3 {font-size:15px}
+}
+@container tester (min-width:1050px){
+  #tester-body {max-width:1640px;margin:auto}
+}
+
+/* On narrow screens keep the same actions above a full-width stacked view. */
+@media(max-width:900px){
+  .replay-workspace #workstation.with-tester[data-fold] {
+    --rail:36px;
+    grid-template-columns:minmax(0,1fr);
+    grid-template-rows:var(--rail) minmax(max(540px,calc(var(--study-height) - var(--rail))),auto) auto;
+  }
+  .replay-workspace #workstation.with-tester[data-fold=chart] {grid-template-rows:var(--rail) auto}
+  #workstation[data-fold] #view-replay:not(.ir-expanded) {position:static;height:100%;scroll-margin-top:var(--rail)}
+  #workstation.with-tester #view-replay:not(.ir-expanded) .ir-body {min-height:auto;grid-template-rows:auto}
+  #workstation[data-fold] #view-backtest {scroll-margin-top:var(--rail)}
+  #research-divider {
+    grid-row:1;
+    height:var(--rail);
+    display:flex;
+    align-items:center;
+    justify-content:space-evenly;
+    gap:6px;
+    padding:3px 6px;
+    background:#101713;
+  }
+  #research-divider button {
+    flex:1;
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    color:#a8b9af;
+    background:#17201c;
+    border-radius:5px;
+    font-size:12px;
+    gap:6px;
+    min-width:0;
+    min-height:30px;
+    padding:4px;
+    white-space:nowrap;
+  }
+  #research-divider button[aria-expanded=false] {color:var(--lime)}
+  #research-divider svg {
+    width:16px;height:16px;stroke:currentColor;stroke-width:1.7;fill:none;
+    stroke-linecap:round;stroke-linejoin:round;
+  }
+  #research-divider button[aria-expanded=true] svg {transform:rotate(90deg)}
+  #research-divider button[aria-expanded=false] svg {transform:rotate(-90deg)}
+}

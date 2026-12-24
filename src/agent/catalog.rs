@@ -1,0 +1,284 @@
+//! Edit the same profiles the workbench can validate and persist. Paths are
+//! confined to a single profile, never the catalog, workspace or filesystem.
+use super::Context;
+use crate::{
+    domain::{fingerprint, valid_id},
+    workbench::{
+        catalog::{Catalog, Group, LibraryUpdate},
+        profile,
+        replay::Settings,
+    },
+};
+use anyhow::{Context as _, Result, ensure};
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+#[derive(Deserialize, JsonSchema, Default)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Search {
+    /// 策略 ID、名称或合约的子串，忽略英文大小写。
+    filter: Option<String>,
+    #[serde(default)]
+    offset: usize,
+}
+
+pub(super) fn symbol(p: &Value) -> &str {
+    p["rules"]["contract"]
+        .as_str()
+        .or_else(|| p["execution_modules"]["context"]["contract"].as_str())
+        .unwrap_or("ETH_USDT")
+}
+fn brief(p: &Value) -> Value {
+    let rules = &p["rules"];
+    let kind = if rules.is_object() {
+        "factor"
+    } else if p["execution_modules"].is_object() {
+        "staged"
+    } else {
+        "score"
+    };
+    json!({"id":p["id"],"name":p["name"],"kind":kind,"symbol":symbol(p),"minutes":rules["minutes"],"hedge":rules["hedge"]})
+}
+pub(super) async fn list(ctx: &Context<'_>, q: Search) -> Result<Value> {
+    let c = Catalog::load(ctx.db, ctx.access(), None).await?;
+    let query = q.filter.unwrap_or_default().to_lowercase();
+    let mut rows = Vec::new();
+    for p in c
+        .factor_profiles
+        .iter()
+        .chain(&c.managed_profiles)
+        .chain(&c.profiles)
+    {
+        if p["id"] == "baseline"
+            || p["a1_full"].is_object()
+            || (p["execution_modules"].is_object() && p["execution_modules"]["context"].is_null())
+        {
+            continue;
+        }
+        if ["id", "name"].iter().any(|key| {
+            p[key]
+                .as_str()
+                .is_some_and(|v| v.to_lowercase().contains(&query))
+        }) || symbol(p).to_lowercase().contains(&query)
+        {
+            rows.push(brief(p));
+        }
+    }
+    Ok(
+        json!({"revision":c.revision,"active":c.active["id"],"total":rows.len(),"offset":q.offset,
+        "strategies":rows.into_iter().skip(q.offset).take(40).collect::<Vec<_>>()}),
+    )
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Read {
+    pub strategy_id: String,
+    /// 省略读取最新版，0 表示内置模板。
+    pub revision: Option<u64>,
+    /// 可只读取一部分，例如 /rules/risk 或 /execution_modules。
+    path: Option<String>,
+}
+
+pub(super) async fn get(ctx: &Context<'_>, q: Read) -> Result<Value> {
+    let c = Catalog::load(ctx.db, ctx.access(), q.revision).await?;
+    let p = c.find(&q.strategy_id).context("当前版本没有该策略")?;
+    let path = q.path.unwrap_or_default();
+    let content = p.pointer(&path).context("指定的策略字段不存在")?;
+    ensure!(
+        serde_json::to_vec(content)?.len() <= 64000,
+        "配置较大，请通过 path 分段读取"
+    );
+    Ok(
+        json!({"revision":c.revision,"strategy_id":q.strategy_id,"fingerprint":fingerprint(p)?,
+        "path":path,"profile":content}),
+    )
+}
+
+pub(super) async fn versions(ctx: &Context<'_>, _: super::Empty) -> Result<Value> {
+    let rows:Vec<(i64,String,i64)>=sqlx::query_as("SELECT revision,changed,created FROM desk_versions WHERE workspace=? ORDER BY revision DESC LIMIT 30")
+        .bind(&ctx.access().workspace).fetch_all(&ctx.db.app).await?;
+    let versions:Vec<_>=rows.into_iter().map(|(revision,changed,created)|json!({"revision":revision,"changed":changed,"created":created})).collect();
+    Ok(json!({"versions":versions,"factory_revision":0}))
+}
+
+/// Replace existing fields only. Whole groups, indicator arrays and full
+/// rules may be replaced; this deliberately rejects typos and identity edits.
+pub(super) type Changes = BTreeMap<String, Value>;
+pub(super) fn edit(base: &Value, changes: &Changes) -> Result<Value> {
+    ensure!(changes.len() <= 64, "一次最多调整 64 个字段");
+    let mut p = base.clone();
+    for (path, value) in changes {
+        ensure!(
+            path.starts_with('/')
+                && path.len() <= 256
+                && !matches!(path.as_str(), "/id" | "/name" | "/rules/format"),
+            "请用策略字段的 JSON Pointer 路径，ID 与名称通过另存参数设置"
+        );
+        for (pos, _) in path.match_indices('/').skip(1) {
+            ensure!(
+                !changes.contains_key(&path[..pos]),
+                "不能同时覆盖父字段及其子字段"
+            );
+        }
+        let field = p
+            .pointer_mut(path)
+            .with_context(|| format!("策略字段不存在 {path}"))?;
+        *field = value.clone();
+    }
+    ensure!(serde_json::to_vec(&p)?.len() <= 262144, "策略超过 256 KiB");
+    Ok(p)
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Draft {
+    pub strategy_id: String,
+    /// 当前策略库的 revision。旧版本不能覆盖新修改。
+    revision: u64,
+    /// 可选，以历史版本为模板恢复单条策略，其他策略保持不变。
+    source_revision: Option<u64>,
+    /// 要保存的新 ID，省略时只可校验。更新原 ID 还需显式指定 replace。
+    target_id: Option<String>,
+    name: Option<String>,
+    /// 键是已存在的 JSON Pointer，如 /rules/leverage，值保留原类型。文本公式为字符串。
+    #[serde(default)]
+    changes: Changes,
+    #[serde(default)]
+    replace: bool,
+}
+
+async fn draft(ctx: &Context<'_>, q: Draft, save: bool) -> Result<Value> {
+    let mut c = Catalog::load(ctx.db, ctx.access(), None).await?;
+    ensure!(
+        c.revision == q.revision,
+        "策略库版本已更新，请重新读取后调整"
+    );
+    let source = if let Some(v) = q.source_revision {
+        Some(Catalog::load(ctx.db, ctx.access(), Some(v)).await?)
+    } else {
+        None
+    };
+    let base = source
+        .as_ref()
+        .unwrap_or(&c)
+        .find(&q.strategy_id)
+        .context("未找到模板策略")?;
+    let mut p = edit(base, &q.changes)?;
+    let id = q.target_id.as_ref().unwrap_or(&q.strategy_id);
+    ensure!(
+        valid_id(id) && id.len() <= 48 && id != "baseline",
+        "策略 ID 无效"
+    );
+    ensure!(!save || q.target_id.is_some(), "保存时须给出 target_id");
+    ensure!(
+        !q.replace || id == &q.strategy_id,
+        "只能明确更新同一策略，不能覆盖其他策略"
+    );
+    p["id"] = json!(id);
+    if let Some(name) = q.name {
+        p["name"] = json!(name)
+    } else if id != &q.strategy_id {
+        p["name"] = json!(id)
+    }
+    let before = c.find(id).map(fingerprint).transpose()?;
+    let after = fingerprint(&p)?;
+    let will_write = save && before.as_ref() != Some(&after);
+    let (plan, sim) = profile::compile(&p, symbol(&p), &Settings::default())?;
+    c.put(p.clone(), save && !q.replace && will_write)?;
+    let revision = if will_write {
+        c.commit(
+            ctx.db,
+            ctx.access(),
+            q.revision,
+            format!("AI 保存策略 {id}"),
+        )
+        .await?
+        .context("策略库已变化，请重新读取策略")?
+        .revision
+    } else {
+        q.revision
+    };
+    Ok(
+        json!({"strategy":brief(&p),"revision":revision,"valid":true,"saved":save,"changed":will_write,
+        "fields":q.changes.keys().collect::<Vec<_>>(),"previous_fingerprint":before,"fingerprint":after,
+        "period_seconds":plan.strategy.period_secs,"warmup_seconds":plan.warmup_secs,"capital":sim.capital,
+        "leverage":plan.strategy.leverage,"position_mode":if plan.strategy.hedge{"hedge"}else{"one_way"},
+        "sizing":plan.strategy.sizing,"max_notional_usdt":plan.strategy.risk.max_notional_usdt}),
+    )
+}
+pub(super) async fn check(ctx: &Context<'_>, q: Draft) -> Result<Value> {
+    draft(ctx, q, false).await
+}
+pub(super) async fn save(ctx: &Context<'_>, q: Draft) -> Result<Value> {
+    draft(ctx, q, true).await
+}
+
+pub(super) async fn indicators(ctx: &Context<'_>, q: Search) -> Result<Value> {
+    let c = Catalog::load(ctx.db, ctx.access(), None).await?;
+    let query = q.filter.unwrap_or_default().to_lowercase();
+    let rows: Vec<_> = c
+        .indicator_catalog
+        .iter()
+        .filter(|v| {
+            [&v.id, &v.name, &v.expression]
+                .iter()
+                .any(|s| s.to_lowercase().contains(&query))
+        })
+        .collect();
+    Ok(
+        json!({"revision":c.revision,"total":rows.len(),"offset":q.offset,"indicators":rows.into_iter().skip(q.offset).take(30).collect::<Vec<_>>()}),
+    )
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Indicator {
+    revision: u64,
+    id: String,
+    name: String,
+    expression: String,
+    /// price 叠加到价格图，separate 绘制在独立窗格。
+    pane: String,
+    /// 已存在的指标需要显式标明更新。系统会校验引用它的策略。
+    #[serde(default)]
+    replace: bool,
+}
+pub(super) async fn save_indicator(ctx: &Context<'_>, q: Indicator) -> Result<Value> {
+    let mut c = Catalog::load(ctx.db, ctx.access(), None).await?;
+    ensure!(q.revision == c.revision, "指标库已更新，请重新读取");
+    let data = json!({"id":q.id,"name":q.name,"expression":q.expression,"pane":q.pane});
+    let def = serde_json::from_value(data)?;
+    let mut defs = c.indicator_catalog.clone();
+    let mut groups = c.factor_groups.clone();
+    if let Some(pos) = defs.iter().position(|d| d.id == q.id) {
+        ensure!(q.replace, "已存在该指标，请使用新 ID 或明确更新");
+        defs[pos] = def;
+    } else {
+        ensure!(!q.replace, "找不到要更新的指标");
+        groups.push(Group {
+            id: q.id.clone(),
+            name: q.name,
+            kind: "custom".into(),
+            outputs: vec![q.id.clone()],
+        });
+        defs.push(def);
+    }
+    c.library(LibraryUpdate {
+        indicator_catalog: defs,
+        factor_groups: groups,
+        renames: Default::default(),
+    })?;
+    let c = c
+        .commit(
+            ctx.db,
+            ctx.access(),
+            q.revision,
+            format!("AI 保存指标 {}", q.id),
+        )
+        .await?
+        .context("指标库版本冲突")?;
+    Ok(json!({"revision":c.revision,"indicator":q.id,"saved":true}))
+}

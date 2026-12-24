@@ -1,0 +1,285 @@
+//! A launch points at a frozen strategy or a completed workspace report.
+//! Durable task state is separate from the immutable report and the ledger.
+use super::{
+    quotes,
+    replay::{Research, check_range},
+    report,
+    tape::{self, Source},
+    ticks::{CLOSE_LAG_MS, Clock, Event},
+};
+use crate::{
+    backtest,
+    config::Job,
+    storage::{Store, read_json},
+    trading::Trader,
+    workspace::Access,
+};
+use anyhow::{Context, Result, ensure};
+use serde::Serialize;
+use std::time::Duration;
+use tokio::time::sleep;
+
+#[derive(Clone, sqlx::FromRow, Serialize)]
+pub struct Task {
+    pub id: String,
+    pub account_id: String,
+    pub symbol: String,
+    pub remote: bool,
+    pub direct: bool,
+    #[sqlx(rename = "source_id")]
+    pub job_id: String,
+    pub workspace: String,
+    pub generation: i64,
+    pub state: String,
+    pub follow: bool,
+    pub touched: i64,
+    pub error: Option<String>,
+}
+
+pub async fn list(db: &Store, a: &Access) -> Result<Vec<Task>> {
+    Ok(sqlx::query_as(
+        "SELECT t.* FROM desk_tasks t LEFT JOIN desk_runs d ON t.job_id=d.job_id AND t.workspace=d.workspace WHERE t.workspace=? AND (t.direct OR d.hidden=0)
+         AND NOT EXISTS(SELECT 1 FROM desk_removed_tasks h WHERE h.task_id=t.id AND h.generation=t.generation AND t.state='stopped')
+         ORDER BY (state IN ('starting','running','reconcile')) DESC,touched DESC,t.rowid DESC LIMIT 200",
+    )
+    .bind(&a.workspace)
+    .fetch_all(&db.app)
+    .await?)
+}
+
+impl Task {
+    pub(crate) async fn current(&self, db: &Store) -> Result<bool> {
+        if db.root.join("TRADING_DISABLED").try_exists()? {
+            return Ok(false);
+        }
+        Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM desk_tasks WHERE id=? AND workspace=? AND generation=? AND state IN ('starting','running'))")
+            .bind(&self.id).bind(&self.workspace).bind(self.generation).fetch_one(&db.app).await?)
+    }
+    pub(crate) async fn status(
+        &self,
+        db: &Store,
+        state: &str,
+        error: Option<String>,
+    ) -> Result<bool> {
+        let _guard = db.execution_guard().await?;
+        let state = if state == "failed"
+            && sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM desk_dispatch WHERE task_id=?)",
+            )
+            .bind(&self.id)
+            .fetch_one(&db.app)
+            .await?
+        {
+            "reconcile"
+        } else {
+            state
+        };
+        let changed=sqlx::query("UPDATE desk_tasks SET touched=unixepoch(),state=?,error=? WHERE workspace=? AND id=? AND generation=? AND state IN ('starting','running')")
+            .bind(state).bind(error).bind(&self.workspace).bind(&self.id).bind(self.generation).execute(&db.app).await?;
+        Ok(changed.rows_affected() == 1)
+    }
+    pub(super) async fn run(&self, db: &Store) -> Result<()> {
+        if self.remote {
+            let _lease = super::connected::lock(db, &self.account_id)?;
+            if !self.current(db).await? {
+                return Ok(());
+            }
+            // Do not cancel a network request in flight. A stop invalidates
+            // the next launchable intent but lets a received fill be protected.
+            return self.execute(db).await;
+        }
+        // Poll also while preparing a long history. Dropping the replay rolls
+        // back its uncommitted batch; the next run verifies the durable prefix.
+        let stopped = async {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                if !self.current(db).await? {
+                    return Ok(());
+                }
+            }
+        };
+        tokio::select! {done=self.execute(db)=>done,done=stopped=>done}
+    }
+    async fn report_job(&self, db: &Store, a: &Access) -> Result<(Research, Job)> {
+        let path = db
+            .report_path(a, &self.job_id)
+            .await?
+            .context("回测依据已失效")?;
+        let metadata: String = sqlx::query_scalar(
+            "SELECT metadata FROM desk_runs WHERE workspace=? AND job_id=? AND hidden=0",
+        )
+        .bind(&self.workspace)
+        .bind(&self.job_id)
+        .fetch_one(&db.app)
+        .await?;
+        let run: Research = report::decode(&metadata)?;
+        let job: Job = tokio::task::spawn_blocking(move || {
+            backtest::verify(&path)?;
+            read_json(&path.join("job.json"))
+        })
+        .await??;
+        db.check_basis(a, &job).await?;
+        Ok((run, job))
+    }
+
+    async fn execute(&self, db: &Store) -> Result<()> {
+        let a = Access {
+            workspace: self.workspace.clone(),
+            role: "editor".into(),
+        };
+        let account =
+            super::accounts::Account::find(&mut *db.app.acquire().await?, &a, &self.account_id)
+                .await?;
+        ensure!(
+            self.remote == (account.environment != "paper"),
+            "账户交易环境已变更"
+        );
+        let (run, job) = if self.direct {
+            super::direct::start_job(db, &a, self, &account).await?
+        } else {
+            self.report_job(db, &a).await?
+        };
+        if !self.current(db).await? {
+            return Ok(());
+        }
+        ensure!(
+            job.instrument.exchange == account.exchange && job.instrument.symbol == self.symbol,
+            "账户平台或合约与任务不符"
+        );
+        let name = format!("desk-{}", self.id);
+        if account.environment != "paper" {
+            return super::connected::run(db, self, &a, account, job, run).await;
+        }
+        let trader = Trader::open(db, &self.workspace, &name, &job, false, false).await?;
+        if !self.current(db).await? {
+            return Ok(());
+        }
+        if !self.follow {
+            let outcome = trader.run(&job, None).await?;
+            let summary = db
+                .job(&a, &self.job_id)
+                .await?
+                .and_then(|r| r.summary)
+                .context("缺少回测摘要")?;
+            ensure!(
+                outcome.cash == summary.cash
+                    && outcome.fills == summary.fills
+                    && outcome.long_lots == summary.long_lots
+                    && outcome.short_lots == summary.short_lots,
+                "模拟账本与回测摘要不一致"
+            );
+            self.status(db, "finished", None).await?;
+            return Ok(());
+        }
+        let source = Source::open(db, &a, &run.source)?;
+        let mut stream = trader.into_stream(job, run.until).await?;
+        let step = i64::from(stream.job().data.interval_secs);
+        let mut clock = Clock::new(&stream.job().instrument, &run, &stream.job().strategy)?;
+        let mut notice = clock.notice(stream.last());
+        if !self
+            .status(db, "running", notice.map(str::to_owned))
+            .await?
+        {
+            return Ok(());
+        }
+        let mut tries = 0u64;
+        let mut checked = tokio::time::Instant::now();
+        loop {
+            let cursor = stream.last();
+            let event = clock.next(cursor).await?;
+            if checked.elapsed() >= Duration::from_millis(500) || matches!(event, Event::Close) {
+                if !self.current(db).await? {
+                    return Ok(());
+                }
+                let current = clock.notice(cursor);
+                if tries == 0 && current != notice {
+                    notice = current;
+                    if !self
+                        .status(db, "running", notice.map(str::to_owned))
+                        .await?
+                    {
+                        return Ok(());
+                    }
+                }
+                checked = tokio::time::Instant::now();
+            }
+            match event {
+                Event::Check => continue,
+                Event::Price(bar, ms) => {
+                    stream.trade(bar, ms).await?;
+                    continue;
+                }
+                Event::Close => {}
+            }
+            let now = (chrono::Utc::now().timestamp_millis() - CLOSE_LAG_MS) / 1000;
+            let end = (now / step * step).min(cursor + 1800 * step);
+            if cursor >= end {
+                continue;
+            }
+            let job = stream.job();
+            let input = async {
+                let linked =
+                    super::cross::collect(&source, &job.instrument, &job.strategy, cursor, end);
+                let primary = async {
+                    match source {
+                        Source::Sample => {
+                            Ok(tape::sample(&run.symbol, cursor, end, step as u32).collect())
+                        }
+                        Source::Public if end == cursor + step => {
+                            quotes::closed(&job.instrument, step as u32, cursor)
+                                .await
+                                .map(|b| vec![b])
+                        }
+                        Source::Public => {
+                            quotes::bars(&job.instrument, step as u32, cursor, end).await
+                        }
+                        Source::File { .. } => anyhow::bail!("固定归档不能跟随"),
+                    }
+                };
+                let (bars, rows) = tokio::try_join!(primary, linked)?;
+                check_range(&bars, step as u32, cursor, end)?;
+                Ok::<_, anyhow::Error>((bars, rows))
+            }
+            .await;
+            let bars = match input {
+                Ok((bars, rows)) => {
+                    stream.set_cross(rows);
+                    bars
+                }
+                Err(e) if e.is::<quotes::Unpublished>() || quotes::temporary(&e) || tries < 3 => {
+                    tries += 1;
+                    if !self
+                        .status(
+                            db,
+                            "running",
+                            Some(format!(
+                                "等待行情补齐，进度保留在 {}，第 {tries} 次重试。{e:#}",
+                                super::replay::readable(cursor)
+                            )),
+                        )
+                        .await?
+                    {
+                        return Ok(());
+                    }
+                    sleep(Duration::from_secs((2 * tries).min(30))).await;
+                    continue;
+                }
+                Err(e) => return Err(e.context("行情缺口未恢复，停止推进")),
+            };
+            for chunk in bars.chunks(256) {
+                if !self.current(db).await? {
+                    return Ok(());
+                }
+                stream.append(chunk).await?;
+            }
+            tries = 0;
+            notice = clock.notice(stream.last());
+            if !self
+                .status(db, "running", notice.map(str::to_owned))
+                .await?
+            {
+                return Ok(());
+            }
+        }
+    }
+}

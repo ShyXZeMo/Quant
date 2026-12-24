@@ -1,0 +1,317 @@
+//! Live commands are available only through the owner plugin's signed channel.
+use super::{
+    Context, Empty, Reply,
+    confirmation::{authorize, enabled},
+};
+use crate::workbench::{
+    accounts::{self, Account, Target},
+    assignments::{self, Allocation, Prepare, Start},
+    connected,
+    consent::Review,
+    direct::{self, Direct},
+    paper::{self, Task},
+    supervisor,
+};
+use anyhow::{Context as _, Result, ensure};
+
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::HashSet;
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Launch {
+    strategy_id: String,
+    /// 策略库版本。
+    revision: u64,
+    symbol: String,
+    /// 本地模拟允许 sample 或 public，交易所只允许 public。
+    source: String,
+    /// 基础 K 线。秒数不影响盘中成交推送频率。
+    sample_seconds: u32,
+    /// 公开成交盘中策略评估间隔。默认 200，用户明确要求才设为 20 毫秒。收盘策略忽略此项。
+    evaluation_ms: Option<u32>,
+    /// 账户 ID、账户 revision 与各自参数。实盘务必明确填写 initial_usdt、leverage 及 max_notional_usdt。
+    targets: Vec<Allocation>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Stop {
+    task_id: String,
+    generation: i64,
+}
+
+fn task_view(t: &Task) -> Value {
+    json!({"task_id":t.id,"account_id":t.account_id,"source_id":t.job_id,"generation":t.generation,"state":t.state,"symbol":t.symbol,"follow":t.follow,"updated":t.touched})
+}
+
+type TaskInfo = (
+    String,
+    String,
+    i64,
+    String,
+    String,
+    String,
+    Option<String>,
+    i64,
+);
+pub(super) async fn status(ctx: &Context<'_>, _: Empty) -> Result<Value> {
+    let runner = supervisor::status(ctx.db).await?;
+    let accounts:Vec<_>=accounts::list(ctx.db,ctx.access()).await?.into_iter().map(|a|{
+        let snapshot=a.snapshot.as_deref();
+        json!({"account_id":a.id,"label":a.label,"exchange":a.exchange,"environment":a.environment,
+            "revision":a.revision,"checked_at":snapshot.map(|s|&s["checked_at"]),"mode":snapshot.map(|s|&s["mode"])})
+    }).collect();
+    let tasks:Vec<TaskInfo>=sqlx::query_as(
+        "SELECT t.id,t.account_id,t.generation,t.symbol,t.state,t.source_id,
+            json_extract(coalesce(d.metadata,r.metadata),'$.profile.id'),t.touched
+         FROM desk_tasks t LEFT JOIN desk_direct d ON d.id=t.direct_id AND t.workspace=d.workspace
+         LEFT JOIN desk_runs r ON r.job_id=t.job_id AND t.workspace=r.workspace
+         WHERE t.workspace=? AND (t.direct OR r.hidden=0)
+         ORDER BY (t.state IN ('starting','running','reconcile')) DESC,t.touched DESC,t.rowid DESC LIMIT 50")
+        .bind(&ctx.access().workspace).fetch_all(&ctx.db.app).await?;
+    let runs:Vec<_>=tasks.into_iter().map(|(id,account,generation,symbol,state,source,strategy,updated)|
+        json!({"task_id":id,"account_id":account,"generation":generation,"symbol":symbol,"state":state,"source_id":source,"strategy_id":strategy,"updated":updated})).collect();
+    Ok(
+        json!({"accounts":accounts,"tasks":runs,"runner_online":runner.online,"owner_confirmation":runner.owner_confirmation}),
+    )
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PaperAccount {
+    exchange: String,
+    label: String,
+}
+pub(super) async fn create(ctx: &Context<'_>, q: PaperAccount) -> Result<Value> {
+    let a = accounts::save(
+        ctx.db,
+        ctx.access(),
+        accounts::Edit {
+            exchange: q.exchange.parse()?,
+            environment: "paper".into(),
+            label: q.label,
+            credentials: None,
+            id: None,
+            revision: None,
+        },
+    )
+    .await?;
+    Ok(
+        json!({"account_id":a.id,"revision":a.revision,"exchange":a.exchange,"environment":"paper","label":a.label}),
+    )
+}
+
+pub(super) async fn paper(ctx: &Context<'_>, q: Launch) -> Result<Reply> {
+    launch(ctx, q, "paper").await
+}
+pub(super) async fn demo(ctx: &Context<'_>, q: Launch) -> Result<Reply> {
+    launch(ctx, q, "demo").await
+}
+pub(super) async fn live(ctx: &Context<'_>, q: Launch) -> Result<Reply> {
+    launch(ctx, q, "live").await
+}
+
+fn label(account: &Account) -> String {
+    // Never interpolate a display name into an approval as Markdown, a
+    // control instruction or a line break. Show the stable identity as well.
+    let label: String = account
+        .label
+        .chars()
+        .filter(|c| c.is_alphanumeric() || " -_".contains(*c))
+        .take(36)
+        .collect();
+    format!("{} · {} · ID {}", account.exchange, label, account.id)
+}
+
+async fn launch(ctx: &Context<'_>, q: Launch, environment: &str) -> Result<Reply> {
+    let live = environment == "live";
+    let remote = environment != "paper";
+    ensure!(!live || enabled(ctx), "请使用已绑定本人实盘权限的新版插件");
+    ensure!(
+        (1..=16).contains(&q.targets.len()),
+        "每批指定 1 至 16 个账户"
+    );
+    ensure!(!remote || q.source == "public", "交易所账户只使用公开行情");
+    let runner = supervisor::status(ctx.db).await?;
+    ensure!(runner.online, "执行端离线或已禁用");
+    ensure!(!live || runner.owner_confirmation, "当前执行端不允许实盘");
+    let direct = Direct {
+        strategy_id: q.strategy_id.clone(),
+        revision: q.revision,
+        symbol: q.symbol.clone(),
+        sample_seconds: q.sample_seconds,
+        evaluation_ms: q.evaluation_ms,
+        source: q.source,
+    };
+    let run = direct.clone().resolve(ctx.db, ctx.access()).await?;
+    let (plan, sim) = run.compile()?;
+    direct::supported(&plan.strategy)?;
+    if remote && let Some(reason) = connected::strategy_block(&plan.strategy) {
+        anyhow::bail!("{reason}")
+    }
+    let mut unique = HashSet::new();
+    let mut lines = Vec::new();
+    let mut con = ctx.db.app.acquire().await?;
+    for t in &q.targets {
+        ensure!(unique.insert(&t.account_id), "账户不能重复");
+        let a = Account::find(&mut con, ctx.access(), &t.account_id).await?;
+        ensure!(
+            a.environment == environment && a.revision == t.revision,
+            "账户环境或版本不匹配，请重新查看账户列表"
+        );
+        ensure!(
+            !live
+                || t.initial_usdt.is_some()
+                    && t.leverage.is_some()
+                    && t.max_notional_usdt.is_some(),
+            "实盘请逐户明确分配资金、杠杆和名义金额上限"
+        );
+        let mut variant = run.clone();
+        t.apply(&mut variant, &plan.strategy, &sim);
+        let (p, s) = variant.compile()?;
+        if live {
+            let fixed = t
+                .fixed_notional_usdt
+                .map(|n| format!("，每笔固定 {n} USDT"))
+                .unwrap_or_default();
+            lines.push(format!(
+                "{}\n分配 {} USDT，{} 倍杠杆，名义上限 {} USDT{fixed}",
+                label(&a),
+                s.capital,
+                p.strategy.leverage,
+                p.strategy.risk.max_notional_usdt.context("实盘需要上限")?
+            ));
+        }
+    }
+    drop(con);
+    if live {
+        let mode = if plan.strategy.hedge {
+            "双向"
+        } else {
+            "单向"
+        };
+        if let Some(challenge)=authorize(ctx,format!("启动主网实盘，将使用真实资金自动下单\n策略 {} · 版本 {} · {} · {} · {} 秒采样\n{}\n仅本次指令有效。",
+            q.strategy_id,q.revision,q.symbol,mode,q.sample_seconds,lines.join("\n"))).await? {return Ok(Reply::Challenge(challenge))}
+    }
+    if remote {
+        for t in &q.targets {
+            ctx.grant.current(ctx.db).await?;
+            connected::verify(
+                ctx.db,
+                ctx.access(),
+                &Target {
+                    id: t.account_id.clone(),
+                    revision: t.revision,
+                },
+            )
+            .await
+            .map_err(|_| anyhow::anyhow!("交易所账户核验失败，未启动。请检查工作台上的账户状态"))?;
+        }
+    }
+    let prepared = assignments::prepare(
+        ctx.db,
+        ctx.access(),
+        Prepare {
+            job_id: None,
+            direct: Some(direct),
+            targets: q.targets,
+        },
+    )
+    .await?;
+    let mut targets: Vec<_> = prepared
+        .into_iter()
+        .map(|row| Start {
+            account_id: Some(row.account_id),
+            job_id: row.job_id,
+            revision: Some(row.revision),
+            follow: true,
+            confirmation: None,
+        })
+        .collect();
+    // A fresh local session nonce binds the reviewed snapshot to this call.
+    // It is never sent to either the model or the browser.
+    let review = if live {
+        let nonce = accounts::uid();
+        let id = Review::issue(ctx.db, ctx.access(), &nonce, &targets).await?;
+        Some(Review::from_request(&nonce, &id, ctx.access(), &targets)?)
+    } else {
+        None
+    };
+    if remote && !live {
+        for t in &mut targets {
+            t.confirmation = Some(connected::confirmation(
+                live,
+                t.account_id.as_deref().context("缺少账户")?,
+                &t.job_id,
+            ));
+        }
+    }
+    ctx.grant.current(ctx.db).await?;
+    ensure!(
+        ctx.request.is_none_or(|r| !r.client.ct.is_cancelled()),
+        "本次请求已取消"
+    );
+    let tasks = assignments::launch_reviewed(ctx.db, ctx.access(), targets, review).await?;
+    Ok(Reply::Complete(
+        json!({"environment":environment,"strategy_id":q.strategy_id,"revision":q.revision,"tasks":tasks.iter().map(task_view).collect::<Vec<_>>()}),
+    ))
+}
+
+pub(super) async fn paper_stop(ctx: &Context<'_>, q: Stop) -> Result<Reply> {
+    stop(ctx, q, "paper").await
+}
+pub(super) async fn demo_stop(ctx: &Context<'_>, q: Stop) -> Result<Reply> {
+    stop(ctx, q, "demo").await
+}
+pub(super) async fn live_stop(ctx: &Context<'_>, q: Stop) -> Result<Reply> {
+    stop(ctx, q, "live").await
+}
+async fn stop(ctx: &Context<'_>, q: Stop, environment: &str) -> Result<Reply> {
+    let t = paper::list(ctx.db, ctx.access())
+        .await?
+        .into_iter()
+        .find(|t| {
+            t.id == q.task_id
+                && t.generation == q.generation
+                && matches!(t.state.as_str(), "running" | "starting")
+        })
+        .context("任务不在运行或代次已变更")?;
+    let a = Account::find(
+        &mut *ctx.db.app.acquire().await?,
+        ctx.access(),
+        &t.account_id,
+    )
+    .await?;
+    ensure!(a.environment == environment, "停止操作与任务环境不匹配");
+    if environment == "live" {
+        let strategy = if t.direct {
+            direct::detail(ctx.db, ctx.access(), &t.job_id)
+                .await?
+                .context("策略快照不可用")?["profile_id"]
+                .clone()
+        } else {
+            super::research::run(ctx, &t.job_id).await?.profile["id"].clone()
+        };
+        if let Some(challenge)=authorize(ctx,format!("停止主网实盘策略 {} · {}\n{}\n任务 {} · 第 {} 代\n停止执行并进入待对账。不会自动平仓或撤销已有委托。",strategy,t.symbol,label(&a),t.id,t.generation)).await? {return Ok(Reply::Challenge(challenge))}
+    }
+    ctx.grant.current(ctx.db).await?;
+    ensure!(
+        ctx.request.is_none_or(|r| !r.client.ct.is_cancelled()),
+        "本次请求已取消"
+    );
+    let stopped = assignments::stop(
+        ctx.db,
+        ctx.access(),
+        assignments::Stop {
+            task_id: Some(t.id),
+            generation: Some(t.generation),
+            job_id: Some(t.job_id),
+            follow: t.follow,
+        },
+    )
+    .await?;
+    Ok(Reply::Complete(task_view(&stopped)))
+}

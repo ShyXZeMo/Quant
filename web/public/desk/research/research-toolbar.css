@@ -1,0 +1,167 @@
+/* The study toolbar shares the full work area with the chart and report. */
+#tester-settings {
+  --study-line:#29362f;--bar-bg:#131c18;flex:none;min-width:0;position:relative;
+  background:var(--bar-bg);border-block:1px solid var(--study-line);z-index:5;
+  container:studybar / inline-size;color:var(--ink);
+}
+#tester-settings #research-form,#tester-settings #strategy-fields,
+#tester-settings :is(.bt-selector,.bt-wallet,.bt-wallet label,.bt-calendar,.bt-toolbar-actions) {
+  display:flex;align-items:center;min-width:0;gap:6px;margin:0;
+}
+#tester-settings #research-form {padding:5px 12px;gap:8px}
+#tester-settings #strategy-fields {padding:0;border:0;flex:1 1 0;gap:10px}
+#tester-settings .bt-selector {flex:1 1 220px;max-width:530px}
+#tester-settings svg {
+  flex:none;width:17px;height:17px;stroke:currentColor;stroke-width:1.7;fill:none;
+  stroke-linecap:round;stroke-linejoin:round;
+}
+#tester-settings .bt-selector svg {color:var(--lime)}
+#tester-settings #strategy-fields :is(input,select),#tester-settings .bt-wallet label {
+  min-width:0;margin:0;min-height:28px;height:28px;padding:2px 6px;
+  border:1px solid #324139;border-radius:5px;color:var(--ink);background:#0f1714;
+  font:12px/1.3 var(--mono);font-variant-numeric:tabular-nums;text-overflow:ellipsis;
+}
+#tester-settings #strategy-fields #profile {
+  flex:1;min-width:0;max-width:380px;font:550 13px/1.4 system-ui,sans-serif;
+  background:transparent;border-color:transparent;padding-inline:2px;cursor:pointer;
+}
+#tester-settings #profile option {color:var(--ink);background:var(--bar-bg)}
+#tester-settings #strategy-fields #symbol {width:96px;flex:none;text-align:center}
+#tester-settings #strategy-fields #symbol[readonly] {border-color:transparent;background:none;color:#9eafa6}
+#tester-settings #strategy-fields #symbol-lock {display:none}
+#tester-settings .bt-wallet {flex:none;gap:4px}
+#tester-settings #strategy-fields .bt-wallet label {padding:0 6px;gap:2px}
+#tester-settings #strategy-fields .bt-wallet input {
+  width:80px;border:0;outline:0;background:transparent;padding:0;height:25px;min-height:25px;appearance:textfield;
+}
+#tester-settings #strategy-fields .bt-wallet #bt-leverage {width:45px}
+#tester-settings .bt-wallet input::-webkit-inner-spin-button {appearance:none}
+#tester-settings #strategy-fields :is(input,select):focus-visible,#tester-settings #strategy-fields .bt-wallet label:focus-within {
+  border-color:var(--lime);box-shadow:0 0 0 1px #a9dc5930;
+}
+#tester-settings #strategy-fields .bt-wallet label:has(input:invalid) {border-color:#e29768}
+#tester-settings .bt-wallet label:has(input:disabled) {opacity:.55}
+#tester-settings .bt-wallet span,#tester-settings .bt-calendar>span,#tester-settings small {color:var(--muted);font-size:11px}
+#tester-settings .bt-wallet label:has(input[data-custom=true]) span {color:var(--lime)}
+#tester-settings .bt-calendar {gap:5px;flex:none}
+#tester-settings .bt-instant {
+  min-width:0;display:flex;align-items:center;gap:0;border-radius:5px;
+  background:#0f1714;border:1px solid #324139;
+}
+#tester-settings #strategy-fields .bt-instant input {
+  padding:2px 4px;min-height:26px;height:26px;min-width:0;
+  background:none;box-shadow:none;border:0;border-radius:0;color-scheme:dark;
+}
+#tester-settings #strategy-fields .bt-instant:focus-within {border-color:var(--lime)}
+#tester-settings #strategy-fields input[type=date] {width:117px}
+#tester-settings #strategy-fields .bt-instant input[type=time] {
+  width:99px;color:#d6e8df;border-left:1px solid #2b3932;
+}
+#tester-settings #strategy-fields .bt-instant input::-webkit-calendar-picker-indicator {
+  cursor:pointer;padding:0;margin-left:1px;opacity:.74;
+}
+#tester-settings #strategy-fields .bt-instant input:focus-visible {outline:none}
+#tester-settings #strategy-fields[data-seconds=true] input[type=time] {width:121px}
+#tester-settings #end-field[data-auto=true] {border-color:#456344}
+#tester-settings #end-field[data-auto=true] input {color:#b4e6b5}
+#tester-settings #follow-end[aria-pressed=true] {color:var(--lime);background:#263924}
+.bt-background {display:grid;gap:10px;border:1px solid #314238;border-radius:9px;background:#121e18;padding:14px 16px;margin:8px auto;max-width:740px}
+.bt-background header,.bt-background>div {display:flex;align-items:center;gap:6px 12px;justify-content:space-between;flex-wrap:wrap}
+.bt-background strong,.job-info [data-direction=working] {color:var(--lime)}
+.bt-background span,.bt-background small {font:12px/1.45 var(--mono);font-variant-numeric:tabular-nums;color:#bbcdc1}
+.bt-background small {font-family:inherit;color:#8fa89a}
+.bt-background progress {width:100%;height:6px;accent-color:var(--lime);background:#243a2e;border-radius:8px;border:0;overflow:hidden}
+.bt-background progress::-webkit-progress-bar {background:#243a2e}
+.bt-background progress::-webkit-progress-value {background:var(--lime);border-radius:8px}
+.bt-background progress:indeterminate {animation:bt-wait 1.25s ease-in-out infinite}
+.bt-background progress:indeterminate::-webkit-progress-bar {background:linear-gradient(90deg,#243a2e,#53724b,#243a2e)}
+.bt-cached {color:#94c9a0}
+@media(prefers-reduced-motion:reduce){.bt-background progress:indeterminate{animation:none}}
+#latest-return {font:12px/1.5 var(--mono);margin:4px 0 6px}
+#tester-settings .bt-icon,#tester-settings #submit {
+  min-height:28px;min-width:28px;border:1px solid transparent;border-radius:5px;
+  padding:3px 6px;color:#bbc9c2;font-size:12px;display:inline-flex;align-items:center;justify-content:center;
+  white-space:nowrap;background:transparent;cursor:pointer;
+}
+#tester-settings .bt-icon:is(:hover,[aria-expanded=true]) {
+  background:#2b3929;border-color:#496043;color:var(--lime);
+}
+#tester-settings #submit {color:var(--lime);background:#243424}
+#tester-settings button:disabled {opacity:.5;cursor:default}
+#tester-settings .bt-toolbar-actions {margin-left:auto;gap:3px;flex:none}
+#bt-auto {color:#b5c7bc;font-size:12px;white-space:nowrap;display:inline-flex;align-items:center;gap:6px;padding:0 3px}
+#bt-auto::before {content:"";width:6px;height:6px;border-radius:50%;background:#809286}
+#bt-auto[data-state=ready]::before {background:#98e2ab}
+#bt-auto[data-state=busy]::before {background:var(--lime);animation:bt-wait 1.25s ease-in-out infinite}
+#bt-auto[data-state=warn]::before {background:#e9b463}
+@keyframes bt-wait {50%{opacity:.28}}
+@media(prefers-reduced-motion:reduce){#bt-auto[data-state=busy]::before{animation:none}}
+#tester-settings .bt-flyout {
+  position:absolute;right:10px;top:calc(100% + 4px);padding:13px 14px;box-sizing:border-box;
+  border:1px solid #405048;border-radius:9px;background:#16211c;box-shadow:0 16px 36px #0007;
+  max-height:min(65dvh,550px);overflow:auto;scrollbar-width:thin;width:min(385px,calc(100% - 20px));
+}
+#tester-settings #bt-period-menu {width:min(310px,calc(100% - 20px))}
+#tester-settings .bt-flyout header {display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
+#tester-settings .bt-flyout strong {font-size:13px}
+#tester-settings #bt-period-presets {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px;margin:10px 0}
+#tester-settings #bt-period-presets button {background:#24342a;border-radius:4px;padding:6px 2px;margin:0;font-variant-numeric:tabular-nums}
+#tester-settings #bt-all-history {grid-column:1/-1}
+#tester-settings #bt-period-presets button:is(:hover,:focus-visible,[aria-pressed=true]) {background:#394e30;color:#edffd1}
+#tester-settings #bt-model-start {grid-column:span 2}
+#tester-settings .bt-period-actions {display:flex;flex-wrap:wrap;gap:4px}
+#tester-settings #bt-period-bounds {margin:6px 0;line-height:1.6;color:#c1d1c8}
+#tester-settings #bt-a1-audit {display:block;border-top:1px solid #34463c;margin-top:10px;padding-top:9px}
+#tester-settings .bt-flyout .text-link {color:var(--lime);font-size:12px;margin-right:8px}
+#tester-settings .bt-flyout :is(#hint,.form-note) {font-size:12px;margin-top:9px}
+#tester-settings #tester-config #research-win-rate-field {display:block;margin-top:10px}
+#tester-settings [hidden] {display:none!important}
+#tester-settings .bt-notices {padding-inline:12px;font-size:12px;color:#b0c5b7}
+#tester-settings .bt-notices span:not(:empty) {display:block;padding-bottom:5px}
+#tester-settings .bt-notices #date-range:not([data-invalid=true]) {display:none}
+#tester-settings #date-range[data-invalid=true] {color:var(--amber)}
+#bt-summary {padding:4px 0 9px;margin-bottom:6px;border-bottom:1px solid var(--study-line,#29362f)}
+#bt-summary strong {font-size:13px;line-height:1.45;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#bt-summary small {display:block;font:11px/1.65 var(--mono);color:var(--muted)}
+#bt-summary .bt-estimate {color:#efbd77}
+#bt-summary .bt-performance {display:flex;gap:6px 14px;flex-wrap:wrap;font:12px/1.45 var(--mono);margin-top:6px}
+#bt-summary .bt-performance b {font-weight:600}
+#bt-summary .bt-performance [data-side=profit] {color:#69ddad}
+#bt-summary .bt-performance [data-side=loss] {color:#fa9392}
+#report-panel:has(#bt-summary:not([hidden])) #result>h3,
+#report-panel:has(#bt-summary:not([hidden])) #result>.replay-range {display:none}
+#report-panel .panel-head #status {font-size:11px}
+@container studybar (max-width:1180px) {
+  #tester-settings #research-form {gap:5px;padding:5px 9px;flex-wrap:wrap}
+  #tester-settings #strategy-fields {display:contents}
+  #tester-settings .bt-selector {flex:1 1 calc(100% - 250px);max-width:none}
+  #tester-settings #strategy-fields #profile {max-width:none}
+  #tester-settings #strategy-fields .bt-wallet input {width:66px}
+  #tester-settings #strategy-fields .bt-wallet #bt-leverage {width:43px}
+  #tester-settings .bt-calendar {gap:4px}
+  #tester-settings #bt-auto {font-size:11px}
+}
+@container studybar (max-width:775px) {
+  #tester-settings .bt-selector {flex:1 1 180px}
+  #tester-settings .bt-calendar {order:2;flex:1 1 100%;flex-wrap:wrap}
+  #tester-settings #strategy-fields .bt-instant input {font-size:11px}
+  #tester-settings .bt-toolbar-actions {margin-left:0}
+}
+@container studybar (max-width:590px) {
+  #tester-settings #research-form {padding-inline:7px}
+  #tester-settings .bt-selector {flex:1 1 0}
+  #tester-settings .bt-wallet {order:1;flex:1 1 100%}
+  #tester-settings #strategy-fields #symbol {width:83px;font-size:11px}
+  #tester-settings #strategy-fields #profile {font-size:12px}
+  #tester-settings #bt-auto {font-size:0;gap:0;padding:0}
+  #tester-settings #strategy-fields .bt-calendar {display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:4px}
+  #tester-settings #strategy-fields .bt-instant {width:100%;display:grid;grid-template-columns:1fr 1fr}
+  #tester-settings #strategy-fields .bt-instant :is(input[type=date],input[type=time]) {width:100%;min-width:0}
+  #tester-settings .bt-instant {grid-column:2}
+  #tester-settings .bt-calendar>span {display:none}
+  #tester-settings .bt-calendar>small {grid-column:1;font-size:10px}
+  #tester-settings #bt-period {grid-column:3;grid-row:1 / span 2;align-self:stretch;background:#1b2b21}
+  #tester-settings #end-field {grid-row:2}
+  #tester-settings .bt-calendar>small {grid-row:1 / span 2;writing-mode:vertical-rl;letter-spacing:2px}
+  #tester-settings #strategy-fields .bt-instant input {padding-inline:2px}
+}

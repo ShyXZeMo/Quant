@@ -1,0 +1,243 @@
+//! One catalog snapshot and one closed-candle boundary per research batch.
+//! The existing queue owns downloads, deduplication, leases and computation.
+use super::{
+    Context, Empty,
+    catalog::{self, Changes},
+};
+use crate::{
+    jobs::Reservation,
+    workbench::{
+        catalog::Catalog,
+        follow,
+        replay::{self, Request, Research, Settings},
+        tape::Source,
+    },
+};
+use anyhow::{Context as _, Result, ensure};
+use chrono::Utc;
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::HashSet;
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Variant {
+    strategy_id: String,
+    /// 临时修改，例如 {"/rules/leverage":2}，不写入策略库。
+    #[serde(default)]
+    changes: Changes,
+    /// 回测专用本金、杠杆、名义金额或凯利样本。
+    settings: Option<Settings>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Batch {
+    /// strategy_list 返回的当前版本。
+    revision: u64,
+    /// 1 至 32 组。同一策略可以带不同参数。
+    variants: Vec<Variant>,
+    /// public 为公开行情，sample 为合成样本，也可以指定当前工作区归档 ID。
+    source: String,
+    /// gate、bitget、okx 或 binance。省略用 gate 或归档所属平台。
+    exchange: Option<String>,
+    /// 默认从每条策略读取，显式指定时必须与策略匹配。
+    symbol: Option<String>,
+    /// 从最后一根已收盘 K 线倒推，默认 7 天。与 start、end 互斥。
+    days: Option<u16>,
+    /// 覆盖全组共同可用历史，与 days、start、end 互斥。
+    #[serde(default)]
+    all_history: bool,
+    /// UTC 起点，YYYY-MM-DD 或 YYYY-MM-DDTHH:MM，须同时给出 end。
+    start: Option<String>,
+    /// UTC 截止时间，不允许将来数据。
+    end: Option<String>,
+    /// 10、60 或 300 秒，默认 60 秒。本地归档使用原采样周期。
+    sample_seconds: Option<u32>,
+    /// 仅单个方案可开启。首次完成后固定起点，后台只计算新增行情。
+    #[serde(default)]
+    follow: bool,
+}
+
+impl Batch {
+    fn window(&self, tape: &Source, now: i64) -> Result<(String, String, u32)> {
+        let step = match tape {
+            Source::File { archive, .. } => {
+                ensure!(!self.follow, "归档不支持自动回测");
+                ensure!(
+                    self.sample_seconds
+                        .is_none_or(|s| s == archive.interval_secs),
+                    "采样周期应等于归档周期"
+                );
+                archive.interval_secs
+            }
+            _ => self.sample_seconds.unwrap_or(60),
+        };
+        ensure!(step > 0, "采样周期无效");
+        if self.all_history {
+            ensure!(
+                self.days.is_none() && self.start.is_none() && self.end.is_none(),
+                "全部历史不能另设天数或日期"
+            );
+        }
+        match (&self.start, &self.end) {
+            (Some(start), Some(end)) => {
+                ensure!(self.days.is_none(), "请使用固定区间或最近天数中的一种");
+                Ok((start.clone(), end.clone(), step))
+            }
+            (None, None) => {
+                let days = self.days.unwrap_or(7);
+                ensure!(days > 0, "天数必须大于零");
+                let end = tape.range(now).1.min(now) / i64::from(step) * i64::from(step);
+                let start = end - i64::from(days) * 86400;
+                Ok((replay::input_stamp(start)?, replay::input_stamp(end)?, step))
+            }
+            _ => anyhow::bail!("请同时指定区间的起点和终点"),
+        }
+    }
+}
+pub(super) async fn submit(ctx: &Context<'_>, q: Batch) -> Result<Value> {
+    ensure!(
+        (1..=32).contains(&q.variants.len()),
+        "每批提交 1 至 32 个方案"
+    );
+    ensure!(
+        !q.follow || q.variants.len() == 1,
+        "开启自动回测请每次指定一个方案"
+    );
+    let c = Catalog::load(ctx.db, ctx.access(), None).await?;
+    ensure!(c.revision == q.revision, "策略版本已变化，请重新读取");
+    let tape = Source::open(ctx.db, ctx.access(), &q.source)?;
+    let now = Utc::now().timestamp() - if q.follow { follow::PUBLISH_DELAY } else { 0 };
+    let (start, end, step) = q.window(&tape, now)?;
+    let mut runs = Vec::with_capacity(q.variants.len());
+
+    for (i, v) in q.variants.into_iter().enumerate() {
+        let profile = catalog::edit(
+            c.find(&v.strategy_id)
+                .with_context(|| format!("找不到第 {} 个策略", i + 1))?,
+            &v.changes,
+        )?;
+        let symbol = q
+            .symbol
+            .clone()
+            .unwrap_or_else(|| catalog::symbol(&profile).to_owned());
+        match &tape {
+            Source::Sample => ensure!(
+                matches!(symbol.as_str(), "ETH_USDT" | "BTC_USDT" | "SOL_USDT"),
+                "示例行情只支持 ETH、BTC 和 SOL"
+            ),
+            Source::File { archive, .. } => {
+                ensure!(archive.instrument.symbol == symbol, "策略合约与归档不一致")
+            }
+            _ => (),
+        }
+        let request = Request {
+            start: start.clone(),
+            end: end.clone(),
+            symbol,
+            exchange: q.exchange.clone(),
+            revision: Some(c.revision),
+            profile: Some(profile),
+            research_settings: v.settings,
+            sample_seconds: Some(step),
+            all_history: q.all_history,
+            ..Default::default()
+        };
+        let run = Research::resolve(ctx.db, ctx.access(), &tape, request, now).await?;
+        runs.push(run);
+    }
+    // A linked contract may have a shorter history. All candidates in the
+    // batch trade over the intersection of their valid windows.
+    let first = runs.iter().map(|r| r.from).max().context("没有可用方案")?;
+    let last = runs.iter().map(|r| r.until).min().context("没有可用方案")?;
+    ensure!(first < last, "各方案没有共同可用的行情区间");
+    let mut keys = HashSet::new();
+    for (i, run) in runs.iter_mut().enumerate() {
+        if q.all_history {
+            run.from = first;
+            run.until = last;
+            run.start = replay::input_stamp(first)?;
+            run.end = replay::input_stamp(last)?;
+        }
+        ensure!(
+            keys.insert(run.key()?),
+            "第 {} 个方案与前面的方案重复",
+            i + 1
+        );
+    }
+    if q.all_history {
+        ctx.grant.current(ctx.db).await?;
+    }
+    let purpose = if q.follow {
+        Reservation::Follow
+    } else {
+        Reservation::Once
+    };
+    let result = ctx
+        .db
+        .reserve_group(ctx.access(), &runs, true, purpose)
+        .await?;
+    let jobs:Vec<_>=result.into_iter().zip(&runs).enumerate().map(|(index,((id,created),run))|
+        json!({"index":index,"job_id":id,"strategy_id":run.profile["id"],"symbol":run.symbol,"created":created})).collect();
+    Ok(
+        json!({"revision":c.revision,"source":q.source,"exchange":runs[0].exchange,"start":runs[0].start,"end":runs[0].end,"timezone":"UTC",
+        "sample_seconds":step,"follow":q.follow,"jobs":jobs,"next":"backtest_results"}),
+    )
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Id {
+    pub job_id: String,
+}
+
+pub(super) async fn run(ctx: &Context<'_>, id: &str) -> Result<Research> {
+    let data: String = sqlx::query_scalar(
+        "SELECT metadata FROM desk_runs WHERE workspace=? AND job_id=? AND hidden=0",
+    )
+    .bind(&ctx.access().workspace)
+    .bind(id)
+    .fetch_optional(&ctx.db.app)
+    .await?
+    .context("此工作区没有该回测")?;
+    crate::workbench::report::decode(&data)
+}
+
+pub(super) async fn cancel(ctx: &Context<'_>, q: Id) -> Result<Value> {
+    run(ctx, &q.job_id).await?;
+    let cancelled = ctx.db.cancel(ctx.access(), &q.job_id).await?;
+    Ok(json!({"job_id":q.job_id,"cancelled":cancelled}))
+}
+pub(super) async fn follows(ctx: &Context<'_>, _: Empty) -> Result<Value> {
+    let rows = follow::list(ctx.db, ctx.access()).await?;
+    Ok(json!({"total":rows.len(),"follows":rows.into_iter().take(64).collect::<Vec<_>>() }))
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum Change {
+    Pause,
+    Resume,
+    Save,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Control {
+    job_id: String,
+    action: Change,
+}
+pub(super) async fn change(ctx: &Context<'_>, q: Control) -> Result<Value> {
+    match q.action {
+        Change::Save => Ok(json!({"job_id":follow::save(ctx.db,ctx.access(),&q.job_id).await?})),
+        action => {
+            follow::control(
+                ctx.db,
+                ctx.access(),
+                &q.job_id,
+                matches!(action, Change::Resume),
+            )
+            .await
+        }
+    }
+}

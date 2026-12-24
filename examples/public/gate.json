@@ -1,0 +1,7 @@
+{
+  "exchange": "gate",
+  "symbol": "DEMO_USDT",
+  "tick_size": 0.01,
+  "lot_size": 1,
+  "contract_size": 1
+}

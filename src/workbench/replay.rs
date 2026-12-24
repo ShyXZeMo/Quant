@@ -1,0 +1,604 @@
+//! One immutable tape per submitted research run. The exact profile, display
+//! interval and user overrides are preserved separately from the native job.
+use super::{catalog::Catalog, quotes, tape::Source};
+use crate::{
+    config::{JOB_FORMAT, Job},
+    domain::{Bar, fingerprint},
+    jobs::{Preparation, RunRecord},
+    market::Dataset,
+    storage::Store,
+    strategy::Plan,
+    workspace::Access,
+};
+use anyhow::{Context, Result, bail, ensure};
+use chrono::{DateTime, NaiveDateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+#[derive(Default, Clone, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Settings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_usdt: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leverage: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub basis_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_notional_usdt: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixed_notional_usdt: Option<f64>,
+}
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[derive(Default)]
+pub struct Request {
+    pub exchange: Option<String>,
+    pub symbol: String,
+    pub start: String,
+    pub end: String,
+    pub strategy_id: Option<String>,
+    pub revision: Option<u64>,
+    pub profile: Option<Value>,
+    pub research_settings: Option<Settings>,
+    pub sample_seconds: Option<u32>,
+    pub prefer_existing: bool,
+    pub prefer_recent: bool,
+    pub lookup_only: bool,
+    pub all_history: bool,
+    pub rolling_snapshot: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Research {
+    /// Only affects new public intrabar events, never historical input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evaluation_ms: Option<u32>,
+    #[serde(default = "gate")]
+    pub exchange: String,
+    pub profile: Value,
+    pub revision: Option<u64>,
+    pub symbol: String,
+    pub start: String,
+    pub end: String,
+    pub research_settings: Settings,
+    pub sample_seconds: u32,
+    pub source: String,
+    pub rolling_snapshot: bool,
+    pub from: i64,
+    pub until: i64,
+}
+
+fn gate() -> String {
+    "gate".into()
+}
+
+pub fn parse(s: &str) -> Result<i64> {
+    // GateQuant's date picker abbreviates exactly 00:00 UTC as YYYY-MM-DD.
+    let time = if s.len() == 10 {
+        chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d")?
+            .and_hms_opt(0, 0, 0)
+            .context("日期无效")?
+    } else if s.len() == 19 {
+        let ts =
+            NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S").context("回测秒级时间无效")?;
+        ensure!(
+            ts.and_utc().timestamp_subsec_nanos() == 0,
+            "回测时间不可包含闰秒"
+        );
+        ts
+    } else {
+        NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M")
+            .context("回测时间应为 UTC 日期、分钟或秒")?
+    };
+    Ok(time.and_utc().timestamp())
+}
+pub(super) fn readable(at: i64) -> String {
+    DateTime::<Utc>::from_timestamp(at, 0).map_or_else(
+        || at.to_string(),
+        |t| t.format("%Y-%m-%d %H:%M:%S UTC").to_string(),
+    )
+}
+
+fn ceil(at: i64, step: i64) -> i64 {
+    ((at + step - 1) / step) * step
+}
+
+fn minute_grid(step: u32) -> i64 {
+    let (mut a, mut b) = (60, i64::from(step));
+    while b > 0 {
+        (a, b) = (b, a % b);
+    }
+    60 / a * i64::from(step)
+}
+
+pub(crate) fn input_stamp(at: i64) -> Result<String> {
+    Ok(DateTime::<Utc>::from_timestamp(at, 0)
+        .context("超出日期范围")?
+        .format(if at % 60 == 0 {
+            "%Y-%m-%dT%H:%M"
+        } else {
+            "%Y-%m-%dT%H:%M:%S"
+        })
+        .to_string())
+}
+
+impl Research {
+    pub async fn resolve(
+        db: &Store,
+        a: &Access,
+        source: &Source,
+        request: Request,
+        now: i64,
+    ) -> Result<Self> {
+        let until = parse(&request.end)?;
+        ensure!(
+            until > 0 && until <= now,
+            "结束时间必须是已经收盘的历史时间"
+        );
+        let profile = match (request.strategy_id, request.profile) {
+            (Some(id), None) => {
+                let catalog = Catalog::load(db, a, None).await?;
+                ensure!(
+                    request.revision == Some(catalog.revision),
+                    "策略库已更新，请刷新后再试"
+                );
+                catalog.find(&id).context("未找到该策略")?.clone()
+            }
+            (None, Some(row)) => row,
+            _ => bail!("请选择已保存策略或传入一份草稿"),
+        };
+        ensure!(
+            serde_json::to_vec(&profile)?.len() <= 262144,
+            "策略草稿过大"
+        );
+        let exchange = source.venue(request.exchange.as_deref())?;
+        let step = match source {
+            Source::File { archive, .. } => archive.interval_secs,
+            Source::Sample => request.sample_seconds.unwrap_or(10),
+            Source::Public => request.sample_seconds.unwrap_or(60),
+        };
+        ensure!(
+            step > 0 && (matches!(source, Source::File { .. }) || [10, 60, 300].contains(&step)),
+            "采样周期请选 10 秒、1 分钟或 5 分钟"
+        );
+        ensure!(
+            !matches!(source, Source::Public) || exchange == "gate" || step >= 60,
+            "该平台的公开行情至少选择 1 分钟采样"
+        );
+        let from = if request.all_history {
+            0
+        } else {
+            parse(&request.start)?
+        };
+        let mut run = Self {
+            exchange,
+            profile,
+            revision: request.revision,
+            symbol: request.symbol,
+            start: request.start,
+            end: request.end,
+            research_settings: request.research_settings.unwrap_or_default(),
+            sample_seconds: step,
+            source: source.key().into(),
+            rolling_snapshot: request.rolling_snapshot,
+            evaluation_ms: None,
+            from,
+            until,
+        };
+        if request.all_history {
+            let (plan, _) = run.compile()?;
+            let (earliest, latest) = run.coverage(source, &plan, now, true).await?;
+            // Local archives can have grids that the calendar cannot represent.
+            let grid = if matches!(source, Source::File { .. }) {
+                minute_grid(step)
+            } else {
+                i64::from(step)
+            };
+            run.from = ceil(earliest, grid);
+            run.until = until.min(latest) / grid * grid;
+            run.start = input_stamp(run.from)?;
+            run.end = input_stamp(run.until)?;
+        }
+        let (first, last) = source.range(now);
+        ensure!(
+            run.from >= first && run.until <= last && run.until > run.from,
+            "请选择 {} 至 {} 内的有效区间",
+            readable(first),
+            readable(last)
+        );
+        ensure!(
+            run.from % i64::from(step) == 0 && run.until % i64::from(step) == 0,
+            "时间范围须与 {step} 秒行情对齐"
+        );
+        Ok(run)
+    }
+
+    async fn coverage(
+        &self,
+        source: &Source,
+        plan: &Plan,
+        now: i64,
+        discover: bool,
+    ) -> Result<(i64, i64)> {
+        let (mut first, mut last) = source.range(now);
+        if let Source::Public = source {
+            let venue = self.exchange.parse()?;
+            let mut symbols = vec![self.symbol.as_str()];
+            if let Some(peer) = plan
+                .strategy
+                .stages
+                .adaptive
+                .as_ref()
+                .filter(|a| a.linked())
+            {
+                symbols.push(&peer.reference);
+            }
+            for symbol in symbols {
+                let search = discover || venue == crate::exchange::venue::Venue::Bitget;
+                if let Some(t) = super::contracts::listed_at(venue, symbol, search).await? {
+                    first = first.max(t);
+                }
+            }
+            // Linked series consume closed five-minute candles, without
+            // introducing prices from before either contract was available.
+            if plan
+                .strategy
+                .stages
+                .adaptive
+                .as_ref()
+                .is_some_and(|a| a.linked())
+            {
+                first = ceil(first, 300);
+            }
+        }
+        if discover
+            && let Some(event) = plan
+                .strategy
+                .events
+                .as_ref()
+                .and_then(|e| e.factors.as_ref())
+        {
+            first = first.max(event.from);
+            last = last.min(event.until);
+        }
+        ensure!(first < last, "所选合约与策略没有共同可用的历史区间");
+        Ok((first, last))
+    }
+
+    pub(super) async fn research_first(&self, source: &Source, plan: &Plan) -> Result<i64> {
+        let first = self.first(source, plan)?;
+        if !matches!(source, Source::Public) {
+            return Ok(first);
+        }
+        let (listed, _) = self.coverage(source, plan, self.until, false).await?;
+        let earliest = ceil(listed, i64::from(self.sample_seconds));
+        ensure!(
+            self.from >= earliest,
+            "所选合约共同起点为 {}，请选择「全部历史」或调整开始时间",
+            readable(earliest)
+        );
+        Ok(first.max(earliest))
+    }
+
+    pub fn key(&self) -> Result<String> {
+        fingerprint(&(
+            &self.exchange,
+            &self.profile,
+            &self.symbol,
+            self.from,
+            self.until,
+            &self.research_settings,
+            self.sample_seconds,
+            &self.source,
+        ))
+    }
+
+    pub fn compile(&self) -> Result<(Plan, crate::config::Simulation)> {
+        let (plan, simulation) =
+            super::profile::compile(&self.profile, &self.symbol, &self.research_settings)?;
+        plan.validate_interval(self.sample_seconds)?;
+        Ok((plan, simulation))
+    }
+
+    pub(crate) fn first(&self, source: &Source, plan: &Plan) -> Result<i64> {
+        let period = i64::from(plan.strategy.period_secs);
+        let warm = (plan.warmup_secs as i64).max(period) + period;
+        let (earliest, end) = source.range(self.until);
+        ensure!(
+            self.from >= earliest && self.until <= end,
+            "行情可用区间为 {} 至 {}",
+            readable(earliest),
+            readable(end)
+        );
+        let first = ((self.from - warm) / period * period).max(earliest);
+        ensure!(first < self.until, "缺少历史行情");
+        Ok(first)
+    }
+
+    pub(crate) async fn warmup(
+        &self,
+        source: &Source,
+        plan: &Plan,
+        inst: &crate::domain::Instrument,
+    ) -> Result<(i64, Vec<Bar>)> {
+        let first = self.first(source, plan)?;
+        self.warmup_from(source, plan, inst, first, None).await
+    }
+    async fn warmup_from(
+        &self,
+        source: &Source,
+        plan: &Plan,
+        inst: &crate::domain::Instrument,
+        first: i64,
+        research: Option<(
+            &super::history::cache::Cache,
+            &mut Vec<crate::market::archive::Replacement>,
+        )>,
+    ) -> Result<(i64, Vec<Bar>)> {
+        if !matches!(source, Source::Public)
+            || first % 300 != 0
+            || plan.strategy.events.is_some()
+            || self.sample_seconds >= 300
+            || !plan.strategy.period_secs.is_multiple_of(300)
+            || plan.periods.iter().any(|p| !p.is_multiple_of(300))
+        {
+            return Ok((first, vec![]));
+        }
+        let extra = plan
+            .strategy
+            .execution
+            .as_ref()
+            .and_then(|e| e.confirmation.as_ref())
+            .map_or(0, |c| i64::from(c.confirmation_minutes + 1) * 60);
+        let boundary = (self.from - extra) / 300 * 300;
+        if first >= boundary {
+            return Ok((first, vec![]));
+        }
+        let bars = match research {
+            Some((cache, changes)) => {
+                let mut cursor = first;
+                let mut bars = vec![];
+                while cursor < boundary {
+                    let hi = super::history::next_month(cursor)?.min(boundary);
+                    bars.extend(cache.bars(inst, 300, cursor, hi, changes).await?.0);
+                    cursor = hi;
+                }
+                Ok(bars)
+            }
+            None => quotes::bars(inst, 300, first, boundary).await,
+        }
+        .context("读取预热期 5 分钟行情失败")?;
+        check_range(&bars, 300, first, boundary).context("预热期行情不完整")?;
+        Ok((boundary, bars))
+    }
+    pub async fn prepare(&self, db: &Store, a: &Access, source: Source) -> Result<Job> {
+        self.prepare_tracked(db, a, source, &Preparation::default())
+            .await
+    }
+
+    pub(crate) async fn prepare_tracked(
+        &self,
+        db: &Store,
+        a: &Access,
+        source: Source,
+        progress: &Preparation,
+    ) -> Result<Job> {
+        let (plan, simulation) = self.compile()?;
+        if let Some(tape) = plan
+            .strategy
+            .events
+            .as_ref()
+            .and_then(|x| x.factors.as_ref())
+        {
+            ensure!(
+                self.from >= tape.from && self.until <= tape.until,
+                "回测区间超出事件共同覆盖范围，须在 {} 至 {} 内。也可导入有首次可见时间的历史事件。",
+                readable(tape.from),
+                readable(tape.until)
+            );
+        }
+        let basis = match (&plan.strategy.sizing, &self.research_settings.basis_id) {
+            (
+                crate::strategy::Sizing::Historical { .. }
+                | crate::strategy::Sizing::Settled { .. },
+                id,
+            ) => {
+                let id = id
+                    .as_deref()
+                    .context("请在更多设置中选取同策略的已完成回测作为凯利样本")?;
+                let ok:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM desk_runs WHERE workspace=? AND job_id=? AND hidden=0 AND source=?)")
+                    .bind(&a.workspace).bind(id).bind(&self.source).fetch_one(&db.app).await?;
+                ensure!(ok, "样本须来自本工作区的同一行情源");
+                Some(db.basis(a, id).await?)
+            }
+            (_, Some(_)) => bail!("当前仓位算法无需回测样本"),
+            (_, None) => None,
+        };
+        if let Some((instrument, data)) = self.prepared_market(db, a, &source, &plan).await? {
+            progress.add(
+                ((self.until - self.from) / i64::from(self.sample_seconds)) as u64,
+                0,
+            );
+            return Ok(Job {
+                format: JOB_FORMAT.to_owned(),
+                instrument,
+                strategy: plan.strategy,
+                simulation,
+                data,
+                basis,
+            });
+        }
+        progress.phase("loading");
+        let inst = source.instrument(&self.exchange, &self.symbol).await?;
+        let start = self.research_first(&source, &plan).await?;
+        let cache = if matches!(source, Source::Public) {
+            Some(super::history::cache::Cache::open(db, a).await?)
+        } else {
+            None
+        };
+        let mut replacements = Vec::new();
+        let (first, warmup_5m) = self
+            .warmup_from(
+                &source,
+                &plan,
+                &inst,
+                start,
+                cache.as_ref().map(|c| (c, &mut replacements)),
+            )
+            .await?;
+        let step = self.sample_seconds;
+        let until = self.until;
+        let cross = super::cross::collect_research(
+            &source,
+            &inst,
+            &plan.strategy,
+            start,
+            until,
+            cache.as_ref().map(|c| (c, &mut replacements)),
+        )
+        .await?;
+        let input = super::tape::Freeze {
+            store: db,
+            access: a,
+            progress,
+            cache: cache.as_ref(),
+        };
+        let meta = source.freeze(input, &inst, step, first, until).await?;
+        ensure!(
+            meta.from == first + i64::from(step) && meta.to == until,
+            "归档没有覆盖整个回测区间"
+        );
+        replacements.extend(meta.replacements);
+        super::history::cache::coalesce(&mut replacements);
+        let data = Dataset {
+            replacements,
+            cross,
+            version: format!("{} / {}s / {}", inst.exchange, step, &meta.id[..12]),
+            interval_secs: step,
+            bars: vec![],
+            events: vec![],
+            references: Default::default(),
+            archive: Some(meta.id),
+            trade_from: Some(self.from),
+            warmup_5m,
+        };
+        Ok(Job {
+            format: JOB_FORMAT.to_owned(),
+            instrument: inst,
+            strategy: plan.strategy,
+            simulation,
+            data,
+            basis,
+        })
+    }
+
+    pub(crate) async fn matching(&self, db: &Store, a: &Access) -> Result<Option<String>> {
+        Ok(sqlx::query_scalar("SELECT j.id FROM desk_runs d JOIN jobs j ON j.id=d.job_id AND j.workspace=d.workspace
+            WHERE d.workspace=? AND d.request_key=? AND d.hidden=0 AND j.status IN ('completed','running','queued')
+            ORDER BY j.created DESC,j.rowid DESC LIMIT 1").bind(&a.workspace).bind(self.key()?).fetch_optional(&db.app).await?)
+    }
+
+    // A sizing override, another entry formula or a changed initial balance
+    // cannot affect a fully verified tape with identical warm-up requirements.
+    fn input_shape(&self, source: &Source, plan: &Plan) -> Result<String> {
+        let s = &plan.strategy;
+        let peer = s.stages.adaptive.as_ref().filter(|m| m.linked()).map(|m| {
+            (
+                &m.reference,
+                m.filter == crate::strategy::DirectionFilter::Basis,
+            )
+        });
+        let confirmation = s
+            .execution
+            .as_ref()
+            .and_then(|x| x.confirmation.as_ref())
+            .map(|x| x.confirmation_minutes);
+        fingerprint(&(
+            self.first(source, plan)?,
+            s.period_secs,
+            &plan.periods,
+            s.events.is_some(),
+            confirmation,
+            peer,
+        ))
+    }
+
+    async fn prepared_market(
+        &self,
+        db: &Store,
+        a: &Access,
+        source: &Source,
+        plan: &Plan,
+    ) -> Result<Option<(crate::domain::Instrument, Dataset)>> {
+        let shape = self.input_shape(source, plan)?;
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT d.job_id,d.metadata FROM desk_runs d
+            JOIN jobs j ON j.id=d.job_id AND j.workspace=d.workspace
+            LEFT JOIN desk_market_jobs m ON m.job_id=j.id
+            WHERE d.workspace=? AND d.source=? AND d.hidden=0 AND m.phase IS NULL
+            AND j.status IN ('completed','running','queued')
+            AND json_extract(d.metadata,'$.symbol')=?
+            AND coalesce(json_extract(d.metadata,'$.exchange'),'gate')=?
+            AND json_extract(d.metadata,'$.sample_seconds')=?
+            AND json_extract(d.metadata,'$.from')=? AND json_extract(d.metadata,'$.until')=?
+            ORDER BY j.created DESC,j.rowid DESC LIMIT 12",
+        )
+        .bind(&a.workspace)
+        .bind(&self.source)
+        .bind(&self.symbol)
+        .bind(&self.exchange)
+        .bind(self.sample_seconds)
+        .bind(self.from)
+        .bind(self.until)
+        .fetch_all(&db.app)
+        .await?;
+        for (id, raw) in rows {
+            let prior = super::report::decode(&raw)?;
+            let Ok((p, _)) = prior.compile() else {
+                continue;
+            };
+            if prior.input_shape(source, &p)? != shape {
+                continue;
+            }
+            let old = db.job_snapshot(a, &id).await?;
+            ensure!(
+                old.instrument.exchange == self.exchange
+                    && old.instrument.symbol == self.symbol
+                    && old.data.interval_secs == self.sample_seconds
+                    && old.data.trade_from == Some(self.from)
+                    && old.data.archive.is_some(),
+                "已准备行情与任务不一致"
+            );
+            return Ok(Some((old.instrument, old.data)));
+        }
+        Ok(None)
+    }
+
+    pub(super) async fn submit_prepared(self, db: &Store, a: &Access, job: Job) -> Result<String> {
+        let record = RunRecord {
+            key: self.key()?,
+            source: self.source.clone(),
+            metadata: serde_json::to_string(&self)?,
+        };
+        db.submit_research(a, job, record).await
+    }
+}
+
+pub(crate) fn check_range(rows: &[Bar], step: u32, start: i64, end: i64) -> Result<()> {
+    let mut at = start;
+    for b in rows {
+        ensure!(
+            b.ts == at + i64::from(step),
+            "{} 缺少连续的 {step} 秒 K 线，请更换周期或导入完整归档",
+            readable(at)
+        );
+        at = b.ts;
+    }
+    ensure!(
+        at == end,
+        "行情仅覆盖至 {}，请选择已收盘的结束时间",
+        readable(at)
+    );
+    Ok(())
+}

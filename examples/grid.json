@@ -1,0 +1,19 @@
+{
+  "dimensions": [
+    {
+      "path": "/strategy/indicators/0/expression",
+      "values": [
+        "EMA(close, 4)",
+        "EMA(close, 6)",
+        "EMA(close, 8)"
+      ]
+    },
+    {
+      "path": "/strategy/leverage",
+      "values": [
+        1,
+        2
+      ]
+    }
+  ]
+}

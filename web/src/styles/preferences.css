@@ -1,0 +1,342 @@
+.preferences {
+  display: grid;
+  grid-template-columns: minmax(208px, 248px) minmax(0, 1fr);
+  align-items: start;
+  gap: clamp(16px, 2.6vw, 38px);
+  max-width: 1060px;
+  margin: 12px auto 44px;
+}
+.pref-sidebar,
+.pref-block {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.pref-sidebar {
+  padding: 10px;
+  position: sticky;
+  top: 16px;
+}
+.pref-identity,
+.pref-local,
+.pref-line,
+.pref-product,
+.pref-result,
+.pref-active,
+.pref-github,
+.pref-share,
+.pref-nav button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.pref-identity {
+  padding: 12px 7px 19px;
+  border-bottom: 1px solid var(--line);
+}
+.preferences small {
+  display: block;
+  font-size: 12px;
+  color: var(--muted);
+  font-weight: 400;
+  margin-top: 3px;
+}
+.pref-avatar,
+.pref-symbol {
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  background: var(--light);
+  color: var(--lime);
+  border-radius: 12px;
+}
+.pref-avatar {
+  border-radius: 50%;
+  font-size: 17px;
+  font-weight: 650;
+  border: 1px solid #485b37;
+}
+.pref-symbol {
+  height: 36px;
+  width: 36px;
+  border-radius: 10px;
+  background: #232824;
+  color: #bdc9bb;
+}
+.pref-exit,
+.pref-local span,
+.pref-nav button svg:last-child,
+.pref-line > :last-child,
+.pref-product button {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.pref-nav {
+  display: grid;
+  gap: 4px;
+  padding: 13px 0;
+}
+.pref-nav button {
+  justify-content: flex-start;
+  width: 100%;
+  border-radius: 8px;
+  padding: 12px;
+  color: var(--second);
+  background: none;
+  border: 0;
+  font-size: 14px;
+}
+.pref-nav button:hover {
+  background: var(--inner);
+}
+.pref-nav button[aria-current] {
+  background: var(--light);
+  color: var(--lime);
+  font-weight: 600;
+}
+.pref-nav button:not([aria-current]) svg:last-child {
+  visibility: hidden;
+}
+.pref-local {
+  border-top: 1px solid var(--line);
+  padding: 16px 8px 6px;
+  color: var(--second);
+  gap: 8px;
+  font-size: 13px;
+}
+.pref-local span {
+  font: 12px var(--mono);
+  color: var(--muted);
+}
+.pref-main {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+.pref-block {
+  padding: clamp(18px, 2.3vw, 28px);
+}
+.pref-heading,
+.pref-info div,
+.pref-actions {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 14px;
+}
+.pref-heading {
+  margin-bottom: 21px;
+}
+.pref-block h2 {
+  font-size: 17px;
+  font-weight: 620;
+  line-height: 1.5;
+  color: var(--ink);
+}
+.pref-block p {
+  line-height: 1.7;
+  color: var(--muted);
+  margin: 5px 0 0;
+  font-size: 13px;
+}
+.pref-count,
+.pref-active,
+.pref-github {
+  white-space: nowrap;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--lime);
+}
+.pref-github {
+  font-size: 13px;
+}
+.pref-count {
+  padding: 4px 9px;
+  background: #232820;
+  border-radius: 7px;
+  color: var(--second);
+}
+.pref-rows {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 0 16px;
+}
+.pref-line {
+  padding: 15px 0;
+}
+.pref-line + .pref-line {
+  border-top: 1px solid var(--line);
+}
+.pref-detail {
+  margin-top: 16px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.pref-detail summary {
+  cursor: pointer;
+}
+.pref-share input {
+  flex: 1;
+  min-width: 0;
+}
+.pref-share button {
+  white-space: nowrap;
+  min-height: 40px;
+  flex-shrink: 0;
+}
+.pref-empty {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  color: var(--muted);
+  padding-top: 20px;
+}
+.pref-share + .pref-rows {
+  margin-top: 18px;
+}
+.pref-password label {
+  display: block;
+  margin: 18px 0;
+  color: var(--second);
+  font-size: 13px;
+}
+.pref-password input,
+.pref-share input {
+  display: block;
+  min-height: 40px;
+  width: 100%;
+}
+.pref-password label input {
+  margin-top: 7px;
+}
+.pref-actions {
+  margin-top: 24px;
+  border-top: 1px solid var(--line);
+  padding-top: 20px;
+  justify-content: flex-end;
+}
+.pref-product {
+  background: linear-gradient(105deg, #232e20 0, #1b211c 78%);
+  border: 1px solid #364333;
+  border-radius: 11px;
+  padding: 18px;
+}
+.pref-product b {
+  font-size: 17px;
+}
+.pref-product img,
+.pref-local img {
+  object-fit: contain;
+}
+.pref-result {
+  padding-top: 22px;
+  font-size: 13px;
+}
+.pref-result svg {
+  color: var(--lime);
+  flex-shrink: 0;
+}
+.pref-result.warn svg,
+.pref-result.warn p {
+  color: var(--amber);
+}
+.pref-release {
+  border-top: 1px solid var(--line);
+  margin-top: 19px;
+  padding-top: 20px;
+}
+.pref-release p {
+  white-space: pre-line;
+  margin: 8px 0 18px;
+  color: var(--second);
+}
+.pref-info {
+  margin: 8px 0 18px;
+}
+.pref-info div {
+  padding: 14px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+.pref-info dt {
+  color: var(--muted);
+}
+.pref-info dd {
+  font-family: var(--mono);
+  color: var(--ink);
+}
+@media (max-width: 840px) {
+  .preferences {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+    margin-top: 0;
+  }
+  .pref-sidebar {
+    position: static;
+  }
+  .pref-local,
+  .pref-nav button svg:last-child {
+    display: none;
+  }
+  .pref-identity {
+    padding: 5px 6px 13px;
+  }
+  .pref-nav {
+    display: flex;
+    padding: 9px 0 0;
+  }
+  .pref-nav button {
+    flex: 1 0 auto;
+    width: auto;
+    padding: 10px 5px;
+    white-space: nowrap;
+    justify-content: center;
+    font-size: 13px;
+    gap: 6px;
+  }
+  .pref-nav button svg {
+    width: 15px;
+  }
+  .pref-product {
+    flex-wrap: wrap;
+    padding: 14px;
+  }
+}
+@media (max-width: 460px) {
+  .pref-block {
+    padding: 16px;
+  }
+  .pref-share {
+    gap: 8px;
+  }
+  .pref-nav button svg {
+    display: none;
+  }
+  .pref-share button {
+    padding: 8px 10px;
+  }
+  .pref-rows {
+    padding: 0 11px;
+  }
+  .pref-line {
+    gap: 9px;
+  }
+  .pref-line .pref-symbol {
+    width: 30px;
+    height: 30px;
+  }
+  .pref-product button {
+    width: 100%;
+  }
+  .pref-product img {
+    width: 35px;
+  }
+  .pref-heading {
+    align-items: flex-start;
+  }
+}

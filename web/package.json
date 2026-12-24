@@ -1,0 +1,27 @@
+{
+  "name": "quantxzemo-web",
+  "private": true,
+  "version": "0.3.14",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "build": "vue-tsc -b && node check-desk.mjs && vite build",
+    "check": "vue-tsc -b && node check-desk.mjs",
+    "test": "playwright test",
+    "format": "prettier --write src e2e vite.config.ts playwright.config.ts index.html check-desk.mjs",
+    "format:check": "prettier --check src e2e vite.config.ts playwright.config.ts index.html check-desk.mjs"
+  },
+  "dependencies": {
+    "@lucide/vue": "^1.95.0",
+    "vue": "^3.5.21"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.56.1",
+    "@types/node": "^24.7.0",
+    "@vitejs/plugin-vue": "^6.0.1",
+    "prettier": "^3.10.3",
+    "typescript": "~5.9.3",
+    "vite": "^7.1.7",
+    "vue-tsc": "^3.1.1"
+  }
+}

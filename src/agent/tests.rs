@@ -1,0 +1,313 @@
+use super::*;
+async fn dispatch(ctx: &Context<'_>, name: &str, input: Value) -> Result<Value> {
+    match super::dispatch(ctx, name, input).await? {
+        Reply::Complete(data) => Ok(data),
+        Reply::Challenge(_) => anyhow::bail!("missing device signature"),
+    }
+}
+use crate::workbench::catalog::Catalog;
+use tempfile::TempDir;
+
+async fn fixture(scope: Scope) -> Result<(TempDir, Store, Grant)> {
+    let tmp = tempfile::tempdir()?;
+    let db = Store::open(tmp.path()).await?;
+    sqlx::query("INSERT INTO workspaces(id) VALUES('isolated'),('two')")
+        .execute(&db.app)
+        .await?;
+    sqlx::query("INSERT INTO accounts(workspace,username,canonical,verifier) VALUES('isolated','a','a','test')")
+        .execute(&db.auth).await?;
+    let raw = "a".repeat(64);
+    let server = "http://127.0.0.1:8888";
+    sqlx::query(
+        "INSERT INTO mcp_clients(id,origin,redirect,confirmed) VALUES('client',?,'local',1)",
+    )
+    .bind(server)
+    .execute(&db.auth)
+    .await?;
+    sqlx::query("INSERT INTO mcp_grants(id,client,home,workspace,scope,access_key,refresh_key,expires) VALUES('device','client','isolated','isolated',?,?,'refresh',unixepoch()+900)")
+        .bind(if scope==Scope::Read{"read"}else{"research"}).bind(crate::accounts::digest(&raw)).execute(&db.auth).await?;
+    if scope == Scope::Confirm {
+        sqlx::query("INSERT INTO mcp_live_keys VALUES('device',zeroblob(32))")
+            .execute(&db.auth)
+            .await?;
+    }
+    let verified = remote::identify(&db, server, &raw).await?.unwrap();
+    let grant = verified.into_grant();
+    Ok((tmp, db, grant))
+}
+
+fn batch() -> Value {
+    json!({"revision":0,"source":"sample","start":"2026-01-01","end":"2026-01-02",
+    "variants":[{"strategy_id":"D2-1"},{"strategy_id":"D2-1","changes":{"/rules/leverage":2}}]})
+}
+
+#[test]
+fn public_contract_is_closed_and_has_no_secrets() {
+    let mut names = std::collections::HashSet::new();
+    for t in TOOLS.iter() {
+        assert!(names.insert(&t.name));
+        assert_eq!(t.input_schema["additionalProperties"], false);
+        assert!(t.annotations.is_some());
+        let schema = serde_json::to_string(&t.input_schema).unwrap();
+        for name in [
+            "password",
+            "cookie",
+            "credential",
+            "confirmation",
+            "api_key",
+            "workspace",
+            "token",
+            "approve",
+        ] {
+            assert!(
+                !schema.contains(&format!("\"{name}\"")),
+                "{} accepts {name}",
+                t.name
+            );
+        }
+    }
+    assert!(parse::<Empty>(json!({"workspace":"two"})).is_err());
+}
+
+#[tokio::test]
+async fn access_and_permission_cannot_be_claimed_in_arguments() -> Result<()> {
+    let (_tmp, db, g) = fixture(Scope::Read).await?;
+    let ctx = Context {
+        db: &db,
+        grant: &g,
+        request: None,
+    };
+    assert_eq!(
+        dispatch(&ctx, "strategy_list", json!({})).await?["total"],
+        14
+    );
+    assert!(dispatch(&ctx, "backtest_submit", batch()).await.is_err());
+    assert!(
+        dispatch(&ctx, "strategy_list", json!({"workspace":"two"}))
+            .await
+            .is_err()
+    );
+    assert!(dispatch(&ctx, "sql", json!({})).await.is_err());
+    assert!(db.jobs(ctx.access()).await?.is_empty());
+    let denied: i64 = sqlx::query_scalar("SELECT count(*) FROM ai_log WHERE status='denied'")
+        .fetch_one(&db.auth)
+        .await?;
+    assert_eq!(denied, 1);
+    sqlx::query("DELETE FROM mcp_grants")
+        .execute(&db.auth)
+        .await?;
+    assert!(
+        dispatch(&ctx, "strategy_get", json!({"strategy_id":"D2-1"}))
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn edits_use_existing_fields_and_preserve_active_snapshot() -> Result<()> {
+    let (_tmp, db, g) = fixture(Scope::Research).await?;
+    let ctx = Context {
+        db: &db,
+        grant: &g,
+        request: None,
+    };
+    let c = Catalog::load(&db, ctx.access(), None).await?;
+    let mut q = json!({"strategy_id":"D2-1","target_id":"D2-EX","revision":0,"name":"临时配置",
+        "changes":{"/rules/risk/giveback":"42"}});
+    let dry = dispatch(&ctx, "strategy_check", q.clone()).await?;
+    assert_eq!(dry["saved"], false);
+    assert_eq!(Catalog::load(&db, ctx.access(), None).await?.revision, 0);
+    for path in [
+        "/id",
+        "/name",
+        "/rules/not_a_field",
+        "/rules/risk/stop_long/../../",
+        "/rules/format",
+    ] {
+        let mut bad = q.clone();
+        bad["changes"] = json!({(path):"abc"});
+        assert!(dispatch(&ctx, "strategy_save", bad).await.is_err());
+    }
+    let saved = dispatch(&ctx, "strategy_save", q.clone()).await?;
+    assert_eq!(saved["revision"], 1);
+    assert_eq!(dry["fingerprint"], saved["fingerprint"]);
+    assert!(dispatch(&ctx, "strategy_save", q.clone()).await.is_err());
+    q["revision"] = json!(1);
+    q["changes"]["/rules/risk/giveback"] = json!("45");
+    assert!(dispatch(&ctx, "strategy_save", q).await.is_err());
+    let now = Catalog::load(&db, ctx.access(), None).await?;
+    assert_eq!(now.find("D2-1"), c.find("D2-1"));
+    assert_eq!(now.active, c.active);
+    assert_eq!(
+        now.find("D2-EX").unwrap()["rules"]["risk"]["giveback"],
+        "42"
+    );
+    assert_eq!(now.revision, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn reservation_is_atomic_reused_and_isolated() -> Result<()> {
+    let (_tmp, db, g) = fixture(Scope::Research).await?;
+    let ctx = Context {
+        db: &db,
+        grant: &g,
+        request: None,
+    };
+    let mut invalid = batch();
+    invalid["variants"][1]["changes"]["/rules/leverage"] = json!(0);
+    assert!(dispatch(&ctx, "backtest_submit", invalid).await.is_err());
+    assert!(db.jobs(ctx.access()).await?.is_empty());
+    sqlx::query("WITH RECURSIVE x(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM x WHERE n<31)
+        INSERT INTO jobs(id,workspace,name,snapshot_sha256,status,total) SELECT 'j'||n,'isolated','seed','fixture','queued',10 FROM x")
+        .execute(&db.app).await?;
+    assert!(dispatch(&ctx, "backtest_submit", batch()).await.is_err());
+    assert_eq!(db.jobs(ctx.access()).await?.len(), 31);
+    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM desk_runs")
+        .fetch_one(&db.app)
+        .await?;
+    assert_eq!(n, 0);
+    sqlx::query("DELETE FROM jobs WHERE name='seed'")
+        .execute(&db.app)
+        .await?;
+    let results = dispatch(&ctx, "backtest_submit", batch()).await?;
+    let id = results["jobs"][0]["job_id"].as_str().unwrap();
+    let other = results["jobs"][1]["job_id"].as_str().unwrap();
+    assert_ne!(id, other);
+    let again = dispatch(&ctx, "backtest_submit", batch()).await?;
+    assert_eq!(again["jobs"][0]["job_id"], id);
+    assert_eq!(again["jobs"][1]["created"], false);
+    let view = dispatch(&ctx, "backtest_results", json!({"job_ids":[other,id]})).await?;
+    assert_eq!(view["jobs"][0]["job_id"], other);
+    assert_eq!(view["same_market_and_window"], true);
+    assert!(
+        dispatch(&ctx, "backtest_cancel", json!({"job_id":other})).await?["cancelled"]
+            .as_bool()
+            .unwrap()
+    );
+    sqlx::query("UPDATE desk_runs SET hidden=1 WHERE job_id=?")
+        .bind(id)
+        .execute(&db.app)
+        .await?;
+    assert!(
+        dispatch(&ctx, "backtest_results", json!({"job_ids":[id]}))
+            .await
+            .is_err()
+    );
+    assert!(
+        dispatch(
+            &ctx,
+            "backtest_detail",
+            json!({"job_id":id,"section":"profile"})
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        dispatch(&ctx, "backtest_cancel", json!({"job_id":id}))
+            .await
+            .is_err()
+    );
+    let (_, _, mut foreign) = fixture(Scope::Research).await?;
+    foreign.access.workspace = "two".into();
+    assert!(
+        research::run(
+            &Context {
+                db: &db,
+                grant: &foreign,
+                request: None
+            },
+            other
+        )
+        .await
+        .is_err()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn unattended_live_and_forged_approvals_are_rejected() -> Result<()> {
+    let (_tmp, db, g) = fixture(Scope::Confirm).await?;
+    let ctx = Context {
+        db: &db,
+        grant: &g,
+        request: None,
+    };
+    let mut q = json!({"strategy_id":"A3-1","revision":0,"symbol":"ETH_USDT","sample_seconds":60,"source":"public",
+        "targets":[{"account_id":"fake","revision":1,"initial_usdt":100,"leverage":2,"max_notional_usdt":150}]});
+    let e = dispatch(&ctx, "live_start", q.clone()).await.unwrap_err();
+    assert!(e.to_string().contains("插件"));
+    q["approve"] = json!(true);
+    assert!(
+        dispatch(&ctx, "live_start", q)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("参数")
+    );
+    let n:i64=sqlx::query_scalar("SELECT (SELECT count(*) FROM desk_tasks)+(SELECT count(*) FROM desk_live_reviews)+(SELECT count(*) FROM desk_direct)").fetch_one(&db.app).await?;
+    assert_eq!(n, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn plugin_grants_are_excluded_from_backups() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = Store::open(&dir.path().join("data")).await?;
+    let path = dir.path().join("copy");
+    crate::storage::backup::snapshot(&db.root, &path, true).await?;
+    let copy =
+        crate::storage::database::connect(&path.join("data/auth/accounts.sqlite3"), 1).await?;
+    let found: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM sqlite_master WHERE name IN ('ai_device','ai_clients','ai_requests','ai_log','mcp_clients','mcp_grants','mcp_rotated')",
+    )
+    .fetch_one(&copy)
+    .await?;
+    assert_eq!(found, 0);
+    copy.close().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn upgrade_never_reuses_a_shared_grant() -> Result<()> {
+    let (tmp, db, grant) = fixture(Scope::Confirm).await?;
+    sqlx::raw_sql(
+        "CREATE TABLE ai_device(id TEXT PRIMARY KEY);INSERT INTO ai_device VALUES('deprecated');
+        CREATE TABLE ai_clients(id TEXT PRIMARY KEY);INSERT INTO ai_clients VALUES('old');
+        CREATE TABLE ai_requests(ticket TEXT);INSERT INTO ai_requests VALUES('pending');",
+    )
+    .execute(&db.auth)
+    .await?;
+    let new = Store::open(tmp.path()).await?;
+    let count:i64=sqlx::query_scalar("SELECT (SELECT count(*) FROM ai_device)+(SELECT count(*) FROM ai_clients)+(SELECT count(*) FROM ai_requests)").fetch_one(&new.auth).await?;
+    assert_eq!(count, 0);
+    grant.current(&new).await?;
+    Ok(())
+}
+
+#[test]
+fn remote_tool_table_separates_private_local_and_shared_operations() {
+    let mut discovered = 0;
+    for t in TOOLS.iter() {
+        let (need, audience) = policy(&t.name).unwrap();
+        if audience == Audience::Shared {
+            assert_eq!(need, Scope::Read);
+        }
+        let live = matches!(t.name.as_ref(), "live_start" | "live_stop");
+        assert_eq!(need == Scope::Confirm, live);
+        if live {
+            assert!(audience == Audience::Owner);
+            assert!(!Scope::Read.permits(need) && !Scope::Research.permits(need));
+            assert!(t.annotations.as_ref().unwrap().destructive_hint == Some(true));
+        }
+        if t.name.starts_with("demo_") {
+            assert!(audience == Audience::Local);
+        }
+        if audience != Audience::Local && Scope::Research.permits(need) {
+            discovered += 1;
+        }
+    }
+    assert_eq!(discovered, 20);
+    assert!(policy("execution_status").unwrap().1 == Audience::Owner);
+}

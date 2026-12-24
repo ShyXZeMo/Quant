@@ -1,0 +1,308 @@
+//! Exchange-backed accounts are armed separately from local replays.
+//! Restoring a backup or restarting the process never re-arms an API account.
+use super::{
+    accounts::{Account, Target},
+    assignments::Start,
+    paper::Task,
+    replay::Research,
+};
+use crate::{
+    config::Job,
+    exchange::private::{Client, PositionMode, Snapshot},
+    storage::Store,
+    workspace::Access,
+};
+use anyhow::{Context, Result, ensure};
+use chrono::Utc;
+
+pub fn live_enabled() -> bool {
+    std::env::var("QUANTXZEMO_ENABLE_LIVE").is_ok_and(|v| v == "1")
+}
+
+fn client(db: &Store, a: &Access, account: &Account) -> Result<Client> {
+    Client::new(
+        account.exchange.parse()?,
+        &account.environment,
+        account.unlock(db, a)?,
+    )
+}
+
+pub async fn verify(db: &Store, a: &Access, target: &Target) -> Result<Account> {
+    ensure!(a.can_write(), "只读工作区不可核验账户");
+    ensure!(
+        !db.root.join("TRADING_DISABLED").try_exists()?,
+        "恢复的备份不能访问交易所账户"
+    );
+    // Retain the identity constraint, but revoke the previous readiness check
+    // before any network I/O. A failed refresh cannot authorize a later start.
+    let account: Account = {
+        let _guard = db.write_guard()?;
+        sqlx::query_as(
+            "UPDATE desk_accounts SET snapshot=NULL
+             WHERE workspace=? AND id=? AND revision=? AND retired=0
+             AND environment IN ('demo','live') RETURNING *",
+        )
+        .bind(&a.workspace)
+        .bind(&target.id)
+        .bind(target.revision)
+        .fetch_optional(&db.app)
+        .await?
+        .context("未找到可核验的交易账户或账户已变化，请刷新")?
+    };
+    let api = client(db, a, &account)?;
+    let (id, data) = api.snapshot().await?;
+    save_snapshot(db, a, &account, &id, &data).await
+}
+
+pub(crate) async fn save_snapshot(
+    db: &Store,
+    a: &Access,
+    account: &Account,
+    id: &str,
+    data: &Snapshot,
+) -> Result<Account> {
+    let _guard = db.write_guard()?;
+    let result=sqlx::query_as("UPDATE desk_accounts SET verified_id=?,snapshot=? WHERE id=? AND workspace=? AND revision=? AND retired=0
+         AND (verified_id IS NULL OR verified_id=?) RETURNING *")
+        .bind(id).bind(sqlx::types::Json(data)).bind(&account.id).bind(&a.workspace).bind(account.revision).bind(id)
+        .fetch_optional(&db.app).await;
+    if matches!(&result,Err(sqlx::Error::Database(e)) if e.is_unique_violation()) {
+        anyhow::bail!("该平台和环境已绑定同一交易账户")
+    }
+    result?.context("交易账户身份或版本已变化，停止同步")
+}
+
+/// The report and both launch phases must describe the same saved rules.
+pub(crate) fn strategy_block(s: &crate::strategy::Strategy) -> Option<&'static str> {
+    if s.risk.stop_long.is_none() || s.risk.stop_short.is_none() {
+        Some("交易所执行要求多、空两个方向都设置保护止损。")
+    } else if s.events.is_some() || !s.references.is_empty() {
+        Some("此策略依赖未接入交易所跟随的事件或额外行情，只能本地回放。")
+    } else {
+        None
+    }
+}
+
+pub(crate) fn confirmation(live: bool, account_id: &str, job_id: &str) -> String {
+    let phrase = if live {
+        "确认实盘下单"
+    } else {
+        "确认模拟盘下单"
+    };
+    format!("{phrase}:{account_id}:{job_id}")
+}
+
+pub(super) fn authorize(account: &Account, target: &Start, run: &Research) -> Result<()> {
+    let live = account.environment == "live";
+    validate(account, target, run)?;
+    ensure!(
+        target.confirmation.as_deref()
+            == Some(confirmation(live, &account.id, &target.job_id).as_str()),
+        "请逐户核对平台、环境、资金和策略参数后确认"
+    );
+    Ok(())
+}
+
+pub(super) fn validate(account: &Account, target: &Start, run: &Research) -> Result<()> {
+    ensure!(
+        target.follow && run.source == "public",
+        "交易所账户只允许跟随新发布的公开行情"
+    );
+    let snapshot = &account.snapshot.as_ref().context("请先核验交易所账户")?.0;
+    ensure!(
+        account.verified_id.is_some()
+            && snapshot["checked_at"]
+                .as_i64()
+                .is_some_and(|t| (0..=180).contains(&(Utc::now().timestamp() - t))),
+        "账户核验已过期，请刷新"
+    );
+    let (plan, sim) = run.compile()?;
+    ensure!(
+        snapshot["available"]
+            .as_f64()
+            .is_some_and(|v| v >= sim.capital),
+        "可用 USDT 少于任务分配资金"
+    );
+    PositionMode::required(plan.strategy.hedge)
+        .check(snapshot["mode"].as_str().unwrap_or_default())?;
+    if let Some(reason) = strategy_block(&plan.strategy) {
+        anyhow::bail!("{reason}");
+    }
+    ensure!(
+        snapshot["positions"]
+            .as_array()
+            .is_some_and(|p| p.is_empty()),
+        "请先核对账户现有仓位，启动时要求空仓"
+    );
+    Ok(())
+}
+
+pub(super) async fn run(
+    db: &Store,
+    task: &Task,
+    a: &Access,
+    account: Account,
+    job: Job,
+    run: Research,
+) -> Result<()> {
+    let mut api = client(db, a, &account)?;
+    if account.environment == "live" {
+        let permit = super::consent::Permit::for_task(db, task, &account).await?;
+        api.authorize(permit);
+    }
+    let (id, snapshot) = api.snapshot().await?;
+    ensure!(
+        Some(&id) == account.verified_id.as_ref(),
+        "交易所账户身份已变化"
+    );
+    save_snapshot(db, a, &account, &id, &snapshot).await?;
+    PositionMode::required(job.strategy.hedge).check(&snapshot.mode)?;
+    ensure!(
+        snapshot.positions.is_empty() && snapshot.available >= job.simulation.capital,
+        "账户资金或仓位与启动前不一致"
+    );
+    super::dispatch::Runner {
+        db,
+        task,
+        access: a,
+        account,
+        api,
+    }
+    .execute(job, run)
+    .await
+}
+
+pub(super) fn lock(db: &Store, id: &str) -> Result<std::fs::File> {
+    ensure!(uuid::Uuid::parse_str(id).is_ok(), "账户标识无效");
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(db.root.join(format!(".account-{id}.lock")))?;
+    fs2::FileExt::try_lock_exclusive(&file)
+        .map_err(|_| anyhow::anyhow!("账户仍在处理回执，请稍后核对"))?;
+    Ok(file)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Review {
+    pub task_id: String,
+    pub generation: i64,
+    pub confirmation: String,
+}
+
+pub async fn reconcile(db: &Store, a: &Access, q: Review) -> Result<Task> {
+    ensure!(
+        a.can_write() && q.confirmation == format!("已核对交易所:{}", q.task_id),
+        "请确认已经在交易所核对全部成交、仓位和挂单"
+    );
+    let task:Task=sqlx::query_as("SELECT * FROM desk_tasks WHERE workspace=? AND id=? AND generation=? AND remote=1 AND state='reconcile'")
+      .bind(&a.workspace).bind(&q.task_id).bind(q.generation).fetch_optional(&db.app).await?.context("没有对应的待对账任务")?;
+    let _lock = lock(db, &task.account_id)?;
+    let account = Account::find(&mut *db.app.acquire().await?, a, &task.account_id).await?;
+    let api = client(db, a, &account)?;
+    let (id, snapshot) = api.snapshot().await?;
+    ensure!(
+        Some(&id) == account.verified_id.as_ref() && snapshot.positions.is_empty(),
+        "交易所账户或持仓未核对通过"
+    );
+    api.verify_flat_orders().await?;
+    save_snapshot(db, a, &account, &id, &snapshot).await?;
+    let _guard = db.write_guard()?;
+    sqlx::query_as("UPDATE desk_tasks SET state='stopped',generation=generation+1,touched=unixepoch(),error='已人工核对，原始回执保留'
+        WHERE workspace=? AND id=? AND generation=? AND state='reconcile' RETURNING *")
+        .bind(&a.workspace).bind(&q.task_id).bind(q.generation).fetch_optional(&db.app).await?.context("任务状态已变化")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workbench::{catalog::Catalog, profile};
+    #[test]
+    fn exchange_eligibility_uses_compiled_rules_not_name_or_direction() -> Result<()> {
+        let library = Catalog::default();
+        for row in library
+            .factor_profiles
+            .iter()
+            .chain(&library.managed_profiles)
+        {
+            let symbol = row["rules"]["contract"].as_str().unwrap_or("ETH_USDT");
+            let (plan, _) = profile::compile(row, symbol, &Default::default())?;
+            let id = row["id"].as_str().unwrap();
+            assert!(strategy_block(&plan.strategy).is_none(), "{id}");
+            let mut s = plan.strategy;
+            let mode = PositionMode::required(s.hedge);
+            let dual = matches!(id, "A3-1" | "D2-1");
+            assert_eq!(s.hedge, dual, "{id}");
+            assert_eq!(mode.check("dual").is_ok(), dual, "{id}");
+            assert_eq!(mode.check("single").is_ok(), !dual, "{id}");
+            assert!(mode.check("view").is_err());
+            s.risk.stop_long = None;
+            assert!(strategy_block(&s).unwrap().contains("止损"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn frozen_dual_profiles_pass_account_authorization_only_with_matching_snapshots() -> Result<()>
+    {
+        let library = Catalog::default();
+        let target = Start {
+            job_id: "report".into(),
+            account_id: Some("account".into()),
+            revision: Some(1),
+            follow: true,
+            confirmation: Some("确认模拟盘下单:account:report".into()),
+        };
+        for id in ["A3-1", "D2-1"] {
+            let run = Research {
+                profile: library.find(id).unwrap().clone(),
+                revision: Some(library.revision),
+                exchange: "gate".into(),
+                symbol: "ETH_USDT".into(),
+                source: "public".into(),
+                start: "2026-10-01".into(),
+                end: "2026-10-02".into(),
+                from: 1790812800,
+                until: 1790899200,
+                sample_seconds: 60,
+                rolling_snapshot: false,
+                evaluation_ms: None,
+                research_settings: Default::default(),
+            };
+            let before = crate::domain::fingerprint(&run)?;
+            let mut account = Account {
+                id: "account".into(),
+                label: "test".into(),
+                exchange: run.exchange.clone(),
+                environment: "demo".into(),
+                created: 0,
+                revision: 1,
+                credential_ref: None,
+                verified_id: Some("verified".into()),
+                snapshot: None,
+            };
+            for (mode, age, flat, allowed) in [
+                ("dual", 0, true, true),
+                ("dual", 181, true, false),
+                ("dual", 0, false, false),
+                ("view", 0, true, false),
+                ("single", 0, true, false),
+            ] {
+                account.snapshot = Some(sqlx::types::Json(
+                    serde_json::json!({"mode":mode,"checked_at":Utc::now().timestamp()-age,
+                    "available":1e9,"positions":if flat{vec![]}else{vec![1,-1]}}),
+                ));
+                assert_eq!(
+                    authorize(&account, &target, &run).is_ok(),
+                    allowed,
+                    "{id} {mode} {age} {flat}"
+                );
+            }
+            assert_eq!(crate::domain::fingerprint(&run)?, before);
+        }
+        Ok(())
+    }
+}

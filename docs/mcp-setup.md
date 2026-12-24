@@ -1,0 +1,107 @@
+# 外部 AI 和 MCP
+
+每个部署使用自己的站点地址。插件从网页签发的一次性绑定信息识别站点、账号、工作区和权限。无需为不同网址生成不同插件。公开发行版提供服务端，客户端按各自的安装方式管理。
+
+## 绑定和切换
+
+1. 登录目标站点，打开「外部 AI → 插件绑定」，选择工作区与权限，点「复制绑定信息」。
+2. 打开可信插件的绑定页，粘贴，核对站点、账号和工作区，点「绑定」。兑换时无需再次登录。首次启用时如未打开绑定页，可通过支持该功能的客户端调用 `connection_manage`。
+3. 使用 `workspace_status` 核实当前身份、工作区和可用权限。切换站点或账号请从连接管理中选择，移除连接后在网页授权列表核对是否已撤销。
+
+`QX1.` 开头的内容等同一次性验证码。5 分钟内有效，重新复制会作废先前未兑换的信息。兑换前保持网页登录状态。切勿粘贴到聊天、命令行、工具参数或工单。误发时立即作废并检查授权列表。退出网页不会撤销已兑换的连接，丢失设备时应在站点撤销授权。
+
+## 授权边界
+
+| 选择 | 允许的操作 |
+| --- | --- |
+| 只读查询 | 查询本人可访问的策略、指标、行情、报告、账户与任务。共享成员只允许这一档。 |
+| 策略研究 | 在个人工作区保存策略和指标，执行后台回测与本地模拟。 |
+| 直接启停实盘 | 额外允许已绑定且持有对应签名密钥的插件提交 `live_start` 和 `live_stop`。仅限个人工作区所有者。 |
+
+**直接启停会使用真实资金，服务端不再要求二次确认。** 原来通过插件绑定并具有实盘签名权限的授权沿用该权限，升级客户端后直接生效。希望保留只读或研究能力时，撤销旧授权并重新绑定对应档位。旧版本机直连已移除，普通 OAuth 客户端只可获取查询或研究权限。
+
+实盘请求必须匹配持有授权的用户、工作区、动作和参数。客户端按 `direct-v1` 协议提交短时签名，服务端检查时效、一次性随机值及策略版本。旧客户端缺少有效签名时不能启停。服务器仍检查账户环境、交易所核验结果和执行状态。停止策略不会自动平仓或撤销所有挂单，相关处理见[账户和运行说明](workbench.md)。
+
+## 远程 HTTP 客户端
+
+支持 Streamable HTTP 和 OAuth 的客户端可以配置 `https://quant.example.com/mcp`，将域名替换为实际部署地址。客户端必须能从其运行环境访问该地址。纯云端客户端无法访问用户电脑的回环端口。请在授权页核对实际来源、个人或共享工作区和申请权限。
+
+## 给不同域名的服务器部署
+
+每套部署使用独立的数据目录、站点域名和授权记录。网页、OAuth 和 MCP 由同一站点提供。不要让多个互不信任的站点共用同一授权库。服务器无需持有 OpenAI 凭据。
+
+| Web 进程配置 | 使用方式 |
+| --- | --- |
+| 双击本机程序，未指定环境变量，监听回环地址 | 自动启用本机 HTTP 插件，可在该站点复制绑定信息 |
+| `QUANTXZEMO_MCP_ORIGIN=local` | 手动启动 `web --no-open` 时也启用。只能监听固定的回环 IP 和端口，并要求对端来自本机 |
+| `QUANTXZEMO_MCP_ORIGIN=https://quant.example.com` | 通过已配置 TLS 的独立站点提供插件，外部地址为 `https://quant.example.com/mcp` |
+| `QUANTXZEMO_MCP_ORIGIN=off`、空值或非桌面启动时未指定 | 不挂载 HTTP 插件和 OAuth 端点 |
+
+### 本机手动启动
+
+在解压目录运行。若已经有程序占用端口，请沿用正在运行的实例。不要为同一数据目录重复启动执行端。
+
+```powershell
+$env:QUANTXZEMO_MCP_ORIGIN = 'local'
+.\QuantXZeMo.exe web --no-open --listen 127.0.0.1:8787
+```
+
+### 团队站点
+
+填入浏览器实际访问的 HTTPS 地址，只含协议、规范域名和必要的非默认端口。不要填 `/mcp`、路径前缀、账号、参数或片段。每个部署使用一个独立的域名或子域名。以下命令适用于已经配置域名与 TLS 反向代理的服务器，按实际部署方式任选一种。
+
+```sh
+export QUANTXZEMO_MCP_ORIGIN=https://quant.example.com
+export QUANTXZEMO_SECURE_COOKIE=1
+./quantxzemo web --no-open --listen 127.0.0.1:8787
+```
+
+使用独立的 systemd 角色时，只需在网页服务的 `[Service]` 中加入对应的 `Environment=` 变量。保留该服务原有数据目录和 `--no-worker --no-runner` 参数。Windows 服务器可用 PowerShell 的 `$env:` 设置同样的两个变量。部署和备份前先阅读[启动、部署和恢复](operations.md)。
+
+Docker 用户在 **Linux 发布包解压目录** 的 `.env` 中设置以下变量。容器监听内部网络，不能使用 `local` 模式。
+
+```dotenv
+QUANTXZEMO_MCP_ORIGIN=https://quant.example.com
+QUANTXZEMO_SECURE_COOKIE=1
+```
+
+```sh
+docker compose config --quiet
+docker compose up -d --build web worker runner
+```
+
+### HTTPS 反向代理
+
+以下内容放在已有证书、固定 `server_name` 和拒绝未知主机配置的 Nginx HTTPS 站点内。保留客户端实际访问的 Host 和端口。代理应透传 Authorization、Origin、协议头和响应头，不重写路径，不缓存 OAuth 和 MCP 请求。禁用查询串、请求体、Cookie 及授权头日志。建议为注册和登录配置访问频率限制。[Nginx 反向代理配置](https://nginx.org/en/docs/http/ngx_http_proxy_module.html)
+
+```nginx
+# 团队可在完成账号预置后启用这一行，阻止外部自行注册
+# location = /api/auth/register { return 403; }
+
+location / {
+    proxy_pass http://127.0.0.1:8787;
+    proxy_set_header Host $http_host;
+    proxy_http_version 1.1;
+    proxy_buffering off;
+    proxy_read_timeout 180s;
+    access_log off;
+}
+```
+
+仅允许反向代理访问上游端口。不要把 `local` 模式的服务发布在公网。若站点有额外的统一登录网关，必须确保 MCP 客户端能直接读取发现文档和 OAuth 协议响应。不要把这些请求改写成 HTML 登录页。
+
+### 上线自查
+
+```sh
+site=https://quant.example.com
+curl -fsS "$site/health"
+curl -fsS "$site/.well-known/oauth-protected-resource/mcp"
+curl -fsS "$site/.well-known/oauth-authorization-server"
+curl -i "$site/mcp"
+```
+
+- 发现文档中的 `resource` 应是当前站点的 `/mcp`。`issuer` 为该站点的 HTTPS 根地址。`quantxzemo_binding_endpoint` 应为本站的 `/oauth/bind`。未携带凭据请求 `/mcp` 应返回 **401** 和 `WWW-Authenticate`，这是正常的身份认证提示。
+- 客户端须支持 Streamable HTTP、OAuth 动态客户端注册、授权码和 PKCE S256。仅接受受支持的 ChatGPT 回调和桌面回环回调。授权码只可兑换一次，2 分钟内有效。
+- **404 或未开启**。检查 Web 进程的环境变量和版本，确认 `/.well-known/`、`/oauth/`、`/api/` 与 `/mcp` 都交给同一实例。仅设置宿主机环境变量而不重建容器不会更新现有容器。
+- **403 或授权站点不匹配**。核对浏览器域名、协议、端口、反向代理 Host 与配置是否一致。本机 `127.0.0.1` 和 `localhost` 请勿混用。
+- **重新授权**。先到网页撤销原连接，再在客户端重新登录。切换域名时在旧站点撤销旧连接，在新站点使用新地址重新绑定。不要传送授权码、回调网址、令牌或用户目录。

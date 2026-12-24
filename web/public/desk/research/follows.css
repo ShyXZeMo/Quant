@@ -1,0 +1,80 @@
+/* Automatic backtests use the same palette as the price and order panels. */
+#tester-settings #follow-end {
+  display:flex;align-items:center;justify-content:center;gap:8px;width:100%;
+  padding:8px 10px;background:var(--lime);color:#12210d;border:1px solid #98c873;
+  font-size:13px;font-weight:600;line-height:1.3;border-radius:6px;cursor:pointer;
+}
+#tester-settings #follow-end::before {
+  content:"";width:0;height:0;border:5px solid transparent;
+  border-left:8px solid currentColor;border-right:0;
+}
+#tester-settings #follow-end[aria-pressed=true]::before {
+  width:4px;height:10px;border:0;border-inline:3px solid currentColor;
+}
+#tester-settings #follow-end:hover {filter:brightness(1.12)}
+#tester-settings #follow-note {font-size:12px;margin:6px 0 10px;line-height:1.55}
+#follow-count {
+  padding:0 5px;border-radius:9px;background:#2c4429;color:var(--lime);
+  font:600 11px/17px var(--mono);min-width:17px;text-align:center;
+}
+#follow-history {padding:18px 20px;margin-bottom:16px;container:follows / inline-size}
+#follow-history .panel-head {margin-bottom:14px;gap:6px;flex-wrap:wrap}
+#follow-overview,.follow-row small,#follow-strip {font-size:12px;color:var(--muted)}
+#follow-list {display:grid;gap:9px}
+.follow-row {
+  border:1px solid #2e4035;background:#141f19;border-radius:9px;padding:15px 16px;
+  display:grid;gap:15px;grid-template-columns:minmax(185px,1.45fr) 1fr 1.1fr .72fr .7fr auto;
+  align-items:center;line-height:1.45;
+}
+.follow-name,.follow-line,.follow-actions {display:flex;flex-wrap:wrap;align-items:center;gap:7px}
+.follow-name {min-width:0;overflow-wrap:anywhere}
+.follow-name strong {font-size:14px;line-height:1.4}
+.follow-name small {flex:0 0 100%;font-size:12px}
+.follow-phase {
+  display:inline-flex;align-items:center;gap:6px;
+  padding:3px 8px;border-radius:12px;background:#26312a;color:#b5c2ba;
+  font-size:11px;font-weight:550;line-height:1.35;white-space:nowrap;
+}
+.follow-phase::before {content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+.follow-phase[data-state=on] {background:#233c29;color:#a7ee90}
+.follow-phase[data-state=warn] {background:#403627;color:#efc886}
+.follow-metric {display:grid;gap:5px}
+.follow-metric b {font:500 13px/1.4 var(--mono);color:#e0ece5;font-variant-numeric:tabular-nums}
+.follow-metric[data-sign=gain] b {color:#69ddad}
+.follow-metric[data-sign=loss] b {color:#fa9392}
+.follow-actions button {
+  background:#1d2d23;border:1px solid #374c3e;border-radius:6px;
+  padding:6px 11px;color:#d8e8db;font-size:12px;cursor:pointer;white-space:nowrap;
+}
+.follow-actions [data-action=open],.follow-actions [data-action=resume] {color:var(--lime)}
+.follow-actions button:hover {background:#314336;border-color:#688465}
+.follow-actions button:disabled {opacity:.6;cursor:wait}
+#follow-strip:not([hidden]) {
+  display:grid;gap:8px;line-height:1.4;padding:10px 12px;margin:0 0 10px;
+  background:#17251c;border-radius:8px;border:1px solid #2e4035;
+}
+#follow-strip .follow-line {gap:5px 8px}
+#follow-strip .follow-line a {margin-left:auto;font-size:12px}
+#follow-strip .follow-actions button {padding:5px 13px}
+#follow-strip .follow-counts {color:#c1d3c7;font-variant-numeric:tabular-nums}
+:is(.follow-row,#follow-strip) .follow-error {
+  grid-column:1/-1;font-size:12px;line-height:1.55;overflow-wrap:anywhere;color:#efc886;
+}
+@container follows (max-width:1000px) {
+  .follow-row {grid-template-columns:1fr 1fr .8fr .7fr;gap:12px}
+  .follow-name {grid-column:1/3}
+  .follow-actions {grid-area:1/3/2/5;justify-content:flex-end}
+}
+@container follows (max-width:570px) {
+  .follow-row {grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;padding:12px}
+  .follow-name,.follow-actions {grid-column:1/-1}
+  .follow-actions {grid-row:auto;justify-content:flex-start}
+  .follow-actions button {flex:1;padding-block:8px}
+  .follow-metric {gap:3px}
+  .follow-metric b {font-size:12px}
+}
+@media(max-width:600px) {
+  #follow-history {padding:13px}
+  #follow-history .panel-head {margin-bottom:10px}
+  #follow-history .panel-head h2 {font-size:15px}
+}

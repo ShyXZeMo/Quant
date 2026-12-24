@@ -1,0 +1,47 @@
+name: quantxzemo
+x-runtime: &runtime
+  image: quantxzemo:local
+  build:
+    context: .
+    dockerfile: Dockerfile
+  volumes:
+    - quant-data:/data
+  read_only: true
+  tmpfs:
+    - /tmp:mode=1777
+  security_opt:
+    - no-new-privileges:true
+  cap_drop: [ALL]
+services:
+  web:
+    <<: *runtime
+    environment:
+      QUANTXZEMO_MCP_ORIGIN: "${QUANTXZEMO_MCP_ORIGIN:-}"
+      QUANTXZEMO_SECURE_COOKIE: "${QUANTXZEMO_SECURE_COOKIE:-0}"
+    command: ["web", "--no-worker", "--no-runner", "--no-open", "--listen", "0.0.0.0:8787"]
+    ports:
+      - "127.0.0.1:8787:8787"
+    restart: unless-stopped
+  worker:
+    <<: *runtime
+    command: ["worker"]
+    restart: unless-stopped
+  runner:
+    <<: *runtime
+    command: ["runner"]
+    restart: unless-stopped
+  trader:
+    <<: *runtime
+    profiles: ["paper"]
+    command: ["trader", "--workspace", "${QUANTXZEMO_WORKSPACE:-local}", "--account", "demo", "--spec", "/app/examples/rising.json"]
+    network_mode: none
+  maintenance:
+    <<: *runtime
+    profiles: ["tools"]
+    command: ["--help"]
+    volumes:
+      - quant-data:/data
+      - ./backups:/backups
+    network_mode: none
+volumes:
+  quant-data: {}

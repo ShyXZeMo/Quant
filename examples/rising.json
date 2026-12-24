@@ -1,0 +1,148 @@
+{
+  "format": "quantxzemo.job.v1",
+  "instrument": {
+    "exchange": "offline",
+    "symbol": "DEMO_USDT",
+    "tick_size": 0.01,
+    "lot_size": 1,
+    "contract_size": 1
+  },
+  "simulation": {
+    "capital": 1000,
+    "fee_bps": 10,
+    "slippage_bps": 0,
+    "spread_bps": 0,
+    "maintenance_bps": 50
+  },
+  "data": {
+    "version": "handbook-9.v1",
+    "interval_secs": 60,
+    "bars": [
+      {
+        "ts": 1704067260,
+        "open": 100,
+        "high": 102,
+        "low": 99,
+        "close": 101,
+        "volume": 120,
+        "liquidity_lots": 2
+      },
+      {
+        "ts": 1704067320,
+        "open": 100,
+        "high": 103,
+        "low": 99,
+        "close": 102,
+        "volume": 120,
+        "liquidity_lots": 2
+      },
+      {
+        "ts": 1704067380,
+        "open": 102,
+        "high": 106,
+        "low": 101,
+        "close": 105,
+        "volume": 120,
+        "liquidity_lots": 2
+      },
+      {
+        "ts": 1704067440,
+        "open": 106,
+        "high": 108,
+        "low": 105,
+        "close": 107,
+        "volume": 120,
+        "liquidity_lots": 2
+      },
+      {
+        "ts": 1704067500,
+        "open": 107,
+        "high": 108,
+        "low": 104,
+        "close": 105,
+        "volume": 120,
+        "liquidity_lots": 2
+      },
+      {
+        "ts": 1704067560,
+        "open": 105,
+        "high": 106,
+        "low": 102,
+        "close": 103,
+        "volume": 120,
+        "liquidity_lots": 2
+      },
+      {
+        "ts": 1704067620,
+        "open": 103,
+        "high": 104,
+        "low": 99,
+        "close": 100,
+        "volume": 120,
+        "liquidity_lots": 2
+      },
+      {
+        "ts": 1704067680,
+        "open": 101,
+        "high": 102,
+        "low": 99,
+        "close": 100,
+        "volume": 120,
+        "liquidity_lots": 2
+      },
+      {
+        "ts": 1704067740,
+        "open": 100,
+        "high": 101,
+        "low": 99,
+        "close": 100,
+        "volume": 120,
+        "liquidity_lots": 2
+      }
+    ]
+  },
+  "strategy": {
+    "format": "quantxzemo.strategy.v1",
+    "symbol": "DEMO_USDT",
+    "period_secs": 60,
+    "timing": "close",
+    "leverage": 1,
+    "sizing": {
+      "method": "lots",
+      "lots": 3
+    },
+    "risk": {
+      "stop_long": "10",
+      "stop_short": "10"
+    },
+    "indicators": [
+      {
+        "id": "body",
+        "name": "实体变化",
+        "expression": "close - open"
+      }
+    ],
+    "id": "demo-rise",
+    "name": "阳线入场 · 多头",
+    "groups": {
+      "long": {
+        "mode": "all",
+        "rows": [
+          {
+            "formula": "cur.body > 0",
+            "weight": 1
+          }
+        ]
+      },
+      "exit_long": {
+        "mode": "all",
+        "rows": [
+          {
+            "formula": "gain >= 4",
+            "weight": 1
+          }
+        ]
+      }
+    }
+  }
+}
