@@ -15,6 +15,17 @@ test('运行图表连续移动只刷新悬浮数据，离开时清理光标', as
     data: { username: '交互测试', password },
   })
   expect(account.ok()).toBe(true)
+  // Quote ticks and new signal pages legitimately repaint the canvas. Hold their
+  // real requests while counting pointer-driven paints, then check live updates.
+  let resume!: () => void
+  const paused = new Promise<void>((resolve) => {
+    resume = resolve
+  })
+  page.once('close', resume)
+  await page.route(/\/api\/desk\/terminal\/(?:live|signals)(?:\?|$)/, async (route) => {
+    await paused
+    if (!page.isClosed()) await route.continue()
+  })
   await page.goto(base + '/#run')
   const surface = page.locator('#terminal-chart-candles')
   await expect(surface).toHaveAttribute('aria-label', /成交量/)
@@ -75,11 +86,17 @@ test('运行图表连续移动只刷新悬浮数据，离开时清理光标', as
       CanvasRenderingContext2D.prototype.clearRect = original
     }
   })
+  const live = page.waitForResponse(
+    (response) => response.url().includes('/api/desk/terminal/live?') && response.ok(),
+  )
+  resume()
   console.log('pointer profile', JSON.stringify(profile))
   await expect(page.locator('#tc-candle-tip')).toBeVisible()
   await shot(page, 'pointer')
   await surface.dispatchEvent('pointerleave', { pointerType: 'mouse' })
   await expect(page.locator('#tc-candle-tip')).toBeHidden()
+  await live
+  await expect(surface).toHaveAttribute('aria-label', /示例 · 形成中/)
   expect(errors).toEqual([])
   expect(profile.prices).toBeGreaterThan(12)
   expect(profile.invalidPrices).toEqual([])
