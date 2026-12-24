@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type FileChooser, type Page } from '@playwright/test'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { resolve, join } from 'node:path'
@@ -74,6 +74,13 @@ export async function connect(page: Page) {
   await expect(page.locator('#workspace-user-dialog')).toBeHidden()
   await expect(page.locator('qx-utilities .tool-tabs')).toBeVisible()
   expect(page.url()).not.toContain('access=')
+}
+// The template and batch views each own a hidden JSON input. Follow the
+// visible button so a hash transition cannot upload to the outgoing view.
+export async function importJobSnapshot(page: Page, file: Parameters<FileChooser['setFiles']>[0]) {
+  const button = page.locator('qx-utilities').getByRole('button', { name: '导入任务快照', exact: true })
+  const [picker] = await Promise.all([page.waitForEvent('filechooser'), button.click()])
+  await picker.setFiles(file)
 }
 export async function shot(page: Page, name: string) {
   if (process.env.QX_SHOTS) {

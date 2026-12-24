@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { startWorkspace, base, headers, connect, fits, shot } from './harness'
+import { startWorkspace, base, headers, connect, fits, shot, importJobSnapshot } from './harness'
 
 startWorkspace()
 
@@ -165,7 +165,7 @@ test('full job import rejects unsupported envelope fields', async ({ page }) => 
   await page.locator('qx-utilities').getByRole('link', { name: '批量回测' }).click()
   const job = JSON.parse(readFileSync(resolve('../examples/falling.json'), 'utf8'))
   const send = async (value: unknown) =>
-    page.locator('qx-utilities input[type=file]').setInputFiles({
+    importJobSnapshot(page, {
       name: 'job.json',
       mimeType: 'application/json',
       buffer: Buffer.from(JSON.stringify(value)),
@@ -215,7 +215,7 @@ test('extend report without mutating prior snapshot', async ({ page }) => {
 test('linked inputs and a named model survive a draft reload', async ({ page }) => {
   await connect(page)
   await page.locator('qx-utilities').getByRole('link', { name: '批量回测' }).click()
-  await page.locator('qx-utilities input[type=file]').setInputFiles(resolve('../examples/linked.json'))
+  await importJobSnapshot(page, resolve('../examples/linked.json'))
   await expect(page.locator('qx-utilities').getByText('ref_spot.body')).toBeVisible()
   await page
     .locator('qx-utilities')
@@ -274,11 +274,12 @@ test('publishing large input stores one private tape and reopens it unchanged', 
   }))
   await connect(page)
   await page.locator('qx-utilities').getByRole('link', { name: '批量回测' }).click()
-  await page.locator('qx-utilities input[type=file]').setInputFiles({
+  await importJobSnapshot(page, {
     name: 'long.json',
     mimeType: 'application/json',
     buffer: Buffer.from(JSON.stringify(job)),
   })
+  await expect(page.locator('qx-utilities').getByLabel('策略名称')).toHaveValue(job.strategy.name)
   await page.locator('qx-utilities').getByRole('button', { name: '保存版本' }).click()
   await expect(page.locator('qx-utilities').getByText('已发布 v1', { exact: true })).toBeVisible()
   await page.reload()

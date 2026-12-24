@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { startWorkspace, connect, fits, shot } from './harness'
+import { startWorkspace, connect, fits, shot, importJobSnapshot } from './harness'
 
 startWorkspace()
 
@@ -26,7 +26,7 @@ test('use a completed benchmark for Kelly sizing and re-open the published job',
   })
   await connect(page)
   await page.locator('qx-utilities').getByRole('link', { name: '批量回测' }).click()
-  await page.locator('qx-utilities input[type=file]').setInputFiles({
+  await importJobSnapshot(page, {
     name: 'manual.json',
     mimeType: 'application/json',
     buffer: Buffer.from(JSON.stringify(job)),
