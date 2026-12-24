@@ -167,7 +167,10 @@ function createCandleTip(id,volumeUnit=()=>"张"){
       time.dateTime=date.toISOString();
       time.textContent=chartBarTime.format(date);
       for(const [key,number] of numbers){
-        number.textContent=key==="volume"?chartQuantity.format(bar[key])+" "+volumeUnit():chartMarkerPrice.format(bar[key]);
+        // Hide floating-point noise from summed volume and generated prices.
+        // Significant digits also preserve small quotes below one cent.
+        const value=Number(Number(bar[key]).toPrecision(15));
+        number.textContent=key==="volume"?chartQuantity.format(value)+" "+volumeUnit():chartMarkerPrice.format(value);
       }
     }
     const key=JSON.stringify(rows);

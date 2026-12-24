@@ -31,6 +31,7 @@ test('运行图表连续移动只刷新悬浮数据，离开时清理光标', as
       return original.apply(this, args)
     }
     const stamps = new Set<string>()
+    const tooltipPrices = new Set<string>()
     const tip = document.querySelector('#tc-candle-tip time') as HTMLTimeElement
     const elapsed = []
     try {
@@ -49,10 +50,18 @@ test('运行图表连续移动只刷新悬浮数据，离开时清理光标', as
         elapsed.push(performance.now() - start)
         await frame()
         if (tip.dateTime) stamps.add(tip.dateTime)
+        for (const amount of document.querySelectorAll(
+          '#tc-candle-tip [data-field]:not([data-field="volume"])',
+        )) {
+          tooltipPrices.add(amount.textContent || '')
+        }
       }
       return {
         paints,
         candles: stamps.size,
+        // This ETH sample has a 0.01 tick. Raw floating-point noise must not widen the tooltip.
+        cleanPrices:
+          tooltipPrices.size > 0 && [...tooltipPrices].every((value) => /^[\d,]+\.\d{2}$/.test(value)),
         dispatchMs: Math.round(elapsed.reduce((a, b) => a + b, 0)),
         slowestMs: Math.round(Math.max(...elapsed)),
       }
@@ -66,6 +75,7 @@ test('运行图表连续移动只刷新悬浮数据，离开时清理光标', as
   await surface.dispatchEvent('pointerleave', { pointerType: 'mouse' })
   await expect(page.locator('#tc-candle-tip')).toBeHidden()
   expect(errors).toEqual([])
+  expect(profile.cleanPrices).toBe(true)
   expect(profile.candles).toBeGreaterThan(12)
   expect(profile.paints).toBeLessThan(9)
 })
