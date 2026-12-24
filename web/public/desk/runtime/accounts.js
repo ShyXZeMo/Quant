@@ -173,10 +173,20 @@ const QuantAccounts=(()=>{
   function button(text,fn,cls="text-link"){
     const b=el("button",text,cls);b.type="button";b.onclick=fn;return b;
   }
+  function removeButton(task,m,cb,style){
+    if(state.readOnly||!["failed","stopped"].includes(task.state))return null;
+    const label=task.state==="failed"?"移除异常任务":"移除已暂停任务";
+    const remove=button("×",()=>cb.remove(task),style);
+    remove.title=label;
+    remove.setAttribute("aria-label",label+" "+task.symbol+" "+(taskRecord(m,task)?.name||""));
+    remove.disabled=!!m.busy;
+    return remove;
+  }
   function rail(m,cb,runLabel){
     const content=document.createDocumentFragment(),selected=m.task?.account_id||current();
-    const rows=m.accounts.slice().sort((a,b)=>(b.id===selected)-(a.id===selected));
-    for(const account of rows){
+    const rail=$("terminal-accounts"),viewport=$("terminal-list-body"),offset=viewport.scrollTop;
+    // Accounts are already in creation order. Selection only changes highlighting.
+    for(const account of m.accounts){
       const tasks=m.tasks.filter(t=>t.account_id===account.id);
       const host=el("section",null,"rail-account"+(selected===account.id?" is-current":""));
       host.dataset.account=account.id;
@@ -208,12 +218,8 @@ const QuantAccounts=(()=>{
         jump.title=task.error||name(account);
         const card=el("div",null,"rail-task");
         card.append(jump);
-        if(!state.readOnly&&task.state==="stopped"){
-          const remove=button("×",()=>cb.remove(task),"rail-task-remove");
-          remove.title="移除已暂停任务";
-          remove.setAttribute("aria-label","移除已暂停任务 "+task.symbol+" "+(report?.name||""));
-          remove.disabled=!!m.busy;card.append(remove);
-        }
+        const remove=removeButton(task,m,cb,"rail-task-remove");
+        if(remove)card.append(remove);
         body.append(card);
       }
       if(!state.readOnly){
@@ -226,13 +232,20 @@ const QuantAccounts=(()=>{
       host.append(title,body);content.append(host);
     }
     if(!state.readOnly)content.append(button("＋ 添加账户",()=>open(""),"rail-account-add"));
-    $("terminal-accounts").replaceChildren(content);
-    const focus=$("terminal-accounts").querySelector('[aria-pressed="true"]');
-    if(focus&&focus.dataset.task!==$("terminal-accounts").dataset.selected){
-      $("terminal-accounts").dataset.selected=focus.dataset.task;
-      focus.scrollIntoView({block:"nearest",inline:"nearest"});
+    const fromRail=rail.contains(document.activeElement);
+    rail.replaceChildren(content);
+    if(viewport.scrollTop!==offset)viewport.scrollTop=offset;
+    const chosen=rail.querySelector('[aria-pressed="true"]');
+    const changed=rail.dataset.selected!==chosen?.dataset.task;
+    rail.dataset.selected=chosen?.dataset.task||"";
+    // A selection from the overview may be outside the rail. Never scroll
+    // the document, or move the list for a click within the rail.
+    if(changed&&chosen&&!fromRail&&chosen.getClientRects().length){
+      const rect=chosen.getBoundingClientRect(),view=viewport.getBoundingClientRect();
+      if(rect.bottom<=view.top)viewport.scrollTop+=rect.top-view.top;
+      else if(rect.top>=view.bottom)viewport.scrollTop+=rect.bottom-view.bottom;
     }
   }
   const taskRecord=(m,t)=>m.directRuns.find(r=>r.id===t.job_id)||m.reports.find(r=>r.id===t.job_id);
-  return {open,updateSnapshot,verify,modes,name,rail,select,current,available,isFresh,balance,button,taskRecord};
+  return {open,updateSnapshot,verify,modes,name,rail,select,current,available,isFresh,balance,button,taskRecord,removeButton};
 })();

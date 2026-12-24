@@ -197,7 +197,10 @@ function loadPerformance(profile){
   $("performance-source").value=profile?.performance_risk?"custom":"inherit";
   for(const [key,id] of Object.entries(performanceFields))$(id).value=performanceValue(key,p[key]);
 }
-function applyPerformance(row){
+function applyProfileSettings(row){
+  const margin=$("bitget-margin-mode").value;
+  if(margin==="crossed"||state.draft?.bitget_margin_mode)row.bitget_margin_mode=margin;
+  else delete row.bitget_margin_mode;
   if(!state.performanceForm?.edited){
     if(state.draft?.performance_risk)row.performance_risk={...state.draft.performance_risk};
     return row;
@@ -280,7 +283,7 @@ function readDraft() {
     for(const {key} of executionFilterFields)delete limits[key];
     Object.assign(limits,readMarketFilters());
     if(Object.keys(limits).length)row.market_filters=limits;else delete row.market_filters;
-    return state.performanceForm?applyPerformance(row):row;
+    return state.performanceForm?applyProfileSettings(row):row;
   }
   const row={score_only:true,score_timing:"intrabar",direction_score:readDirectionScore(),regime_score:readRegimeScore(),score_directions:readScoreDirections()};
   const indicators=profileIndicatorSubset(row);
@@ -327,7 +330,7 @@ function readDraft() {
       if(direction==="both")delete payload.trade_direction;else payload.trade_direction=direction;
     }
   }
-  return state.performanceForm?applyPerformance(payload):payload;
+  return state.performanceForm?applyProfileSettings(payload):payload;
 }
 function profileIssue(draft){
   if(state.sizing&&activeSizing().family==="score"&&activeSizing().key==="fixed"&&!(draft.custom_position?.fixed_notional_usdt>0))

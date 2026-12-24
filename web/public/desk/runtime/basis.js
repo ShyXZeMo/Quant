@@ -9,7 +9,7 @@ const QuantBasis = (()=>{
   let model, initial, onChange;
   const profile=()=>model.profiles.find(p=>p.id===selector.value);
   const stamp=t=>new Date(t*1000).toISOString().slice(0,16);
-  function populate(id){
+  function populate(id,preferCurrent=false){
     const rows=model.reports.filter(r=>r.profile_id===selector.value);
     reports.replaceChildren();
     const p=profile(),saved=rows.find(r=>r.id===id);
@@ -20,7 +20,7 @@ const QuantBasis = (()=>{
       reports.add(new Option((r.matches_current?"回测 · ":"历史快照 · ")+title,r.id));
     }
     if(p)reports.add(new Option("＋ 另做一次回测",""));
-    reports.value=saved?.id||Array.from(reports.options).find(o=>o.value===id)?.value||(p?"direct":rows[0]?.id||"");
+    reports.value=preferCurrent&&p?"direct":saved?.id||Array.from(reports.options).find(o=>o.value===id)?.value||(p?"direct":rows[0]?.id||"");
     onChange();
   }
   function setup(m,account,jobId,changed){
@@ -33,7 +33,16 @@ const QuantBasis = (()=>{
     const r=[...model.reports,...(model.directRuns||[])].find(r=>r.id===jobId);
     const id=r?.profile_id||m.profile?.id;
     if(all.has(id)&&(r||model.profiles.some(p=>p.id===id)))selector.value=id;
-    populate(jobId);
+    // Remote retries get a new task. Let edits to the saved strategy take
+    // effect, leaving the old snapshot available for explicit selection.
+    const retry=r?.direct&&m.task?.remote&&m.task.state==="failed"&&m.task.job_id===jobId;
+    if(retry){
+      for(const [key,value] of [["sample",r.sample_seconds],["evaluation",r.evaluation_ms]]){
+        const input=get(key);
+        if(Array.from(input.options).some(o=>o.value===String(value)))input.value=String(value);
+      }
+    }
+    populate(jobId,retry);
   }
   function describe(row,preview){
     const archive=QuantDesk.archive(),p=profile();

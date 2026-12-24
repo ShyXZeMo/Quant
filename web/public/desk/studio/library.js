@@ -42,6 +42,7 @@ function editProfile(profile,isNew=false) {
   state.draft=profile?{...profile}:null;state.isNew=isNew;state.dirty=isNew;state.profileConflict=false;
   state.sizing=PositionSizing.create(profile);
   loadSizingInputs(state.sizing,PositionSizing.resolve(state.sizing,state.sizing.route!=="native"));
+  $("bitget-margin-mode").value=profile?.bitget_margin_mode||"isolated";
   loadPerformance(profile);
   buildModules(profile);txt("library-feedback","");
   if(profile?.execution_modules)configureContract(executionPlan(profile).contract);

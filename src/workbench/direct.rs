@@ -193,14 +193,3 @@ pub(crate) async fn detail(db: &Store, a: &Access, id: &str) -> Result<Option<Va
         true,
     )))
 }
-
-pub(crate) async fn list(
-    db: &Store,
-    a: &Access,
-    selected: Option<&str>,
-) -> Result<Vec<Json<Value>>> {
-    Ok(sqlx::query_scalar("SELECT d.summary FROM desk_direct d JOIN desk_tasks t ON t.direct_id=d.id AND t.workspace=d.workspace
-        WHERE d.workspace=? AND NOT EXISTS(SELECT 1 FROM desk_removed_tasks h WHERE h.task_id=t.id AND h.generation=t.generation AND t.state='stopped')
-        GROUP BY d.id ORDER BY (d.id=?) DESC,MAX(t.state IN ('starting','running','reconcile')) DESC,MAX(t.touched) DESC,MAX(t.rowid) DESC LIMIT 200")
-        .bind(&a.workspace).bind(selected).fetch_all(&db.app).await?)
-}

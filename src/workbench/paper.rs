@@ -36,15 +36,54 @@ pub struct Task {
     pub error: Option<String>,
 }
 
-pub async fn list(db: &Store, a: &Access) -> Result<Vec<Task>> {
+/// One list for the desk, its direct-run picker and MCP. Rank before applying
+/// removals so dismissing the last attempt cannot revive an older failure.
+/// A retried launch may have a different snapshot, report, or revision.
+#[derive(sqlx::FromRow)]
+pub(crate) struct ListedTask {
+    #[sqlx(flatten)]
+    pub task: Task,
+    pub strategy_id: Option<String>,
+    pub summary: Option<sqlx::types::Json<serde_json::Value>>,
+}
+
+pub(crate) async fn listing(db: &Store, a: &Access) -> Result<Vec<ListedTask>> {
     Ok(sqlx::query_as(
-        "SELECT t.* FROM desk_tasks t LEFT JOIN desk_runs d ON t.job_id=d.job_id AND t.workspace=d.workspace WHERE t.workspace=? AND (t.direct OR d.hidden=0)
-         AND NOT EXISTS(SELECT 1 FROM desk_removed_tasks h WHERE h.task_id=t.id AND h.generation=t.generation AND t.state='stopped')
-         ORDER BY (state IN ('starting','running','reconcile')) DESC,touched DESC,t.rowid DESC LIMIT 200",
+        "WITH candidates AS (
+             SELECT t.rowid AS seq, t.account_id, t.symbol, t.source_id, t.touched,
+                    t.state IN ('starting','running','reconcile') AS active,
+                    CASE WHEN t.direct THEN json_extract(d.summary,'$.profile_id')
+                         ELSE json_extract(r.metadata,'$.profile.id') END AS strategy_id
+             FROM desk_tasks t
+             LEFT JOIN desk_direct d ON d.id=t.direct_id AND d.workspace=t.workspace
+             LEFT JOIN desk_runs r ON r.job_id=t.job_id AND r.workspace=t.workspace
+             WHERE t.workspace=? AND (t.direct OR r.hidden=0)
+         ), ranked AS (
+             SELECT *, row_number() OVER (
+                 PARTITION BY account_id, symbol, coalesce(nullif(strategy_id,''),source_id)
+                 ORDER BY active DESC, touched DESC, seq DESC
+             ) AS attempt FROM candidates
+         )
+         SELECT t.*, k.strategy_id, d.summary FROM ranked k
+         JOIN desk_tasks t ON t.rowid=k.seq
+         LEFT JOIN desk_direct d ON d.id=t.direct_id AND d.workspace=t.workspace
+         WHERE (t.state<>'failed' OR k.attempt=1
+                OR EXISTS(SELECT 1 FROM desk_dispatch x WHERE x.task_id=t.id))
+           AND NOT EXISTS(SELECT 1 FROM desk_removed_tasks h
+                 WHERE h.task_id=t.id AND h.generation=t.generation AND t.state IN ('stopped','failed'))
+         ORDER BY k.active DESC, k.touched DESC, k.seq DESC LIMIT 200",
     )
     .bind(&a.workspace)
     .fetch_all(&db.app)
     .await?)
+}
+
+pub async fn list(db: &Store, a: &Access) -> Result<Vec<Task>> {
+    Ok(listing(db, a)
+        .await?
+        .into_iter()
+        .map(|entry| entry.task)
+        .collect())
 }
 
 impl Task {

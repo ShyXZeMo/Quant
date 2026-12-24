@@ -146,6 +146,7 @@ pub(super) async fn run(
     run: Research,
 ) -> Result<()> {
     let mut api = client(db, a, &account)?;
+    api.bitget_margin = crate::exchange::private::BitgetMargin::from_profile(&run.profile)?;
     if account.environment == "live" {
         let permit = super::consent::Permit::for_task(db, task, &account).await?;
         // Re-check frozen launches made before the current contract limits.

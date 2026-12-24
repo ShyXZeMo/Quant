@@ -167,8 +167,10 @@ const QuantRun=(()=>{
     finally{m.busy=false;render();schedule();}
   }
   async function remove(t){
-    if(state.readOnly||m.busy||t.state!=="stopped")return;
-    if(!confirm("从账户任务中移除 "+t.symbol+" 的已暂停任务？历史账本和成交记录会保留。"))return;
+    if(state.readOnly||m.busy||!["stopped","failed"].includes(t.state))return;
+    const label=t.state==="failed"?"异常":"已暂停";
+    const name=QuantAccounts.taskRecord(m,t)?.name||t.symbol;
+    if(!confirm("从账户任务中移除「"+name+"」的"+label+"记录？历史账本、回测和成交记录会保留。"))return;
     m.busy=true;render();
     try{
       await QuantDesk.read("runner/remove",{task_id:t.id,generation:t.generation});

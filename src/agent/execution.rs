@@ -47,16 +47,6 @@ fn task_view(t: &Task) -> Value {
     json!({"task_id":t.id,"account_id":t.account_id,"source_id":t.job_id,"generation":t.generation,"state":t.state,"symbol":t.symbol,"follow":t.follow,"updated":t.touched})
 }
 
-type TaskInfo = (
-    String,
-    String,
-    i64,
-    String,
-    String,
-    String,
-    Option<String>,
-    i64,
-);
 pub(super) async fn status(ctx: &Context<'_>, _: Empty) -> Result<Value> {
     let runner = supervisor::status(ctx.db).await?;
     let accounts:Vec<_>=accounts::list(ctx.db,ctx.access()).await?.into_iter().map(|a|{
@@ -64,16 +54,11 @@ pub(super) async fn status(ctx: &Context<'_>, _: Empty) -> Result<Value> {
         json!({"account_id":a.id,"label":a.label,"exchange":a.exchange,"environment":a.environment,
             "revision":a.revision,"checked_at":snapshot.map(|s|&s["checked_at"]),"mode":snapshot.map(|s|&s["mode"])})
     }).collect();
-    let tasks:Vec<TaskInfo>=sqlx::query_as(
-        "SELECT t.id,t.account_id,t.generation,t.symbol,t.state,t.source_id,
-            json_extract(coalesce(d.metadata,r.metadata),'$.profile.id'),t.touched
-         FROM desk_tasks t LEFT JOIN desk_direct d ON d.id=t.direct_id AND t.workspace=d.workspace
-         LEFT JOIN desk_runs r ON r.job_id=t.job_id AND t.workspace=r.workspace
-         WHERE t.workspace=? AND (t.direct OR r.hidden=0)
-         ORDER BY (t.state IN ('starting','running','reconcile')) DESC,t.touched DESC,t.rowid DESC LIMIT 50")
-        .bind(&ctx.access().workspace).fetch_all(&ctx.db.app).await?;
-    let runs:Vec<_>=tasks.into_iter().map(|(id,account,generation,symbol,state,source,strategy,updated)|
-        json!({"task_id":id,"account_id":account,"generation":generation,"symbol":symbol,"state":state,"source_id":source,"strategy_id":strategy,"updated":updated})).collect();
+    let runs:Vec<_>=paper::listing(ctx.db,ctx.access()).await?.into_iter().take(50).map(|entry|{
+        let t=entry.task;
+        json!({"task_id":t.id,"account_id":t.account_id,"generation":t.generation,"symbol":t.symbol,
+               "state":t.state,"source_id":t.job_id,"strategy_id":entry.strategy_id,"updated":t.touched})
+    }).collect();
     Ok(
         json!({"accounts":accounts,"tasks":runs,"runner_online":runner.online,"owner_confirmation":runner.owner_confirmation}),
     )
@@ -177,8 +162,18 @@ async fn launch(ctx: &Context<'_>, q: Launch, environment: &str) -> Result<Reply
                 .fixed_notional_usdt
                 .map(|n| format!("，每笔固定 {n} USDT"))
                 .unwrap_or_default();
+            let margin = if a.exchange == "bitget" {
+                let target =
+                    crate::exchange::private::BitgetMargin::from_profile(&variant.profile)?;
+                format!(
+                    "，Bitget {}，启动时自动同步该合约保证金模式和杠杆",
+                    target.label()
+                )
+            } else {
+                String::new()
+            };
             lines.push(format!(
-                "{}\n分配 {} USDT，{} 倍杠杆，名义上限 {} USDT{fixed}",
+                "{}\n分配 {} USDT，{} 倍杠杆，名义上限 {} USDT{fixed}{margin}",
                 label(&a),
                 s.capital,
                 p.strategy.leverage,

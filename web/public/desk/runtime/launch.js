@@ -30,6 +30,9 @@ const QuantLaunch=(()=>{
   function modeName(value){
     return value==="dual"?"双向持仓":value==="single"?"单向持仓":"";
   }
+  function bitgetMargin(){
+    return detail?.profile?.bitget_margin_mode==="crossed"?"全仓":"逐仓";
+  }
   function strategyHint(p){
     if(p?.rules?.events)return "当前策略含历史事件因子，只支持本地固定回放。";
     const ctx=p?.execution_modules?.context;
@@ -64,7 +67,7 @@ const QuantLaunch=(()=>{
       conflict||=invalid;
       reading||=!!(check.checked&&waiting);
     }
-    if(conflict)issues.push(resume()?"原任务杠杆超出合约范围。请选择「直接运行 · 当前策略」后调整本次参数。":"请调整标出的账户杠杆，并与交易所设置保持一致。");
+    if(conflict)issues.push(resume()?"原任务杠杆超出合约范围。请选择「直接运行 · 当前策略」后调整本次参数。":"请调整标出的账户杠杆，使其符合该合约范围。");
     get("accounts-heading").textContent=ready&&real()?"本次账户":"选择账户";
     get("count").textContent="已选 "+n+" / "+targets.length;
     if(instant()&&direct()&&!sending)send.textContent=targets[0]?.a.provisional?"创建模拟账户并启动":"启动模拟";
@@ -134,6 +137,12 @@ const QuantLaunch=(()=>{
     const cap=number(box,"名义上限 · USDT",r.max_notional_usdt,0.01,1e12,"any",false);
     const fixed=r.sizing?.method==="fixed"?number(box,"每笔金额 · USDT",r.sizing.notional_usdt,0.01,1e12):null;
     const item={a,check,capital,leverage,cap,fixed,note:el("p",null,"batch-result")};
+    if(!local()&&a.exchange==="bitget"&&!reason){
+      const margin=el("span",bitgetMargin()+" · 启动时同步","bitget-setting");
+      margin.classList.toggle("crossed",bitgetMargin()==="全仓");
+      margin.title="在策略工作台的仓位预算中修改。启动后会同步 Bitget 的保证金模式和本次杠杆。";
+      text.append(margin);
+    }
     if(real()&&!reason&&model.ownerConfirmation&&a.exchange!=="binance"){
       item.waiting=true;
       item.range=el("span","查询合约范围…","batch-leverage-range");
@@ -174,7 +183,7 @@ const QuantLaunch=(()=>{
     follow.options[1].textContent=local()&&!direct()&&!resume()?"回放后跟随新行情":"从启动时刻跟随新行情";
     follow.disabled=!allowed;
     get("description").textContent=r&&!direct()&&!resume()?[r.symbol,QuantDesk.platform(r.exchange),r.start+" 至 "+r.end+" UTC",r.sample_seconds+" 秒"].join(" · "):"请先选择一份已完成的回测。";
-    get("risk").textContent=local()?"":(modeName(p?.position_mode)||"")+" · 空仓、无挂单且杠杆匹配"+(real()?" · 实盘使用真实资金":" · 交易所模拟盘");
+    get("risk").textContent=local()?"":(modeName(p?.position_mode)||"")+" · 需空仓且无挂单"+(real()?" · 实盘使用真实资金":" · 交易所模拟盘");
     QuantBasis.describe(r,detail);
     if(!local()&&!r&&!direct()&&QuantBasis.profile())get("description").textContent+=strategyHint(QuantBasis.profile());
     if(p){
@@ -224,7 +233,8 @@ const QuantLaunch=(()=>{
   function show(id,jobId,environment){
     initial=typeof id==="string"?id:null;
     const chosenAccount=preferred();
-    get("heading").textContent=jobId?.startsWith("direct-")?"继续运行":"启动策略";
+    const retry=jobId&&model.task?.job_id===jobId&&model.task.state==="failed";
+    get("heading").textContent=retry?"重新运行":jobId?.startsWith("direct-")?"继续运行":"启动策略";
     mode.value=chosenAccount?.environment||environment;
     follow.value=jobId?$("qx-run-follow").value||"fixed":"follow";
     if(!modal.open)modal.showModal();
@@ -336,9 +346,14 @@ const QuantLaunch=(()=>{
         el("span",detail.name||get("strategy").selectedOptions[0]?.text));
       if(real())for(const item of list){
         const line=el("div",null,"approval-account");
-        line.append(el("span",QuantDesk.platform(item.a.exchange)+" · "+item.a.label),
+        const setting=item.a.exchange==="bitget"?" · "+bitgetMargin()+" · 同步杠杆":"";
+        line.append(el("span",QuantDesk.platform(item.a.exchange)+" · "+item.a.label+setting),
           el("b",item.capital.value+" USDT · "+item.leverage.value+"×"+(item.cap.value?" · 上限 "+item.cap.value+" USDT":"")+(item.fixed?" · 每笔 "+item.fixed.value+" USDT":"")));
         plan().append(line);
+      }
+      if(list.some(t=>t.a.exchange==="bitget")&&!local()){
+        const note=el("span","Bitget 将同步目标合约的保证金模式和杠杆，停止后保留设置。"+(bitgetMargin()==="全仓"?"全仓可能使用本次预算之外的账户保证金。":""),"bitget-review");
+        plan().append(note);
       }
       get("ack-text").textContent=real()?"已核对 "+jobs.length+" 个实盘账户及本次参数":"已核对 "+jobs.length+" 个账户和运行参数";
       get("ack-row").hidden=false;

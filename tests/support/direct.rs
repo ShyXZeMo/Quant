@@ -355,3 +355,119 @@ async fn upgrade_preserves_report_tasks_dispatch_receipts_and_uniqueness() -> Re
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn latest_failed_attempt_is_scoped_and_removing_it_keeps_audit_rows() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let db = Store::open(tmp.path()).await?;
+    let app = api::router(db.clone(), tmp.path().join("web"));
+    let (user, workspace) = account(&app, "retry-owner").await;
+    let (other, _) = account(&app, "retry-other").await;
+    let a = Access {
+        workspace: workspace.clone(),
+        role: "editor".into(),
+    };
+    let viewer = Access {
+        workspace: workspace.clone(),
+        role: "viewer".into(),
+    };
+    let cat = read(&app, &user, "profiles").await;
+    let mut cfg = direct(&cat["revision"]);
+    cfg["source"] = json!("public");
+    sqlx::query("INSERT INTO desk_runner VALUES(1,unixepoch(),0)")
+        .execute(&db.app)
+        .await?;
+    for id in ["one", "two"] {
+        sqlx::query("INSERT INTO desk_accounts(id,workspace,exchange,environment,label,verified_id,snapshot)
+         VALUES(?,?,'bitget','demo',?,?,json_object('checked_at',unixepoch(),'available',100000,'mode','dual','positions',json_array()))")
+            .bind(id).bind(&workspace).bind(id).bind(id).execute(&db.app).await?;
+    }
+    let mut last = None;
+    for (id, leverage, expected) in [("one", 200, 1), ("two", 150, 2), ("one", 150, 2)] {
+        let prepared = post(
+            &app,
+            &user,
+            "runner/prepare",
+            json!({"direct":cfg,"targets":[{"account_id":id,"revision":1,"leverage":leverage}]}),
+            true,
+        )
+        .await;
+        let job = prepared[0]["job_id"].as_str().unwrap();
+        let task = assignments::launch(
+            &db,
+            &a,
+            vec![assignments::Start {
+                account_id: Some(id.into()),
+                revision: Some(1),
+                follow: true,
+                job_id: job.into(),
+                confirmation: Some(format!("确认模拟盘下单:{id}:{job}")),
+            }],
+        )
+        .await?
+        .remove(0);
+        let listed = read(&app, &user, "runners").await;
+        assert_eq!(listed["tasks"].as_array().unwrap().len(), expected);
+        assert_eq!(listed["direct_runs"].as_array().unwrap().len(), expected);
+        assert_eq!(listed["tasks"][0]["id"], task.id);
+        let key = json!({"task_id":task.id,"generation":task.generation});
+        post(&app, &user, "runner/remove", key.clone(), false).await;
+        sqlx::query("UPDATE desk_tasks SET state='failed',error='fixture' WHERE id=?")
+            .bind(&task.id)
+            .execute(&db.app)
+            .await?;
+        last = Some(task);
+    }
+    let task = last.unwrap();
+    let key = json!({"task_id":task.id,"generation":task.generation});
+    post(&app, &other, "runner/remove", key.clone(), false).await;
+    assert!(
+        assignments::remove(&db, &viewer, serde_json::from_value(key.clone())?)
+            .await
+            .is_err()
+    );
+    post(
+        &app,
+        &user,
+        "runner/remove",
+        json!({"task_id":task.id,"generation":task.generation+1}),
+        false,
+    )
+    .await;
+    let current = read(&app, &user, "runners").await;
+    assert_eq!(current["tasks"].as_array().unwrap().len(), 2);
+    assert_eq!(current["tasks"][0]["id"], task.id);
+    sqlx::query("UPDATE desk_tasks SET state='reconcile' WHERE id=?")
+        .bind(&task.id)
+        .execute(&db.app)
+        .await?;
+    post(&app, &user, "runner/remove", key.clone(), false).await;
+    sqlx::query("UPDATE desk_tasks SET state='failed' WHERE id=?")
+        .bind(&task.id)
+        .execute(&db.app)
+        .await?;
+    post(&app, &user, "runner/remove", key, true).await;
+    let after = read(&app, &user, "runners").await;
+    assert_eq!(after["tasks"].as_array().unwrap().len(), 1);
+    assert_eq!(after["tasks"][0]["account_id"], "two");
+    assert_eq!(after["direct_runs"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM desk_tasks WHERE error='fixture'")
+            .fetch_one(&db.app)
+            .await?,
+        3
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM desk_direct")
+            .fetch_one(&db.app)
+            .await?,
+        3
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM desk_dispatch")
+            .fetch_one(&db.app)
+            .await?,
+        0
+    );
+    Ok(())
+}

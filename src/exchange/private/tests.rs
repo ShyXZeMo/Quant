@@ -1,5 +1,5 @@
 //! No exchange connections. Only construct requests and parse fixture replies.
-use super::{Client, Credentials, PositionMode, Request, Venue, receipts};
+use super::{BitgetMargin, Client, Credentials, PositionMode, Request, Venue, receipts};
 use crate::{
     domain::{Instrument, Side},
     engine::{Action, Order, Reason},
@@ -157,7 +157,14 @@ fn demo_hosts_signed_headers_and_order_scopes_are_separate() -> Result<()> {
     for v in VENUES {
         let c = client(v)?;
         let (i, mut o) = fixture(v);
-        let req = Request::order(&i, PositionMode::Single, &o, "qxfixture", 2000.10)?;
+        let req = Request::order(
+            &i,
+            PositionMode::Single,
+            BitgetMargin::Isolated,
+            &o,
+            "qxfixture",
+            2000.10,
+        )?;
         let built = c.signed(req.path, "", Some(&req.body), 1_780_000_000_000, false)?;
         assert_eq!(built.method(), reqwest::Method::POST);
         assert!(!built.url().as_str().contains("synthetic-secret"));
@@ -194,13 +201,38 @@ fn demo_hosts_signed_headers_and_order_scopes_are_separate() -> Result<()> {
             req.ack(v, &json!({"id":"1","symbol":"wrong","sCode":"0"}))
                 .is_err()
         );
-        let guard = Request::protection(&i, PositionMode::Single, o.side, "safety", 1960., o.lots)?;
+        let guard = Request::protection(
+            &i,
+            PositionMode::Single,
+            BitgetMargin::Isolated,
+            o.side,
+            "safety",
+            1960.,
+            o.lots,
+        )?;
         assert!(guard.protection);
         assert!(guard.path != req.path);
         o.stop_pct = None;
-        assert!(Request::order(&i, PositionMode::Single, &o, "other", 2000.10).is_err());
+        assert!(
+            Request::order(
+                &i,
+                PositionMode::Single,
+                BitgetMargin::Isolated,
+                &o,
+                "other",
+                2000.10
+            )
+            .is_err()
+        );
         o.action = Action::Close;
-        let exit = Request::order(&i, PositionMode::Single, &o, "exit", 1990.)?;
+        let exit = Request::order(
+            &i,
+            PositionMode::Single,
+            BitgetMargin::Isolated,
+            &o,
+            "exit",
+            1990.,
+        )?;
         let b = exit.body;
         assert!(
             b["reduce_only"] == true
@@ -284,7 +316,8 @@ fn hedge_orders_and_fills_are_bound_to_the_correct_leg() -> Result<()> {
             (Side::Short, "short", "close_short"),
         ] {
             o.side = side;
-            let stop = Request::protection(&i, mode, side, "stop", 1960., 5)?;
+            let stop =
+                Request::protection(&i, mode, BitgetMargin::Isolated, side, "stop", 1960., 5)?;
             let exit = if side == Side::Long { "sell" } else { "buy" };
             let b = &stop.body;
             assert!(b.get("reduceOnly").is_none());
@@ -318,7 +351,7 @@ fn hedge_orders_and_fills_are_bound_to_the_correct_leg() -> Result<()> {
                 let buy = (side == Side::Long) == opening;
                 let trade = if buy { "buy" } else { "sell" };
                 let signed = if buy { "0.005" } else { "-0.005" };
-                let req = Request::order(&i, mode, &o, "order", 2000.)?;
+                let req = Request::order(&i, mode, BitgetMargin::Isolated, &o, "order", 2000.)?;
                 let b = &req.body;
                 assert!(b.get("reduceOnly").is_none());
                 let mut raw = fill_reply(venue);
@@ -388,5 +421,44 @@ fn okx_hedge_resize_checks_both_request_and_existing_stop_ids() -> Result<()> {
         let res = json!([{"algoId":id,"reqId":tag,"sCode":"0"}]);
         assert_eq!(resize.ack(Venue::Okx, &res).is_ok(), ok);
     }
+    Ok(())
+}
+
+#[test]
+fn bitget_entry_exit_and_protection_use_the_same_frozen_margin() -> Result<()> {
+    let (i, o) = fixture(Venue::Bitget);
+    for position in [PositionMode::Single, PositionMode::Dual] {
+        for margin in [BitgetMargin::Crossed, BitgetMargin::Isolated] {
+            for side in [Side::Long, Side::Short] {
+                let mut order = o.clone();
+                order.side = side;
+                let entry = Request::order(&i, position, margin, &order, "entry", 2000.)?;
+                let stop =
+                    Request::protection(&i, position, margin, side, "stop", 1900., order.lots)?;
+                order.action = Action::Close;
+                let exit = Request::order(&i, position, margin, &order, "exit", 1980.)?;
+                for req in [entry, stop, exit] {
+                    assert_eq!(req.body["marginMode"], margin.code());
+                    if position == PositionMode::Dual {
+                        assert_eq!(req.body["posSide"], position.pos_side(side));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn bitget_settings_require_a_live_task_even_before_reading() -> Result<()> {
+    let mut c = client(Venue::Bitget)?;
+    c.demo = false;
+    let error = c
+        .configure_bitget("ETH_USDT", 5, PositionMode::Dual, || async {
+            panic!("unarmed clients must fail before an update");
+        })
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("执行授权"));
     Ok(())
 }

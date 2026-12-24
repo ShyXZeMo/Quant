@@ -27,7 +27,7 @@ function readFactorDraft(){
     if(!modulesOn()&&activeSizing().shared)p.rules.sizing=readSharedSizing();
   }
   if(typeof modulesOn==="function"&&modulesOn()){p.rules.leverage=$("stage-leverage").valueAsNumber;p.execution_modules=readModules();}
-  return state.performanceForm?applyPerformance(p):p;
+  return state.performanceForm?applyProfileSettings(p):p;
 }
 function validatedFactor(){
   const row=readFactorDraft();

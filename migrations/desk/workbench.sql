@@ -88,7 +88,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS desk_paper_ledger ON desk_tasks(account_id,job
 CREATE UNIQUE INDEX IF NOT EXISTS desk_direct_ledger ON desk_tasks(account_id,direct_id) WHERE remote=0;
 CREATE INDEX IF NOT EXISTS desk_direct_task ON desk_tasks(direct_id,workspace);
 CREATE UNIQUE INDEX IF NOT EXISTS desk_remote_owner ON desk_tasks(account_id) WHERE remote=1 AND state IN ('starting','running','reconcile');
--- Archive a stopped incarnation without losing its ledger or hiding a later restart.
+-- Archive a stopped or failed incarnation without losing its ledger or hiding a later restart.
 CREATE TABLE IF NOT EXISTS desk_removed_tasks(
     task_id TEXT PRIMARY KEY REFERENCES desk_tasks(id) ON DELETE CASCADE,
     generation INTEGER NOT NULL,

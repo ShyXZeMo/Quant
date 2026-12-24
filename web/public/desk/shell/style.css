@@ -948,6 +948,11 @@ body::before {
  display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr));align-items:start;gap:12px;margin:0
 }
 #strategy-config-panel #sizing-parameters {margin-top:12px}
+#bitget-margin-note {display:flex;align-items:center;gap:9px;margin-top:10px;padding:8px 10px;border:1px solid #a5cd8936;border-radius:8px;background:#adcf9310;color:#b9cbb6;font-size:12px;line-height:1.6}
+#bitget-margin-note::before {content:"";width:4px;align-self:stretch;background:var(--lime);border-radius:3px;flex:none}
+#bitget-margin-note.crossed {color:var(--amber);background:#dca2470c;border-color:#eab96345}
+#bitget-margin-note.crossed::before {background:currentColor}
+#strategy-config-panel #bitget-margin-mode:has(option[value="crossed"]:checked) {border-color:#bc954d;color:var(--amber)}
 #sizing-expression-label {grid-column:1/-1}
 #sizing-expression {font-family:var(--mono)}
 #sizing-result {color:var(--lime)}

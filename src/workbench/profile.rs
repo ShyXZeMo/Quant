@@ -17,6 +17,7 @@ pub(super) fn validate(p: &Value) -> Result<()> {
 }
 
 pub(crate) fn compile(p: &Value, symbol: &str, settings: &Settings) -> Result<(Plan, Simulation)> {
+    crate::exchange::private::BitgetMargin::from_profile(p)?;
     let staged = p.get("execution_modules").is_some();
     if staged && !p["execution_modules"]["context"].is_object() || !p["a1_full"].is_null() {
         bail!(
@@ -27,6 +28,7 @@ pub(crate) fn compile(p: &Value, symbol: &str, settings: &Settings) -> Result<(P
         let mut row = p.clone();
         if let Some(object) = row.as_object_mut() {
             object.remove("execution_modules");
+            object.remove("bitget_margin_mode");
         }
         row.as_object_mut()
             .context("无效的策略对象")?
@@ -83,4 +85,37 @@ pub(crate) fn compile(p: &Value, symbol: &str, settings: &Settings) -> Result<(P
     }
     sim.validate()?;
     Ok((plan, sim))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workbench::catalog::Catalog;
+
+    #[test]
+    fn bitget_margin_only_changes_exchange_execution() -> Result<()> {
+        let library = Catalog::default();
+        for id in ["A3-1", "D2-1", "ETH-A1"] {
+            let mut row = library.find(id).unwrap().clone();
+            let settings = Settings::default();
+            let (plan, sim) = compile(&row, "ETH_USDT", &settings)?;
+            for value in ["isolated", "crossed"] {
+                row["bitget_margin_mode"] = json!(value);
+                let (other, cost) = compile(&row, "ETH_USDT", &settings)?;
+                assert_eq!(
+                    serde_json::to_value(&plan.strategy)?,
+                    serde_json::to_value(&other.strategy)?,
+                    "{id}"
+                );
+                assert_eq!(
+                    serde_json::to_value(&sim)?,
+                    serde_json::to_value(&cost)?,
+                    "{id}"
+                );
+            }
+            row["bitget_margin_mode"] = json!("invalid");
+            assert!(validate(&row).is_err());
+        }
+        Ok(())
+    }
 }

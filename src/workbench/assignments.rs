@@ -363,12 +363,19 @@ pub async fn remove(db: &Store, a: &Access, q: Remove) -> Result<()> {
     let _guard = db.write_guard()?;
     let changed = sqlx::query(
         "INSERT INTO desk_removed_tasks(task_id,generation)
-         SELECT id,generation FROM desk_tasks WHERE workspace=? AND id=? AND generation=? AND state='stopped'
-         ON CONFLICT(task_id) DO UPDATE SET generation=excluded.generation,removed=unixepoch()"
-    ).bind(&a.workspace).bind(q.task_id).bind(q.generation).execute(&db.app).await?;
+         SELECT id,generation FROM desk_tasks t WHERE workspace=? AND id=? AND generation=?
+           AND (state='stopped' OR (state='failed' AND NOT EXISTS(
+               SELECT 1 FROM desk_dispatch x WHERE x.task_id=t.id)))
+         ON CONFLICT(task_id) DO UPDATE SET generation=excluded.generation,removed=unixepoch()",
+    )
+    .bind(&a.workspace)
+    .bind(q.task_id)
+    .bind(q.generation)
+    .execute(&db.app)
+    .await?;
     ensure!(
         changed.rows_affected() == 1,
-        "任务已变化，仅可移除已暂停的任务"
+        "任务已变化，仅可移除已暂停或无需对账的异常任务"
     );
     Ok(())
 }

@@ -1,5 +1,7 @@
 //! Narrow adapters for private USDT perpetual accounts. Every request uses
 //! fixed venue hosts. API keys never travel on a public-market request.
+mod bitget;
+pub(crate) use bitget::BitgetMargin;
 mod gate;
 mod guards;
 pub(crate) use guards::{Guard, Guards};
@@ -24,6 +26,7 @@ pub struct Client {
     venue: Venue,
     keys: Credentials,
     demo: bool,
+    pub(crate) bitget_margin: BitgetMargin,
     live_permit: Option<crate::workbench::consent::Permit>,
 }
 impl Client {
@@ -41,6 +44,7 @@ impl Client {
             venue,
             keys,
             demo: environment == "demo",
+            bitget_margin: BitgetMargin::default(),
             live_permit: None,
         })
     }

@@ -142,6 +142,12 @@ function renderSizingControls(){
   status.hidden=!notes.length;
   status.textContent=notes.join(" ");
   status.dataset.changed=String(changed);
+  const bitget=$("bitget-margin-mode"),hint=$("bitget-margin-note");
+  const crossed=bitget.value==="crossed";
+  showSizingField("bitget-margin-mode",edit.family!=="template",locked);
+  hint.hidden=edit.family==="template";
+  hint.classList.toggle("crossed",crossed);
+  hint.textContent=(crossed?"全仓会共享账户保证金，风险可能超过本次预算。":"")+"仅启动 Bitget 任务时同步该合约的保证金模式和杠杆。";
   showSizingField("stage-leverage",formula,locked);
   showSizingField("position-leverage",!formula&&edit.family!=="template",locked);
   $("stage-budget").hidden=!staged;

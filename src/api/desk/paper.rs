@@ -153,7 +153,8 @@ pub(super) async fn list(
     Extension(a): Extension<Access>,
     Query(q): Query<Selection>,
 ) -> Api<Json<Value>> {
-    let tasks = paper::list(&db, &a).await?;
+    let entries = paper::listing(&db, &a).await?;
+    let tasks: Vec<_> = entries.iter().map(|entry| &entry.task).collect();
     let task = match &q.task_id {
         Some(id) => Some(
             tasks
@@ -178,12 +179,12 @@ pub(super) async fn list(
         task.map(|t| t.job_id.as_str()).or(q.job_id.as_deref()),
     )
     .await?;
-    let direct_runs = direct::list(
-        &db,
-        &a,
-        task.map(|t| t.job_id.as_str()).or(q.job_id.as_deref()),
-    )
-    .await?;
+    let mut seen = std::collections::HashSet::new();
+    let direct_runs: Vec<_> = entries
+        .iter()
+        .filter(|entry| entry.task.direct && seen.insert(&entry.task.job_id))
+        .filter_map(|entry| entry.summary.as_ref())
+        .collect();
     let accounts = accounts::list(&db, &a).await?;
     let runner = crate::workbench::supervisor::status(&db).await?;
     Ok(Json(

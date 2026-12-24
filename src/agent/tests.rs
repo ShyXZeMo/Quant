@@ -105,6 +105,41 @@ async fn access_and_permission_cannot_be_claimed_in_arguments() -> Result<()> {
 }
 
 #[tokio::test]
+async fn bitget_margin_can_be_configured_on_legacy_profiles_without_starting_a_task() -> Result<()>
+{
+    let (_tmp, db, g) = fixture(Scope::Research).await?;
+    let ctx = Context {
+        db: &db,
+        grant: &g,
+        request: None,
+    };
+    let read = json!({"strategy_id":"A3-1","path":"/bitget_margin_mode"});
+    assert_eq!(
+        dispatch(&ctx, "strategy_get", read.clone()).await?["profile"],
+        "isolated"
+    );
+    let q = json!({"strategy_id":"A3-1","revision":0,"target_id":"A3-1","replace":true,"changes":{"/bitget_margin_mode":"crossed"}});
+    let mut bad = q.clone();
+    bad["changes"]["/bitget_margin_mode"] = json!("incorrect");
+    assert!(dispatch(&ctx, "strategy_save", bad).await.is_err());
+    let saved = dispatch(&ctx, "strategy_save", q).await?;
+    assert_eq!(saved["revision"], 1);
+    assert_eq!(
+        dispatch(&ctx, "strategy_get", read).await?["profile"],
+        "crossed"
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT (SELECT count(*) FROM desk_tasks)+(SELECT count(*) FROM desk_dispatch)"
+        )
+        .fetch_one(&db.app)
+        .await?,
+        0
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn edits_use_existing_fields_and_preserve_active_snapshot() -> Result<()> {
     let (_tmp, db, g) = fixture(Scope::Research).await?;
     let ctx = Context {

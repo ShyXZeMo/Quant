@@ -59,7 +59,13 @@
 .wallet-start,.wallet-empty{gap:8px;justify-content:center;color:var(--muted);font-size:12px;min-height:52px}
 .wallet-start{border:1px dashed #c6ddc32b;background:#080e093d;padding:14px;border-radius:10px;flex-wrap:wrap}
 .wallet-start button{margin-left:8px}
+.batch-target .bitget-setting.crossed,.bitget-review{color:var(--amber);font-size:12px;line-height:1.6}
+.bitget-review{display:block;margin-top:8px}
 .wallet-task-list{min-width:0}
+.wallet-task-row{display:grid;grid-template-columns:minmax(0,1fr) 28px;align-items:center;gap:4px;border-top:1px solid #c6d5bd1a}
+.wallet-task-row .status-task{border-top:none;min-width:0}
+.wallet-task-remove{color:var(--muted);font:18px/1 var(--mono);height:32px;background:transparent;border:0;border-radius:6px;cursor:pointer}
+.wallet-task-remove:is(:hover,:focus-visible){color:#ff9691;background:#ec706818}
 .status-task{display:grid;width:100%;grid-template-columns:minmax(0,1fr) auto 14px;gap:8px;align-items:center;padding:10px 1px;line-height:1.5;border-top:1px solid #c6d5bd1a;text-align:left}
 .wallet-strategy,.wallet-task-info{display:grid;gap:4px;min-width:0;font-size:13px}
 .wallet-strategy strong{font-weight:550;overflow-wrap:anywhere}
@@ -78,7 +84,7 @@
 @container wallet (min-width:760px){
  .account-status:only-child{display:grid;grid-template-columns:minmax(340px,1fr) minmax(350px,1.3fr);gap:24px;padding:16px 18px}
  .account-status:only-child .wallet-task-list{border-left:1px solid #bacbb922;padding-left:24px;display:flex;flex-direction:column;justify-content:center}
- .account-status:only-child .wallet-task-list>.status-task:first-child{border-top:none}
+ .account-status:only-child .wallet-task-list>:is(.status-task,.wallet-task-row):first-child{border-top:none}
  .account-status:only-child .status-task{grid-template-columns:1fr minmax(160px,auto) 14px}
  .account-status:only-child .wallet-task-info{display:flex;align-items:center;gap:20px;max-width:none;justify-content:space-between}
 }
@@ -151,7 +157,8 @@
 .batch-target .check small{margin:3px 0 0;font-weight:400}
 .batch-target input[type=checkbox]{width:16px;height:16px;flex:none}
 .batch-target input[type=number]{margin-top:3px;font-size:13px}
-.batch-leverage-range{display:inline-flex;align-items:center;margin-top:5px;padding:2px 6px;border-radius:5px;background:#bfdfac12;color:#b7cca9;font-size:11px;line-height:1.4;font-weight:500;font-variant-numeric:tabular-nums}
+.bitget-setting{margin-right:5px}
+.bitget-setting,.batch-leverage-range{display:inline-flex;align-items:center;margin-top:5px;padding:2px 6px;border-radius:5px;background:#bfdfac12;color:#b7cca9;font-size:11px;line-height:1.4;font-weight:500;font-variant-numeric:tabular-nums}
 .batch-leverage-range.conflict{color:#ffb69c;background:#f5846124}
 .batch-target input[type=number][aria-invalid=true]{border-color:#ed9878;background:#36241d;color:#ffd2bd;box-shadow:0 0 0 2px #e9886114}
 .batch-target .venue-mark{width:30px;height:30px;border-radius:8px}

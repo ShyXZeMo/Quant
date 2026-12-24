@@ -177,7 +177,7 @@ $("signal-method").onchange=()=>{
   }
   const symbol=$("paper-symbol").value,period=ruleModel().minutes,timing=ruleTiming();
   const next=rules?{id,name,rules:newRules()}:freshScore(id,name);
-  applyPerformance(next);
+  applyProfileSettings(next);
   const model=next.rules||next.decision_rules;
   model.minutes=period;
   if(ruleModel().events)model.events=cloneRules(ruleModel().events);

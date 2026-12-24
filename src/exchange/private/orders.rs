@@ -1,6 +1,6 @@
 //! An exchange acknowledgement is only a lookup key for the fill journal.
 //! Entries use a bounded IOC price. Reductions cannot reverse a position.
-use super::{Client, PositionMode, Venue, single};
+use super::{BitgetMargin, Client, PositionMode, Venue, single};
 use crate::{
     domain::{Instrument, Side},
     engine::Order,
@@ -43,6 +43,7 @@ impl Request {
     pub(crate) fn order(
         i: &Instrument,
         mode: PositionMode,
+        margin: BitgetMargin,
         o: &Order,
         client: &str,
         price: f64,
@@ -81,7 +82,7 @@ impl Request {
                 ("/api/v4/futures/usdt/orders", body)
             }
             Venue::Bitget => {
-                let mut b = json!({"category":"USDT-FUTURES","symbol":contract,"marginMode":"isolated","side":side,"clientOid":tag,
+                let mut b = json!({"category":"USDT-FUTURES","symbol":contract,"marginMode":margin.code(),"side":side,"clientOid":tag,
                     "qty":qty,"orderType":if reduce{"market"}else{"limit"}});
                 if dual {
                     b["posSide"] = json!(mode.pos_side(o.side));
@@ -130,6 +131,7 @@ impl Request {
     pub(crate) fn protection(
         i: &Instrument,
         mode: PositionMode,
+        margin: BitgetMargin,
         side: Side,
         client: &str,
         stop: f64,
@@ -166,7 +168,7 @@ impl Request {
             }
             Venue::Bitget => {
                 let mut body = json!({"category":"USDT-FUTURES","symbol":contract,
-                    "type":"tpsl","clientOid":tag,"marginMode":"isolated","tpslMode":"full","side":exit,
+                    "type":"tpsl","clientOid":tag,"marginMode":margin.code(),"tpslMode":"full","side":exit,
                     "slTriggerBy":"mark","slOrderType":"market","stopLoss":price});
                 if dual {
                     body["posSide"] = json!(mode.pos_side(side));

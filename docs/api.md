@@ -82,10 +82,12 @@
 | POST /runner/prepare | 从报告启动传 job_id，直接运行传 direct 对象（字段同 preview），另传 targets。每户传 account_id、revision，可加 initial_usdt、leverage、max_notional_usdt、fixed_notional_usdt。返回每户的 job_id。直接启动的编号以 direct- 开头，绑定账户版本，使用该编号启动时必须传对应账户和 follow=true。主网逐户检查最终杠杆，有一户超出合约范围时整批不创建。本步不启动交易 |
 | POST /runner/review | 所有者核对实盘时提交 targets，每项为 account_id、revision、job_id、follow。返回 180 秒内一次有效的 review_id，绑定当前登录会话和完整目标列表，此时没有交易任务 |
 | POST /runner/start、/runner/batch | 单户传 job_id、account_id、revision、follow，批量时包在 targets 数组。未指定账户的单户请求使用本地模拟。外部账户要求核验与确认。主网实盘必须走 batch，携带 review_id，无需输入逐户确认文字，任一项不匹配则整批不启动 |
-| GET /runners | 以 task_id 选中运行任务，也可按 job_id 定位。direct_runs 提供直接任务的策略和账户摘要。reports 中的 matches_current 表示报告策略快照与当前库中的同编号策略是否相同。before 查看更早流水。同一报告可以对应多个任务，推荐使用 task_id |
+| GET /runners | 以 task_id 选中运行任务，也可按 job_id 定位。direct_runs 提供直接任务的策略和账户摘要。reports 中的 matches_current 表示报告策略快照与当前库中的同编号策略是否相同。before 查看更早流水。同一报告可以对应多个任务，推荐使用 task_id。同账户、策略、合约隐藏被后续任务替代的异常记录，运行和待对账仍可见 |
 | POST /runner/stop | 传 task_id、generation，避免过时页面停止重启后的任务。外部账户进入待对账 |
-| POST /runner/remove | 传 task_id、generation。只允许所有者移除当前代次的 stopped 任务。历史执行流水不变 |
+| POST /runner/remove | 传 task_id、generation。只允许所有者移除当前代次的 stopped 或无委托记录的 failed 任务。历史执行流水不变 |
 | POST /runner/reconcile | 传 task_id、generation 和人工核对确认。服务端重新核对账户身份、空仓和挂单 |
+
+**Bitget 执行参数** 在策略对象顶层设置 `bitget_margin_mode`。可用 `isolated`（默认逐仓）或 `crossed`（全仓）。该值随策略快照冻结，杠杆取各账户最终参数。只有 Bitget 交易所任务启动时按需同步并复核。预览、保存、核验和回测均不修改交易所设置。
 
 **回测任务** 接受 UTC 日期、分钟或秒，需与所选采样周期对齐。成功后先返回任务编号，轮询 `GET /api/desk/job/status?id=...` 即可，不必保持提交连接。工作区中未完成的同一请求会返回同一编号。`market.phase` 在准备期间为 `waiting`、`checking`、`loading` 或 `writing`，提交完整输入快照后为空。`market.reused` 与 `market.fetched` 分别为复用和新增的主行情根数。计算阶段用 `completed_bars`、`total_bars` 读取进度。旧记录可能没有 `market`。
 

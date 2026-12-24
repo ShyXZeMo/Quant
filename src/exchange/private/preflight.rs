@@ -1,6 +1,6 @@
-//! Only read account settings. Mismatches require an explicit change at the
-//! venue. Starting a strategy must never silently reconfigure an account.
-use super::{Client, PositionMode, Venue, amount, single};
+//! Read-only checks for launch and each opening. Only Bitget startup has a
+//! separate write path, scoped to the frozen contract and its target leverage.
+use super::{BitgetMargin, Client, PositionMode, Venue, amount, single};
 use crate::domain::Side;
 use anyhow::{Result, ensure};
 use serde_json::Value;
@@ -26,6 +26,7 @@ fn check_leverage(
     name: &str,
     mode: PositionMode,
     leverage: u16,
+    margin: BitgetMargin,
     data: &Value,
 ) -> Result<()> {
     let check = |actual: f64| -> Result<()> {
@@ -55,52 +56,13 @@ fn check_leverage(
             );
             check(gate_leverage(data)?)?;
         }
-        Venue::Bitget => {
-            ensure!(
-                data["holdMode"]
-                    == if mode == PositionMode::Dual {
-                        "hedge_mode"
-                    } else {
-                        "one_way_mode"
-                    },
-                "Bitget 持仓模式变化"
-            );
-            let configs = &data["symbolConfigList"];
-            let contract = |r: &Value| r["category"] == "USDT-FUTURES" && r["symbol"] == name;
-            let label = format!("Bitget {name} USDT 永续配置");
-            let row = single(configs, &label, contract).map_err(|e| {
-                anyhow::anyhow!("{e}。请在 Bitget 统一账户核对该合约的逐仓设置和 {leverage} 倍杠杆")
-            })?;
-            match row["marginMode"].as_str() {
-                Some("isolated") => {}
-                Some("crossed" | "cross") => anyhow::bail!(
-                    "Bitget {name} 当前为全仓，本策略要求逐仓 {leverage} 倍。未更改交易所设置"
-                ),
-                _ => anyhow::bail!("Bitget {name} 保证金模式无法核验"),
-            }
-            let verify = |v: &Value| -> Result<()> {
-                let actual = amount(v).map_err(|_| {
-                    anyhow::anyhow!("Bitget {name} 未返回可识别的杠杆，请核对逐仓杠杆")
-                })?;
-                ensure!(
-                    actual == f64::from(leverage),
-                    "Bitget {name} 逐仓杠杆为 {actual} 倍，策略要求 {leverage} 倍"
-                );
-                Ok(())
-            };
-            match row["leverage"].as_array() {
-                Some(values) => {
-                    ensure!(
-                        values.len() == 1 || (mode == PositionMode::Dual && values.len() == 2),
-                        "Bitget {name} 杠杆设置不完整"
-                    );
-                    for value in values {
-                        verify(value)?;
-                    }
-                }
-                None => verify(&row["leverage"])?,
-            }
+        Venue::Bitget => super::bitget::Target {
+            name,
+            margin,
+            mode,
+            leverage,
         }
+        .verify(data)?,
         Venue::Binance => {
             let row = single(data, &format!("币安 {name} 合约配置"), |r| {
                 r["symbol"] == name
@@ -189,11 +151,23 @@ impl Client {
             }
             Venue::Binance => self.get("/fapi/v1/openAlgoOrders", "").await,
             Venue::Bitget => {
-                self.get(
-                    "/api/v3/trade/unfilled-strategy-orders",
-                    "category=USDT-FUTURES",
-                )
-                .await
+                let rows = self
+                    .get(
+                        "/api/v3/trade/unfilled-strategy-orders",
+                        "category=USDT-FUTURES",
+                    )
+                    .await?;
+                if let Some(list) = rows.as_array() {
+                    for row in list {
+                        if let Some(m) = row.get("marginMode") {
+                            ensure!(
+                                BitgetMargin::parse(m)? == self.bitget_margin,
+                                "Bitget 挂单保证金模式与任务不符"
+                            );
+                        }
+                    }
+                }
+                Ok(rows)
             }
             Venue::Okx => {
                 self.get(
@@ -243,7 +217,7 @@ impl Client {
                 .await?
             }
         };
-        check_leverage(self.venue, &name, mode, leverage, &data)
+        check_leverage(self.venue, &name, mode, leverage, self.bitget_margin, &data)
     }
 }
 
@@ -254,7 +228,16 @@ mod tests {
     #[test]
     fn bitget_distinguishes_missing_symbol_cross_margin_and_wrong_side_leverage() {
         let mut data = json!({"holdMode":"hedge_mode","symbolConfigList":[]});
-        let verify = |v: &Value| check_leverage(Venue::Bitget, "ETHUSDT", PositionMode::Dual, 5, v);
+        let verify = |v: &Value| {
+            check_leverage(
+                Venue::Bitget,
+                "ETHUSDT",
+                PositionMode::Dual,
+                5,
+                BitgetMargin::Isolated,
+                v,
+            )
+        };
         assert!(
             verify(&data)
                 .unwrap_err()
@@ -293,18 +276,52 @@ mod tests {
             ),
         ] {
             let name = venue.contract("ETH_USDT")?;
-            check_leverage(venue, &name, mode, 5, &data)?;
+            check_leverage(venue, &name, mode, 5, BitgetMargin::Isolated, &data)?;
             data[1][field] = json!(4);
-            assert!(check_leverage(venue, &name, mode, 5, &data).is_err());
+            assert!(check_leverage(venue, &name, mode, 5, BitgetMargin::Isolated, &data).is_err());
             data.as_array_mut().unwrap().pop();
-            assert!(check_leverage(venue, &name, mode, 5, &data).is_err());
+            assert!(check_leverage(venue, &name, mode, 5, BitgetMargin::Isolated, &data).is_err());
         }
         let data = json!({"holdMode":"hedge_mode","symbolConfigList":[{"symbol":"ETHUSDT","category":"USDT-FUTURES","marginMode":"isolated","leverage":"5"}]});
-        check_leverage(Venue::Bitget, "ETHUSDT", mode, 5, &data)?;
-        assert!(check_leverage(Venue::Bitget, "ETHUSDT", PositionMode::Single, 5, &data).is_err());
+        check_leverage(
+            Venue::Bitget,
+            "ETHUSDT",
+            mode,
+            5,
+            BitgetMargin::Isolated,
+            &data,
+        )?;
+        assert!(
+            check_leverage(
+                Venue::Bitget,
+                "ETHUSDT",
+                PositionMode::Single,
+                5,
+                BitgetMargin::Isolated,
+                &data
+            )
+            .is_err()
+        );
         let data = json!([{"symbol":"ETHUSDT","marginType":"ISOLATED","isAutoAddMargin":false,"leverage":"5"}]);
-        check_leverage(Venue::Binance, "ETHUSDT", mode, 5, &data)?;
-        assert!(check_leverage(Venue::Binance, "ETHUSDT", mode, 10, &data).is_err());
+        check_leverage(
+            Venue::Binance,
+            "ETHUSDT",
+            mode,
+            5,
+            BitgetMargin::Isolated,
+            &data,
+        )?;
+        assert!(
+            check_leverage(
+                Venue::Binance,
+                "ETHUSDT",
+                mode,
+                10,
+                BitgetMargin::Isolated,
+                &data
+            )
+            .is_err()
+        );
         Ok(())
     }
 }

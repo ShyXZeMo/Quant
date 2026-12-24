@@ -362,8 +362,12 @@ test('四平台五个账户分别补跑回测、批量启动和切换流水', as
   const cards = page.locator('.rail-task-link')
   await expect(cards).toHaveCount(5)
   await expect(page.locator(".rail-task-link:has-text('已核对')")).toHaveCount(5, { timeout: 45000 })
+  const labels = page.locator('.rail-account .rail-account-heading strong')
+  const original = Array.from({ length: 5 }, (_, i) => '趋势策略' + (i + 1))
+  await expect(labels).toHaveText(original)
   await page.locator('.rail-account').filter({ hasText: '趋势策略2' }).locator('.rail-task-link').click()
   await expect(page.locator('#qx-run-symbol')).toContainText('趋势策略2')
+  await expect(labels).toHaveText(original)
   await expect(page.locator('#terminal-account-error')).toBeEmpty()
   const info = await (await page.request.get(base + '/api/desk/job?id=' + tasks[1].job_id)).json()
   expect(info.result.capital).toBe(500)
@@ -1001,8 +1005,113 @@ test('空账户新建模拟可一步启动，暂停后再新建不带入旧账�
   expect(errors).toEqual([])
 })
 
+test('异常任务可从总览与账户列表移除，切换时保留账户顺序和滚动位置', async ({ page }) => {
+  const errors = await register(page)
+  const raw = await (await page.request.get(base + '/api/desk/runners')).json()
+  const accounts = Array.from({ length: 9 }, (_, i) => ({
+    id: 'acct-' + i,
+    exchange: 'gate',
+    label: '测试户' + i,
+    revision: 1,
+    environment: 'paper',
+  }))
+  const records = accounts.map((a, i) => ({
+    account_id: a.id,
+    id: 'direct-' + String(i + 1).padStart(32, '0'),
+    name: 'A3-1 · ETH 双向',
+    profile_id: 'A3-1',
+    exchange: 'gate',
+    symbol: 'ETH_USDT',
+    source: 'sample',
+    sample_seconds: 60,
+    direct: true,
+  }))
+  let tasks = records.map((r, i) => ({
+    account_id: r.account_id,
+    id: String(i + 1).padStart(32, '0'),
+    state: 'failed',
+    error: '合约核验未通过',
+    job_id: r.id,
+    direct: true,
+    generation: 2,
+    follow: true,
+    remote: false,
+    symbol: r.symbol,
+  }))
+  const removals: string[] = []
+  await page.route('**/api/desk/runners**', (route) => {
+    const q = new URL(route.request().url()).searchParams
+    const selected = tasks.find((t) => t.id === q.get('task_id'))
+    return route.fulfill({
+      json: {
+        ...raw,
+        accounts,
+        tasks,
+        selected_task: selected?.id ?? null,
+        direct_runs: records.filter((r) => tasks.some((t) => t.job_id === r.id)),
+      },
+    })
+  })
+  await page.route('**/api/desk/job?id=direct-*', (route) => {
+    const row = records.find((r) => r.id === new URL(route.request().url()).searchParams.get('id'))
+    return route.fulfill({
+      json: {
+        ...row,
+        profile: { id: 'A3-1', name: row?.name },
+        result: { capital: 500, leverage: 150, position_mode: 'dual' },
+      },
+    })
+  })
+  await page.route('**/api/desk/runner/remove', (route) => {
+    const q = route.request().postDataJSON()
+    expect(q.generation).toBe(2)
+    removals.push(q.task_id)
+    tasks = tasks.filter((t) => t.id !== q.task_id)
+    return route.fulfill({ json: { removed: true } })
+  })
+  await page.goto(base + '/#run')
+  const rail = page.locator('#terminal-accounts')
+  await expect(rail.locator('.rail-task-remove')).toHaveCount(9)
+  const target = rail.locator('.rail-task-link').nth(6)
+  await target.scrollIntoViewIfNeeded()
+  const panel = page.locator('#terminal-list-body')
+  const offset = await panel.evaluate((el) => el.scrollTop)
+  await target.click()
+  await expect(target).toHaveAttribute('aria-pressed', 'true')
+  await expect(rail.locator('.rail-account-heading strong')).toHaveText(accounts.map((a) => a.label))
+  expect(Math.abs((await panel.evaluate((el) => el.scrollTop)) - offset)).toBeLessThan(3)
+  await shot(page, 'failed-visible')
+  await rail.locator('.rail-task-remove').nth(6).click()
+  await expect(rail.locator('.rail-task-link')).toHaveCount(8)
+  await page.goto(base + '/#overview')
+  const summary = page.locator('.account-status').filter({ hasText: '测试户2' })
+  await summary.locator('.wallet-task-remove').click()
+  await expect(summary.locator('.status-task')).toHaveCount(0)
+  expect(removals).toEqual(['7', '3'].map((n) => n.padStart(32, '0')))
+  await page.unrouteAll({ behavior: 'wait' })
+  expect(errors).toEqual([])
+})
+
 test('同一策略逐平台检查公开杠杆范围，仅标出冲突账户，不改原值或发起核验', async ({ page }) => {
   const errors = await register(page)
+  await page.goto(base + '/#strategies')
+  const workSize = page.locator('[aria-controls="strategy-step-4"]').first()
+  await workSize.click()
+  const margin = page.locator('#bitget-margin-mode')
+  await expect(margin).toHaveValue('isolated')
+  await margin.selectOption('crossed')
+  await expect(page.locator('#bitget-margin-note')).toContainText('全仓会共享')
+  await shot(page, 'bitget-margin')
+  await page.locator('#strategy-next').click()
+  await page.locator('#save-profile').click()
+  await expect(page.locator('#profile-message')).toContainText('已保存')
+  await page.reload()
+  await workSize.click()
+  await expect(margin).toHaveValue('crossed')
+  const catalog = await (await page.request.get(base + '/api/desk/profiles')).json()
+  expect(catalog.factor_profiles.find((p: { id: string }) => p.id === 'A3-1').bitget_margin_mode).toBe(
+    'crossed',
+  )
   const calls: string[] = []
   let prepared = 0
   const accounts = ['bitget', 'gate', 'bitget', 'binance'].map((exchange, i) => ({
@@ -1020,11 +1129,51 @@ test('同一策略逐平台检查公开杠杆范围，仅标出冲突账户，�
       positions: [],
     },
   }))
-  await page.route('**/api/desk/runners**', async (route) => {
-    const response = await route.fetch()
-    await route.fulfill({
-      response,
-      json: { ...(await response.json()), accounts, owner_confirmation: true },
+  const snapshot = await (await page.request.get(base + '/api/desk/runners')).json()
+  const previous = {
+    id: 'direct-' + 'a'.repeat(32),
+    account_id: accounts[0].id,
+    profile_id: 'A3-1',
+    name: 'A3-1 · 历史逐仓',
+    exchange: 'bitget',
+    source: 'public',
+    symbol: 'ETH_USDT',
+    sample_seconds: 60,
+    evaluation_ms: 20,
+    direct: true,
+  }
+  const failed = {
+    id: 'd'.repeat(32),
+    job_id: previous.id,
+    account_id: accounts[0].id,
+    symbol: previous.symbol,
+    state: 'failed',
+    error: '旧的逐仓设置与账户全仓不一致',
+    generation: 1,
+    direct: true,
+    follow: true,
+    remote: true,
+  }
+  await page.route('**/api/desk/job?id=' + previous.id, (route) =>
+    route.fulfill({
+      json: {
+        ...previous,
+        profile: { id: 'A3-1', name: previous.name },
+        result: { position_mode: 'dual', capital: 100, leverage: 150 },
+      },
+    }),
+  )
+  await page.route('**/api/desk/runners**', (route) => {
+    const q = new URL(route.request().url()).searchParams
+    return route.fulfill({
+      json: {
+        ...snapshot,
+        accounts,
+        owner_confirmation: true,
+        tasks: [failed],
+        direct_runs: [previous],
+        selected_task: q.get('task_id') === failed.id ? failed.id : null,
+      },
     })
   })
   await page.route('**/api/desk/runner/limits**', async (route) => {
@@ -1046,6 +1195,8 @@ test('同一策略逐平台检查公开杠杆范围，仅标出冲突账户，�
   const first = page.locator('.batch-target').filter({ hasText: '交易一户' })
   const second = page.locator('.batch-target').filter({ hasText: '交易二户' })
   const input = first.locator('input[type=number]').nth(1)
+  await expect(first.locator('.bitget-setting')).toHaveText('全仓 · 启动时同步')
+  await expect(second.locator('.bitget-setting')).toHaveCount(0)
   await expect(first.locator('.batch-leverage-range')).toHaveText('合约 1–150×')
   await expect(second.locator('.batch-leverage-range')).toHaveText('合约 1–200×')
   await expect(input).toHaveValue('200')
@@ -1070,6 +1221,20 @@ test('同一策略逐平台检查公开杠杆范围，仅标出冲突账户，�
   expect(calls).not.toContain('binance')
   expect(calls.filter((v) => v === 'bitget')).toHaveLength(calls.filter((v) => v === 'gate').length)
   await page.locator('#batch-close').click()
+  await page.setViewportSize({ width: 1440, height: 960 })
+  await page.goto(base + '/#run')
+  await page.locator('.rail-task-link').click()
+  await expect(page.locator('#terminal-task-control')).toHaveText('重新运行')
+  await page.locator('#terminal-task-control').click()
+  await expect(page.locator('#batch-profile')).toHaveValue('direct')
+  await expect(page.locator('#batch-evaluation')).toHaveValue('20')
+  await expect(first.locator('.bitget-setting')).toContainText('全仓')
+  await page.locator('#batch-profile').selectOption(previous.id)
+  await expect(first.locator('.bitget-setting')).toContainText('逐仓')
+  await expect(input).toHaveValue('150')
+  await expect(input).toHaveAttribute('readonly', '')
+  await page.locator('#batch-close').click()
+  expect(prepared).toBe(0)
   await page.unrouteAll({ behavior: 'wait' })
   expect(errors).toEqual([])
 })

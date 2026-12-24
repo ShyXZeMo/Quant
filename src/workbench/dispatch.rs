@@ -130,7 +130,7 @@ impl Runner<'_> {
                 "开仓信号已过期"
             );
         }
-        let request = Request::order(instrument, mode, order, &tag, limit)?;
+        let request = Request::order(instrument, mode, self.api.bitget_margin, order, &tag, limit)?;
         let id = self.send(sequence, request).await?;
         let mut fills = Vec::new();
         for delay in [120, 240, 480, 750, 1000] {
@@ -153,7 +153,15 @@ impl Runner<'_> {
             match guard {
                 None => {
                     ensure!(opening, "减仓前未记录保护单");
-                    let req = Request::protection(instrument, mode, order.side, &tag, stop, lots)?;
+                    let req = Request::protection(
+                        instrument,
+                        mode,
+                        self.api.bitget_margin,
+                        order.side,
+                        &tag,
+                        stop,
+                        lots,
+                    )?;
                     let id = self
                         .send(sequence + 1, req)
                         .await
@@ -211,9 +219,11 @@ impl Runner<'_> {
         );
         let mode = PositionMode::required(job.strategy.hedge);
         self.api.verify_flat_orders().await?;
-        self.api
-            .verify_leverage(&run.symbol, job.strategy.leverage, mode)
-            .await?;
+        if self.account.exchange != "bitget" {
+            self.api
+                .verify_leverage(&run.symbol, job.strategy.leverage, mode)
+                .await?;
+        }
         let step = i64::from(job.data.interval_secs);
         if !self.task.direct {
             job.data =
@@ -230,6 +240,36 @@ impl Runner<'_> {
         .await?;
         let mut clock = Clock::new(&contract, &run, &job.strategy)?;
         let mut session = Session::arm(trader, job).await?;
+        if self.account.exchange == "bitget" {
+            let job = session.job();
+            let ready = || async {
+                ensure!(
+                    self.task.current(self.db).await?,
+                    "任务已停止，取消账户设置"
+                );
+                let snapshot = self.snapshot().await?;
+                mode.check(&snapshot.mode)?;
+                ensure!(
+                    snapshot.positions.is_empty() && snapshot.available >= job.simulation.capital,
+                    "设置前后账户资金或持仓发生变化，已停止启动"
+                );
+                self.api.verify_flat_orders().await?;
+                ensure!(
+                    self.task.current(self.db).await?,
+                    "任务已停止，取消账户设置"
+                );
+                Ok(())
+            };
+            // Verify the task and flat account before each write. Recheck
+            // funds and open orders before entering the execution loop.
+            if self
+                .api
+                .configure_bitget(&run.symbol, job.strategy.leverage, mode, ready)
+                .await?
+            {
+                ready().await?;
+            }
+        }
         let mut notice = clock.notice(session.last());
         if !self
             .task

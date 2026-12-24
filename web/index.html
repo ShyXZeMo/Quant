@@ -1579,7 +1579,15 @@
                               disabled
                             />
                           </label>
+                          <label class="bitget-margin-field">
+                            Bitget 保证金模式
+                            <select id="bitget-margin-mode" aria-describedby="bitget-margin-note">
+                              <option value="isolated">逐仓</option>
+                              <option value="crossed">全仓</option>
+                            </select>
+                          </label>
                         </div>
+                        <div id="bitget-margin-note" hidden></div>
                         <p id="sizing-method-note" class="form-note"></p>
                         <div id="sizing-constraints" hidden></div>
                         <div id="sizing-parameters" class="field-grid" hidden>

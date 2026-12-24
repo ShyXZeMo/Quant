@@ -88,9 +88,12 @@ const QuantSummary=(()=>{
     row.dataset.state=t.state;row.dataset.task=t.id;
     const left=el("span",null,"wallet-strategy"),right=el("span",null,"wallet-task-info");
     left.append(el("strong",title),el("small",t.symbol+(t.remote?" · 策略账本":"")));
-    right.append(el("span",runLabel(t),"task-status"),t.state==="reconcile"?el("span","待核对持仓","wallet-side"):position(v));
+    right.append(el("span",runLabel(t),"task-status"),t.state==="reconcile"?el("span","待核对持仓","wallet-side"):t.state==="failed"&&!v?el("span","查看原因","wallet-side"):position(v));
     row.append(left,right,icon("chevron"));row.title=t.error||title+" · 查看执行流水";
-    return row;
+    const remove=QuantAccounts.removeButton(t,m,cb,"wallet-task-remove");
+    if(!remove)return row;
+    const item=el("div",null,"wallet-task-row");
+    item.append(row,remove);return item;
   }
   function apiDetails(a,body){
     if(state.readOnly)return;
@@ -178,8 +181,8 @@ const QuantSummary=(()=>{
     const key=group||selected?.id;
     const views=new Map(m.views.filter(row=>row.account?.startsWith("desk-")).map(row=>[row.account.slice(5),row]));
     if(m.activity?.view&&m.task)views.set(m.task.id,m.activity.view);
-    const next=JSON.stringify([key,m.disabled,state.readOnly,m.accounts,api.map(a=>[fresh(a),checking(a),error(a)]),
-      m.tasks.map(t=>[t.id,t.state,t.error,taskRecord(m,t)?.name,views.get(t.id)])]);
+    const next=JSON.stringify([key,m.disabled,m.busy,state.readOnly,m.accounts,api.map(a=>[fresh(a),checking(a),error(a)]),
+      m.tasks.map(t=>[t.id,t.generation,t.state,t.error,taskRecord(m,t)?.name,views.get(t.id)])]);
     if(stamp===next)return;
     stamp=next;
     menu.replaceChildren(button("全部账户 · 汇总",()=>totals("all")));

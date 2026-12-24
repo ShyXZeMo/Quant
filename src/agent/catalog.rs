@@ -86,14 +86,20 @@ pub(super) async fn get(ctx: &Context<'_>, q: Read) -> Result<Value> {
     let c = Catalog::load(ctx.db, ctx.access(), q.revision).await?;
     let p = c.find(&q.strategy_id).context("当前版本没有该策略")?;
     let path = q.path.unwrap_or_default();
-    let content = p.pointer(&path).context("指定的策略字段不存在")?;
+    let margin = crate::exchange::private::BitgetMargin::from_profile(p)?;
+    let fallback = json!(margin.code());
+    let content = if path == "/bitget_margin_mode" {
+        &fallback
+    } else {
+        p.pointer(&path).context("指定的策略字段不存在")?
+    };
     ensure!(
         serde_json::to_vec(content)?.len() <= 64000,
         "配置较大，请通过 path 分段读取"
     );
     Ok(
         json!({"revision":c.revision,"strategy_id":q.strategy_id,"fingerprint":fingerprint(p)?,
-        "path":path,"profile":content}),
+        "path":path,"profile":content,"bitget_margin_mode":margin.code()}),
     )
 }
 
@@ -104,8 +110,8 @@ pub(super) async fn versions(ctx: &Context<'_>, _: super::Empty) -> Result<Value
     Ok(json!({"versions":versions,"factory_revision":0}))
 }
 
-/// Replace existing fields only. Whole groups, indicator arrays and full
-/// rules may be replaced; this deliberately rejects typos and identity edits.
+/// Only known fields can be edited. Older saved profiles implicitly
+/// used isolated margin and may not yet have the Bitget field.
 pub(super) type Changes = BTreeMap<String, Value>;
 pub(super) fn edit(base: &Value, changes: &Changes) -> Result<Value> {
     ensure!(changes.len() <= 64, "一次最多调整 64 个字段");
@@ -122,6 +128,11 @@ pub(super) fn edit(base: &Value, changes: &Changes) -> Result<Value> {
                 !changes.contains_key(&path[..pos]),
                 "不能同时覆盖父字段及其子字段"
             );
+        }
+        if path == "/bitget_margin_mode" {
+            p["bitget_margin_mode"] = value.clone();
+            crate::exchange::private::BitgetMargin::from_profile(&p)?;
+            continue;
         }
         let field = p
             .pointer_mut(path)
@@ -143,7 +154,7 @@ pub(super) struct Draft {
     /// 要保存的新 ID，省略时只可校验。更新原 ID 还需显式指定 replace。
     target_id: Option<String>,
     name: Option<String>,
-    /// 键是已存在的 JSON Pointer，如 /rules/leverage，值保留原类型。文本公式为字符串。
+    /// 现有 JSON Pointer（如 /rules/leverage）或 /bitget_margin_mode（isolated 逐仓、crossed 全仓）。Bitget 启动时会同步模式和杠杆。
     #[serde(default)]
     changes: Changes,
     #[serde(default)]
