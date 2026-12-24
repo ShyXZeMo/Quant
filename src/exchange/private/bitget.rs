@@ -58,6 +58,19 @@ pub(super) struct Target<'a> {
 impl Target<'_> {
     fn inspect(&self, data: &Value) -> Result<Status> {
         let name = self.name;
+        // A contract setting cannot enable cross trading on an isolated-only
+        // account. Never switch account level or write during a migration.
+        ensure!(
+            !matches!(
+                data["accountMode"].as_str(),
+                Some("upgrading" | "switching")
+            ),
+            "Bitget 账户模式正在切换，完成后再运行"
+        );
+        ensure!(
+            self.margin != BitgetMargin::Crossed || data["accountLevel"] != "isolated",
+            "Bitget 当前为现货＋逐仓账户，不支持合约全仓。请在策略工作台选择逐仓或换用支持全仓的账户"
+        );
         ensure!(
             data["holdMode"]
                 == if self.mode == PositionMode::Dual {

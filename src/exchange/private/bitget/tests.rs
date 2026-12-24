@@ -73,6 +73,33 @@ fn one_exact_setting_is_required_and_ambiguous_data_cannot_trigger_a_write() -> 
     Ok(())
 }
 
+#[test]
+fn account_level_stops_impossible_or_transitional_changes_before_writing() -> Result<()> {
+    let cross = target(BitgetMargin::Crossed);
+    let isolated = target(BitgetMargin::Isolated);
+    let mut s = settings("isolated", json!("150"));
+    s["accountLevel"] = json!("isolated");
+    assert!(
+        cross
+            .changes(&s)
+            .unwrap_err()
+            .to_string()
+            .contains("不支持合约全仓")
+    );
+    assert!(isolated.changes(&s)?.is_empty());
+    for level in ["basic", "advanced"] {
+        s["accountLevel"] = json!(level);
+        assert_eq!(cross.changes(&s)?.len(), 1);
+        assert!(isolated.changes(&s)?.is_empty());
+    }
+    for phase in ["upgrading", "switching"] {
+        s["accountMode"] = json!(phase);
+        assert!(cross.changes(&s).is_err());
+        assert!(isolated.verify(&s).is_err());
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn applies_cross_once_reads_back_and_skips_matching_configuration() -> Result<()> {
     let t = target(BitgetMargin::Crossed);
