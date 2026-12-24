@@ -100,7 +100,7 @@ pub(super) async fn protect(
             let ip = request
                 .extensions()
                 .get::<ConnectInfo<SocketAddr>>()
-                .map_or_else(|| IpAddr::V4(Ipv4Addr::LOCALHOST), |peer| peer.0.ip());
+                .map_or(IpAddr::V4(Ipv4Addr::LOCALHOST), |peer| peer.0.ip());
             if !throttle.accept(ip) {
                 return Err(Failure(
                     StatusCode::TOO_MANY_REQUESTS,

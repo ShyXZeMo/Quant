@@ -29,6 +29,14 @@ jobs:
           version = tomllib.loads(Path("Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
           with Path(os.environ["GITHUB_ENV"]).open("a", encoding="utf-8") as env:
               print(f"QX_VERSION={version}", file=env)
+      - name: Locate Windows SDK resource compiler
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $kits = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+          $rc = Get-ChildItem "$kits\*\x64\rc.exe" -File | Sort-Object FullName -Descending | Select-Object -First 1
+          if (!$rc) { throw 'Windows SDK resource compiler missing' }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $rc.DirectoryName
       - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
       - run: rustup default stable
       - run: cargo fmt --check

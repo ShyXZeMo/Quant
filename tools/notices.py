@@ -69,6 +69,7 @@ for kind, name, version, license_id, folder, url in sorted(rows):
         ):
             continue
         body = file.read_text(encoding="utf-8", errors="replace").strip()
+        body = "\n".join(line.rstrip() for line in body.splitlines())
         key = hashlib.sha256(body.encode()).hexdigest()[:16]
         texts[key] = body
         keys.append(key)

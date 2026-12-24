@@ -45,7 +45,7 @@ pub(super) async fn availability(c: &mut SqliteConnection) -> Result<Availabilit
 
 async fn pulse(c: &mut SqliteConnection) -> Result<()> {
     sqlx::query(
-        "INSERT INTO desk_runner(singleton,heartbeat,live) VALUES(1,unixepoch(),?) 
+        "INSERT INTO desk_runner(singleton,heartbeat,live) VALUES(1,unixepoch(),?)
         ON CONFLICT(singleton) DO UPDATE SET heartbeat=unixepoch(),live=excluded.live",
     )
     .bind(consent::allowed())

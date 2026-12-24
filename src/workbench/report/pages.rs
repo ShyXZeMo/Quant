@@ -125,7 +125,7 @@ impl Days {
                     .to_string();
                 days.push(
                     json!({"date":date,"full_day":full,"opening_equity":open,"closing_equity":close,
-                    "net_pnl":pnl,"return_pct":(open>0.).then(||100.*pnl/open)}),
+                    "net_pnl":pnl,"return_pct":super::percentage(pnl, open)}),
                 );
             }
             open = close;

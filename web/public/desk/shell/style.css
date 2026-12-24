@@ -1200,5 +1200,3 @@ body:has(#view-strategies:not([hidden])) .title-row {margin-bottom:0}
   #strategy-config-panel .work-buttons {flex-wrap:wrap;gap:6px}
   #studio-revision {display:none}
 }
-
-

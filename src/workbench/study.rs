@@ -95,7 +95,7 @@ struct Sample<'a> {
     headline: Option<Window>,
 }
 fn rate(n: usize, denom: usize) -> Option<f64> {
-    (denom > 0).then(|| n as f64 / denom as f64)
+    std::num::NonZeroUsize::new(denom).map(|total| n as f64 / total.get() as f64)
 }
 fn average(values: &[f64]) -> Option<f64> {
     (!values.is_empty()).then(|| values.iter().sum::<f64>() / values.len() as f64)

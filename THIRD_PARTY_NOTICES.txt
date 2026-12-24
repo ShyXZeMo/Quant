@@ -48,7 +48,7 @@ https://github.com/dtolnay/async-trait
 
 Rust  atoi 2.0.0  MIT
 https://github.com/pacman82/atoi-rs
-60ae21e45c3d7bab
+1f9978a442976337
 
 Rust  atomic-waker 1.1.2  Apache-2.0 OR MIT
 https://github.com/smol-rs/atomic-waker
@@ -1212,7 +1212,7 @@ cde87abe221f413f
 
 Rust  zlib-rs 0.6.10  Zlib
 https://github.com/trifectatechfoundation/zlib-rs
-1a7d409d51427f4f
+6ddf0fba55d4ce67
 
 Rust  zmij 1.0.23  MIT
 https://github.com/dtolnay/zmij
@@ -1324,7 +1324,7 @@ https://www.npmjs.com/package/source-map-js
 
 Web  typescript 5.9.3  Apache-2.0
 https://www.npmjs.com/package/typescript
-c5217b0544ea9c91
+d446a8c73d7bbe48
 
 Web  vue 3.5.48  MIT
 https://www.npmjs.com/package/vue
@@ -2637,10 +2637,10 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
------ 60ae21e45c3d7bab -----
+----- 1f9978a442976337 -----
 MIT License
 
-Copyright (c) 2017 
+Copyright (c) 2017
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -12303,8 +12303,8 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
------ 1a7d409d51427f4f -----
-(C) 2024 Trifecta Tech Foundation 
+----- 6ddf0fba55d4ce67 -----
+(C) 2024 Trifecta Tech Foundation
 
 This software is provided 'as-is', without any express or implied
 warranty. In no event will the authors be held liable for any damages
@@ -12695,12 +12695,12 @@ CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
------ c5217b0544ea9c91 -----
+----- d446a8c73d7bbe48 -----
 Apache License
 
 Version 2.0, January 2004
 
-http://www.apache.org/licenses/ 
+http://www.apache.org/licenses/
 
 TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
 

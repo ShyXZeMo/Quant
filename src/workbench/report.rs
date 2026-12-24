@@ -203,11 +203,19 @@ fn compact_curve(
     *curve = out;
 }
 
+fn percentage(value: f64, base: f64) -> Option<f64> {
+    if base > 0.0 {
+        Some(100.0 * value / base)
+    } else {
+        None
+    }
+}
+
 pub fn basic(s: &Summary) -> Value {
     json!({"kind":"strategy_replay_v1","engine":"quantxzemo","symbol":s.symbol,"state":"complete",
         "engine_label":"因子策略 · QuantXZeMo","start_ts":s.start,"end_ts":s.end,"capital":s.capital,"ending":s.equity,"cash":s.cash,
         "return_pct":s.return_pct,"max_drawdown_pct":s.max_drawdown_pct,"trades":s.closed_trades,"wins":s.wins,
-        "win_rate_pct":(s.closed_trades!=0).then(||100.*s.wins as f64/s.closed_trades as f64),
+        "win_rate_pct":percentage(s.wins as f64, s.closed_trades as f64),
         "net_pnl":s.equity-s.capital,"realized_net_pnl":s.cash-s.capital,"unrealized":s.unrealized,
         "fees":s.fees,"funding":s.funding,"raw_candidates":s.signals,"liquidations":s.maintenance_calls,
         "open_at_end":u8::from(s.long_lots>0)+u8::from(s.short_lots>0),"fingerprint":s.strategy_sha256,
