@@ -62,9 +62,11 @@ async fn only_the_owner_can_confirm_one_exact_live_batch_once() -> Result<()> {
     );
     let cfg = json!({"strategy_id":"D2-1","revision":read(&app,&owner,"profiles").await["revision"],"symbol":"ETH_USDT","sample_seconds":60,"source":"public"});
     let mut targets = vec![];
+    // Binance has no public, account-independent ceiling. Keep the admission
+    // test fully offline. Public contract bounds use fixtures in contracts::limits.
     for id in ["alpha", "beta"] {
         sqlx::query("INSERT INTO desk_accounts(id,workspace,exchange,environment,label,verified_id,snapshot)
-            VALUES(?,?,'gate','live',?,?,json_object('checked_at',unixepoch(),'available',9000,'mode','dual','positions',json_array()))")
+            VALUES(?,?,'binance','live',?,?,json_object('checked_at',unixepoch(),'available',9000,'mode','dual','positions',json_array()))")
             .bind(id).bind(&workspace).bind(id).bind(id).execute(&db.app).await?;
         targets.push(json!({"account_id":id,"revision":1,"initial_usdt":150}));
     }

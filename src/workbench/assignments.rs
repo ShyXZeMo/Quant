@@ -178,6 +178,17 @@ pub async fn prepare(db: &Store, a: &Access, input: Prepare) -> Result<Vec<Prepa
         variants.push((account, variant, compiled.strategy, simulation));
     }
     drop(c);
+    // Validate the effective per-account override before freezing any member
+    // of the batch. No database connection is held during public requests.
+    futures_util::future::try_join_all(
+        variants
+            .iter()
+            .filter(|(account, ..)| account.environment == "live")
+            .map(|(account, run, strategy, _)| {
+                super::contracts::limits::check(&account.exchange, &run.symbol, strategy.leverage)
+            }),
+    )
+    .await?;
     // Neither path can start a task. The separate launch transaction must
     // still validate the individual accounts and confirmations.
     let Some(job_id) = report else {

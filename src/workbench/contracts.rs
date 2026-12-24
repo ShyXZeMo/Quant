@@ -1,5 +1,6 @@
 //! Trading increments come from the selected contract, never from the chart's
 //! decimal display precision. No estimates are substituted for missing fields.
+pub(crate) mod limits;
 use super::quotes::{self, fetch};
 use crate::{domain::Instrument, exchange::venue::Venue};
 use anyhow::{Context, Result, ensure};

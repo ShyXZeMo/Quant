@@ -81,6 +81,19 @@ pub(super) async fn symbols(
     ))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct LimitQuery {
+    exchange: crate::exchange::venue::Venue,
+    symbol: String,
+}
+pub(super) async fn leverage(Query(query): Query<LimitQuery>) -> Api<Json<Value>> {
+    let limits = crate::workbench::contracts::limits::read(query.exchange, &query.symbol).await?;
+    Ok(Json(
+        json!({"exchange":query.exchange,"symbol":query.symbol,"limits":limits}),
+    ))
+}
+
 pub(super) async fn candles(
     State(db): State<Store>,
     Extension(a): Extension<Access>,

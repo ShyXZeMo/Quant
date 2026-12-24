@@ -1001,6 +1001,79 @@ test('空账户新建模拟可一步启动，暂停后再新建不带入旧账�
   expect(errors).toEqual([])
 })
 
+test('同一策略逐平台检查公开杠杆范围，仅标出冲突账户，不改原值或发起核验', async ({ page }) => {
+  const errors = await register(page)
+  const calls: string[] = []
+  let prepared = 0
+  const accounts = ['bitget', 'gate', 'bitget', 'binance'].map((exchange, i) => ({
+    id: 'guard-' + i,
+    label: ['交易一户', '交易二户', '交易三户', '交易四户'][i],
+    exchange,
+    environment: 'live',
+    revision: 1,
+    snapshot: {
+      mode: 'dual',
+      checked_at: Math.floor(Date.now() / 1000),
+      equity: 995,
+      available: 920,
+      unrealized: 0,
+      positions: [],
+    },
+  }))
+  await page.route('**/api/desk/runners**', async (route) => {
+    const response = await route.fetch()
+    await route.fulfill({
+      response,
+      json: { ...(await response.json()), accounts, owner_confirmation: true },
+    })
+  })
+  await page.route('**/api/desk/runner/limits**', async (route) => {
+    const query = new URL(route.request().url()).searchParams
+    const exchange = query.get('exchange'),
+      symbol = query.get('symbol')
+    calls.push(String(exchange))
+    await route.fulfill({
+      json: { exchange, symbol, limits: { min: 1, max: exchange === 'bitget' ? 150 : 200 } },
+    })
+  })
+  await page.route('**/api/desk/runner/{prepare,batch,review}', async (route) => {
+    prepared++
+    await route.fulfill({ status: 422, json: { error: '测试内禁止启动' } })
+  })
+  await page.goto(base + '/#overview')
+  await page.locator('.account-status').filter({ hasText: '交易一户' }).locator('.wallet-play').click()
+  await page.locator('#batch-strategy').selectOption('A3-1')
+  const first = page.locator('.batch-target').filter({ hasText: '交易一户' })
+  const second = page.locator('.batch-target').filter({ hasText: '交易二户' })
+  const input = first.locator('input[type=number]').nth(1)
+  await expect(first.locator('.batch-leverage-range')).toHaveText('合约 1–150×')
+  await expect(second.locator('.batch-leverage-range')).toHaveText('合约 1–200×')
+  await expect(input).toHaveValue('200')
+  await expect(input).toHaveAttribute('aria-invalid', 'true')
+  await expect(page.locator('#batch-submit')).toBeDisabled()
+  await expect(page.locator('#batch-feedback')).toContainText('请调整')
+  await second.locator('input[type=checkbox]').check()
+  await expect(second.locator('input[type=number]').nth(1)).toHaveValue('200')
+  await shot(page, 'leverage-guard')
+  await input.fill('100')
+  await expect(page.locator('#batch-submit')).toBeEnabled()
+  await expect(first.locator('.batch-leverage-range')).not.toHaveClass(/conflict/)
+  await expect(second.locator('input[type=number]').nth(1)).toHaveValue('200')
+  await input.fill('151')
+  await expect(page.locator('#batch-submit')).toBeDisabled()
+  await page.setViewportSize({ width: 390, height: 820 })
+  await fits(page)
+  await shot(page, 'leverage-guard-mobile')
+  await first.locator('input[type=checkbox]').uncheck()
+  await expect(page.locator('#batch-submit')).toBeEnabled()
+  expect(prepared).toBe(0)
+  expect(calls).not.toContain('binance')
+  expect(calls.filter((v) => v === 'bitget')).toHaveLength(calls.filter((v) => v === 'gate').length)
+  await page.locator('#batch-close').click()
+  await page.unrouteAll({ behavior: 'wait' })
+  expect(errors).toEqual([])
+})
+
 test('实盘核对账户后无需输入文字，编辑预算使旧启动请求失效', async ({ page }) => {
   const errors = await register(page)
   const api = {
@@ -1022,6 +1095,16 @@ test('实盘核对账户后无需输入文字，编辑预算使旧启动请求�
     submitted = 0,
     prepared = 0
   let locked = true
+  await page.route('**/api/desk/runner/limits**', (route) => {
+    const query = new URL(route.request().url()).searchParams
+    return route.fulfill({
+      json: {
+        exchange: query.get('exchange'),
+        symbol: query.get('symbol'),
+        limits: { min: 1, max: 200 },
+      },
+    })
+  })
   await page.route('**/api/desk/runners**', async (route) => {
     const response = await route.fetch()
     await route.fulfill({

@@ -23,6 +23,7 @@ pub(super) fn routes() -> Router<Store> {
         .route("/accounts/save", post(accounts::save))
         .route("/accounts/remove", post(accounts::remove))
         .route("/accounts/verify", post(accounts::verify))
+        .route("/runner/limits", get(market::leverage))
         .route("/runner/preview", post(paper::preview))
         .route("/runner/prepare", post(paper::prepare))
         .route("/runner/review", post(paper::review))

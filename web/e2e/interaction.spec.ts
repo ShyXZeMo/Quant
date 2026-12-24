@@ -19,7 +19,13 @@ test('运行图表连续移动只刷新悬浮数据，离开时清理光标', as
   const surface = page.locator('#terminal-chart-candles')
   await expect(surface).toHaveAttribute('aria-label', /成交量/)
   await page.evaluate(() => document.fonts.ready)
-  await page.waitForTimeout(550)
+  // The accessible label can precede the first inspectable candle on a slow runner.
+  // Start profiling only once the real pointer has produced a populated tooltip.
+  await surface.hover()
+  const tip = page.locator('#tc-candle-tip')
+  await expect(tip).toBeVisible()
+  await expect(tip.locator('time')).toHaveAttribute('datetime', /T/)
+  await expect(tip.locator('[data-field="close"]')).toHaveText(/^[\d,]+\.\d{2}$/)
   const profile = await surface.evaluate(async (element) => {
     const canvas = element as HTMLCanvasElement
     const frame = () => new Promise<number>((r) => requestAnimationFrame(r))
@@ -35,8 +41,8 @@ test('运行图表连续移动只刷新悬浮数据，离开时清理光标', as
     const tip = document.querySelector('#tc-candle-tip time') as HTMLTimeElement
     const elapsed = []
     try {
+      await frame()
       for (let i = 0; i < 32; i++) {
-        await frame()
         const start = performance.now()
         for (let n = 0; n < 4; n++) {
           canvas.dispatchEvent(
@@ -60,8 +66,8 @@ test('运行图表连续移动只刷新悬浮数据，离开时清理光标', as
         paints,
         candles: stamps.size,
         // This ETH sample has a 0.01 tick. Raw floating-point noise must not widen the tooltip.
-        cleanPrices:
-          tooltipPrices.size > 0 && [...tooltipPrices].every((value) => /^[\d,]+\.\d{2}$/.test(value)),
+        prices: tooltipPrices.size,
+        invalidPrices: [...tooltipPrices].filter((value) => !/^[\d,]+\.\d{2}$/.test(value)),
         dispatchMs: Math.round(elapsed.reduce((a, b) => a + b, 0)),
         slowestMs: Math.round(Math.max(...elapsed)),
       }
@@ -75,7 +81,8 @@ test('运行图表连续移动只刷新悬浮数据，离开时清理光标', as
   await surface.dispatchEvent('pointerleave', { pointerType: 'mouse' })
   await expect(page.locator('#tc-candle-tip')).toBeHidden()
   expect(errors).toEqual([])
-  expect(profile.cleanPrices).toBe(true)
+  expect(profile.prices).toBeGreaterThan(12)
+  expect(profile.invalidPrices).toEqual([])
   expect(profile.candles).toBeGreaterThan(12)
   expect(profile.paints).toBeLessThan(9)
 })

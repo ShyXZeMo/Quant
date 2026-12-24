@@ -67,9 +67,9 @@ Windows x64 在构建后运行
 
 ```powershell
 python tools/package.py windows
-python tools/smoke.py dist/QuantXZeMo-Windows-x64-v0.3.14
-python tools/runner_check.py --binary dist/QuantXZeMo-Windows-x64-v0.3.14/QuantXZeMo.exe
-python tools/restart_check.py dist/QuantXZeMo-Windows-x64-v0.3.14
+python tools/smoke.py dist/QuantXZeMo-Windows-x64-v0.3.15
+python tools/runner_check.py --binary dist/QuantXZeMo-Windows-x64-v0.3.15/QuantXZeMo.exe
+python tools/restart_check.py dist/QuantXZeMo-Windows-x64-v0.3.15
 ```
 
 Linux x64 安装目标工具链和 musl 编译工具后运行
@@ -78,7 +78,7 @@ Linux x64 安装目标工具链和 musl 编译工具后运行
 rustup target add x86_64-unknown-linux-musl
 cargo build --release --locked --target x86_64-unknown-linux-musl
 python tools/package.py linux
-python tools/smoke.py dist/QuantXZeMo-Linux-x64-v0.3.14
+python tools/smoke.py dist/QuantXZeMo-Linux-x64-v0.3.15
 ```
 
 对比外部 SHA-256 与包内 `SHA256SUMS`。解压源码到新目录，再次构建，检查编译时依赖、静态资源和相对链接。跨版本测试可给 `tools/smoke.py` 追加 `--previous <旧版程序>`。签名与安装验证流程见[软件更新](updates.md)。模拟环境的回执不能证明真实交易所允许某个账户交易，也不能保证收益。

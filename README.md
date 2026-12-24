@@ -4,6 +4,11 @@
 
 [下载稳定版](https://github.com/ShyXZeMo/Quant/releases/latest) · [工作台](docs/workbench.md) · [安装与备份](docs/operations.md) · [软件更新](docs/updates.md) · [MCP 服务](docs/mcp-setup.md)
 
+## 0.3.15
+
+- 在启动窗口逐户显示 Gate、Bitget、OKX 的合约杠杆范围。只标出已选账户中超限的参数，调整当次杠杆不会改写原策略或交易所设置。
+- 网页和插件共用服务端检查。整批参数通过后才生成启动记录，执行前还会核对账户的实际设置。Binance 以账户档位为准。
+
 ## 0.3.14
 
 - 在交易运行页，点击状态旁的策略名切换策略，也可从账户卡片启动。支持直接按已保存策略启动或选用历史报告。暂停后可从列表移除，历史账本保留。
@@ -68,7 +73,7 @@ cargo run --locked -- --data ./local/data web
 
 - 在 Windows 的开发环境运行 `powershell -File tools/build-windows.ps1`，或在 Linux 运行 `sh tools/build-linux.sh`。
 - 已构建时可执行 `python tools/notices.py` 和 `python tools/package.py windows` 或 `python tools/package.py linux`。运行 `python tools/package.py source` 可单独打包源码。打包工具只拷贝发布清单的资源。
-- 验证解压后的安装包可用 `python tools/smoke.py dist/QuantXZeMo-Windows-x64-v0.3.14`，Linux 换成对应目录。
+- 验证解压后的安装包可用 `python tools/smoke.py dist/QuantXZeMo-Windows-x64-v0.3.15`，Linux 换成对应目录。
 - [代码分层与扩展](docs/architecture.md) 说明从哪里添加函数、行情或新执行能力。依赖信息和随附声明见 `THIRD_PARTY_NOTICES.txt`。
 
 ### 兼容范围

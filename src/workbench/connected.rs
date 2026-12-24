@@ -148,6 +148,9 @@ pub(super) async fn run(
     let mut api = client(db, a, &account)?;
     if account.environment == "live" {
         let permit = super::consent::Permit::for_task(db, task, &account).await?;
+        // Re-check frozen launches made before the current contract limits.
+        super::contracts::limits::check(&account.exchange, &run.symbol, job.strategy.leverage)
+            .await?;
         api.authorize(permit);
     }
     let (id, snapshot) = api.snapshot().await?;

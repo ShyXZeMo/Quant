@@ -78,7 +78,8 @@
 | POST /accounts/save | label、exchange、environment。编辑须带 id、revision。外部凭据只接受对应环境的 credentials 对象，包含 key、secret 和平台要求的 passphrase |
 | POST /accounts/remove、/accounts/verify | id、revision。核验会调用外部账户接口 |
 | POST /runner/preview | 传 strategy_id、revision、symbol、sample_seconds、source（public 或 sample），可选 evaluation_ms（20 或 200，仅用于公开盘中策略），读取已保存策略的参数，不读取私有账户 |
-| POST /runner/prepare | 从报告启动传 job_id，直接运行传 direct 对象（字段同 preview），另传 targets。每户传 account_id、revision，可加 initial_usdt、leverage、max_notional_usdt、fixed_notional_usdt。返回每户的 job_id。直接启动的编号以 direct- 开头，绑定账户版本，使用该编号启动时必须传对应账户和 follow=true。本步不启动交易 |
+| GET /runner/limits | 按 `exchange` 和 `symbol` 查询主网公开的合约杠杆范围。返回 `exchange`、`symbol` 和 `limits`（整数 `min`、`max`）。`limits=null` 表示没有统一公开范围，须按账户档位核验。该接口不读取私有账户 |
+| POST /runner/prepare | 从报告启动传 job_id，直接运行传 direct 对象（字段同 preview），另传 targets。每户传 account_id、revision，可加 initial_usdt、leverage、max_notional_usdt、fixed_notional_usdt。返回每户的 job_id。直接启动的编号以 direct- 开头，绑定账户版本，使用该编号启动时必须传对应账户和 follow=true。主网逐户检查最终杠杆，有一户超出合约范围时整批不创建。本步不启动交易 |
 | POST /runner/review | 所有者核对实盘时提交 targets，每项为 account_id、revision、job_id、follow。返回 180 秒内一次有效的 review_id，绑定当前登录会话和完整目标列表，此时没有交易任务 |
 | POST /runner/start、/runner/batch | 单户传 job_id、account_id、revision、follow，批量时包在 targets 数组。未指定账户的单户请求使用本地模拟。外部账户要求核验与确认。主网实盘必须走 batch，携带 review_id，无需输入逐户确认文字，任一项不匹配则整批不启动 |
 | GET /runners | 以 task_id 选中运行任务，也可按 job_id 定位。direct_runs 提供直接任务的策略和账户摘要。reports 中的 matches_current 表示报告策略快照与当前库中的同编号策略是否相同。before 查看更早流水。同一报告可以对应多个任务，推荐使用 task_id |

@@ -54,11 +54,22 @@ const QuantLaunch=(()=>{
   }
   function validate(){
     const n=chosen().length,issues=reasons();
+    let reading=false,conflict=false;
+    for(const {leverage,check,range,limits,waiting} of targets){
+      if(!range)continue;
+      const value=leverage.valueAsNumber;
+      const invalid=!!(check.checked&&limits&&Number.isFinite(value)&&(value<limits.min||value>limits.max));
+      leverage.setAttribute("aria-invalid",String(invalid));
+      range.classList.toggle("conflict",invalid);
+      conflict||=invalid;
+      reading||=!!(check.checked&&waiting);
+    }
+    if(conflict)issues.push(resume()?"原任务杠杆超出合约范围。请选择「直接运行 · 当前策略」后调整本次参数。":"请调整标出的账户杠杆，并与交易所设置保持一致。");
     get("accounts-heading").textContent=ready&&real()?"本次账户":"选择账户";
     get("count").textContent="已选 "+n+" / "+targets.length;
     if(instant()&&direct()&&!sending)send.textContent=targets[0]?.a.provisional?"创建模拟账户并启动":"启动模拟";
     if(n>16)issues.push("单批最多选择 16 个账户。");
-    send.disabled=sending||!detail||!n||issues.length>0||!!ready&&!ack.checked;
+    send.disabled=sending||reading||!detail||!n||issues.length>0||!!ready&&!ack.checked;
     if(issues.length)feedback.textContent=issues.join(" ");
     else if(!sending&&!ready&&detail&&!n)feedback.textContent="请选择账户";
   }
@@ -66,6 +77,37 @@ const QuantLaunch=(()=>{
     const wrap=el("label",title),input=el("input");
     Object.assign(input,{type:"number",value:value??"",min,max,step,required,placeholder:required?"":"沿用策略"});
     wrap.append(input);parent.append(wrap);return input;
+  }
+  // Group only the visible live accounts. Late replies from a prior
+  // strategy, symbol or mode cannot change the current form.
+  function loadLimits(symbol){
+    const rows=targets,groups=new Map();
+    for(const item of rows){
+      if(!item.range)continue;
+      const venue=item.a.exchange;
+      if(!groups.has(venue))groups.set(venue,[]);
+      groups.get(venue).push(item);
+    }
+    for(const [exchange,items] of groups){
+      const query=new URLSearchParams({exchange,symbol});
+      QuantDesk.read("runner/limits?"+query).then(reply=>{
+        if(targets!==rows||!modal.open)return;
+        const limit=reply.limits;
+        if(reply.exchange!==exchange||reply.symbol!==symbol||!Number.isInteger(limit?.min)||!Number.isInteger(limit?.max)||limit.min<1||limit.max<limit.min)throw Error();
+        for(const item of items){
+          item.limits=limit;
+          item.leverage.min=String(limit.min);
+          item.leverage.max=String(Math.min(200,limit.max));
+          item.range.textContent="合约 "+limit.min+"–"+limit.max+"×";
+        }
+      }).catch(()=>{
+        if(targets===rows)for(const item of items)item.range.textContent="提交时重查范围";
+      }).finally(()=>{
+        if(targets!==rows||!modal.open)return;
+        for(const item of items)item.waiting=false;
+        validate();
+      });
+    }
   }
   function row(a){
     const box=el("div",null,"batch-target has-limit");
@@ -92,6 +134,12 @@ const QuantLaunch=(()=>{
     const cap=number(box,"名义上限 · USDT",r.max_notional_usdt,0.01,1e12,"any",false);
     const fixed=r.sizing?.method==="fixed"?number(box,"每笔金额 · USDT",r.sizing.notional_usdt,0.01,1e12):null;
     const item={a,check,capital,leverage,cap,fixed,note:el("p",null,"batch-result")};
+    if(real()&&!reason&&model.ownerConfirmation&&a.exchange!=="binance"){
+      item.waiting=true;
+      item.range=el("span","查询合约范围…","batch-leverage-range");
+      item.range.title="交易所公布的合约杠杆范围。实际账户可用范围可能更小。";
+      text.append(item.range);
+    }
     function enabled(){for(const field of [capital,leverage,cap,fixed])if(field)field.disabled=!check.checked;}
     check.onchange=enabled;enabled();
     if(resume())for(const input of [capital,leverage,cap,fixed])if(input)input.readOnly=true;
@@ -131,6 +179,7 @@ const QuantLaunch=(()=>{
     if(!local()&&!r&&!direct()&&QuantBasis.profile())get("description").textContent+=strategyHint(QuantBasis.profile());
     if(p){
       targets=model.accounts.filter(a=>a.environment===mode.value&&(!resume()||a.id===r.account_id)).map(row);
+      if(real())loadLimits(r.symbol);
       if(instant()&&direct()&&!targets.length){
         const exchange=QuantDesk.venue();
         targets.push(row({id:"new-paper",exchange,environment:"paper",label:"默认模拟",provisional:true}));
