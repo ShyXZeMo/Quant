@@ -66,7 +66,8 @@
 }
 
 .cmp-reuse {display:grid;gap:10px;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;align-items:end}
-.cmp-reuse .cmp-action {background:var(--lime);color:var(--inner);font-weight:600;min-height:38px}
-.cmp-reused {color:var(--up);font-size:12px}
+.cmp-reuse .button {min-height:38px}
+.cmp-reused {color:var(--up);font-size:12px;display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px}
+.cmp-card {scroll-margin-block-start:12px}
 .cmp-reused:empty {display:none}
 @container (width < 600px){.cmp-reuse {grid-template-columns:1fr}}

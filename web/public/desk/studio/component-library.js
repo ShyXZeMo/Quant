@@ -21,6 +21,16 @@ const ComponentLibrary=(()=>{
     const value=owner(c,key)?.[key];
     return Array.isArray(value)?value.length>0:!!value;
   }
+  function showStage(id){
+    const card=$("cmp-"+id);
+    if(!card)return;
+    revealWorkField(card);
+    setStrategyStep(Number(card.closest(".strategy-step").id.split("-").at(-1)));
+    const control=card.querySelector(".cmp-top .cmp-open");
+    if(control?.getAttribute("aria-expanded")==="false")control.click();
+    control?.focus({preventScroll:true});
+    card.scrollIntoView({block:"start"});
+  }
   function render(ui,slot,c,p,adopt){
     if(!state.profiles)return;
     const donors=libraryProfiles(state.profiles).filter(v=>v.components&&
@@ -56,8 +66,12 @@ const ComponentLibrary=(()=>{
         }
         ui.refresh("reuse");
         const done=$("cmp-reuse").querySelector(".cmp-reused");
-        done.textContent="已复制到草稿 · "+source().name+" · "+(steps.find(([k])=>k===stage)?.[1]||(stage==="execution"?"精细撮合":"全部已启用组件"));
-      });
+        const item=steps.find(([k])=>k===stage);
+        const title=item?.[1]||(stage==="execution"?"精细撮合":"全部已启用组件");
+        done.append(node("span",null,"已复制到草稿 · "+source().name+" · "+title));
+        const target=stage==="execution"?"costs":item?.[2];
+        if(target&&$("cmp-"+target))done.append(button("查看配置",()=>showStage(target)));
+      },"button primary");
       const done=node("div","cmp-reused");done.setAttribute("role","status");
       const dropdown=choice(pending,"from","来源策略",donors.map(d=>[d.id,d.name+" · "+d.id]),()=>{
         pending.stage="";build();
