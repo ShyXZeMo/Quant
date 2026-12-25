@@ -113,17 +113,18 @@ const RecipeLibrary=(()=>{
     const rewrite=f=>f.replace(/\b(cur|prev|bar|hour|m[0-9]+)\.(\w+)/gi,(_,prefix,id)=>prefix+"."+map(id));
     return {rewrite,added:additions.length};
   }
+  const conflictAt=(message,part)=>Object.assign(Error(message),{part});
   function adoptLinked(out,donor,part){
     const other=donor.execution_modules;
     if(out.projection)throw Error("请先关闭精细撮合，再复用联动分仓。");
     if(part==="linked"){
       const conflict=RiskComponents.stageConflict(out.rules);
-      if(conflict)throw Error(conflict);
+      if(conflict)throw conflictAt(conflict,out.rules.allocation?"allocation":out.rules.reductions?.length?"reductions":"lots");
       out.execution_modules=structuredClone(other);
       out.execution_modules.context.contract=out.rules.contract;
       delete out.rules.sizing;
     }else{
-      if(!out.execution_modules)throw Error("请先在仓位预算中选用联动分仓，或先复用完整执行设置。");
+      if(!out.execution_modules)throw conflictAt("请先在仓位预算中选用联动分仓，或先复用完整执行设置。","linked");
       const a=out.execution_modules,b=other;
       const key=part.slice(7);
       if(key==="exits"){
@@ -147,7 +148,7 @@ const RecipeLibrary=(()=>{
     const linked=key.startsWith("linked");
     if(riskPages[key]&&out.projection)throw Error("精细撮合使用独立的分批和保护规则，请先关闭精细撮合。");
     if(out.execution_modules&&!linked&&riskPages[key]&&!["exit","exit_long","exit_short","pause","expiry","performance"].includes(key))
-      throw Error("基础执行模块与当前联动分仓重复，请先切换到基础执行。");
+      throw conflictAt("基础执行模块与当前联动分仓重复，请先切换到基础执行。","linked");
     if(linked)adoptLinked(out,s,key);
     const scene=key==="linked"||key==="linked_market"?out.execution_modules.context.scene:null;
     const conditions=groups[key]||[],paths=parts[key]||[];
@@ -172,7 +173,7 @@ const RecipeLibrary=(()=>{
     if(policy?.expression)policy.expression=rewrite(policy.expression);
     for(const [k,layer] of Object.entries(scores)){
       if(key!==k&&m.scores?.[k]&&!same(m.scores[k],layer))
-        throw Error("当前"+SignalLayers.names[k]+"与来源不同。请先明确复用该评分层，避免改变其他条件。");
+        throw conflictAt("当前"+SignalLayers.names[k]+"与来源不同。请先明确复用该评分层，避免改变其他条件。",k);
       m.scores??={};m.scores[k]=layer;
     }
     if(formulas.some(x=>/\bevent_(?:risk|score|age|confidence|surprise|count)\b/i.test(x))){
@@ -192,7 +193,12 @@ const RecipeLibrary=(()=>{
     checkRuleGroups(m.groups);
     const problems=RiskComponents.issues(m,out.execution_modules);
     if(problems.length)throw Error(problems[0]);
-    if(m.execution?.setup&&m.max_adds&&!m.execution.lots)throw Error("多周期加仓需要逐笔分仓，请先移除独立追加或启用分仓管理。");
+    // Validate the proposed composition before handing the detached draft
+    // to the editor. A linked allocation can add even when rules.max_adds is 0.
+    const issue=moduleIssue(out,m.contract);
+    if(issue)throw conflictAt(issue.message,issue.id==="execution-family"?"linked":null);
+    if(m.execution?.setup&&m.max_adds&&!m.execution.lots)
+      throw conflictAt("多周期加仓需要逐笔分仓，请先移除独立追加或启用分仓管理。",m.allocation?"allocation":"lots");
     return {out,added};
   }
   function show(key){

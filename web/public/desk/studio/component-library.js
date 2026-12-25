@@ -153,7 +153,8 @@ const ComponentLibrary=(()=>{
           }));
         }catch(e){
           const status=$("cmp-reuse").querySelector(".cmp-reused");
-          status.textContent=e.message;status.dataset.error="true";
+          status.replaceChildren(node("span",null,e.message));status.dataset.error="true";
+          if(e.part)status.append(button("前往调整",()=>RecipeLibrary.show(e.part)));
         }
       },"button primary");
       const done=node("div","cmp-reused");done.setAttribute("role","status");

@@ -304,7 +304,7 @@ function readModules(){
   }
   return mods;
 }
-function moduleIssue(row){
+function moduleIssue(row,contract=$("paper-symbol").value){
   if(!row?.execution_modules)return null;
   const c=executionPlan(row);
   const ctx=row.execution_modules.context;
@@ -329,7 +329,7 @@ function moduleIssue(row){
   if(ctx.scene&&!row.rules?.indicator_library.some(x=>x.id===ctx.scene.metric))
     return {id:"formula-scene",message:"市场方向因子已移除，请重新选择。"};
   if(!Number.isFinite(c.cap)||c.cap<=0)return {id:"stage-cap",message:"请填写大于 0 的名义仓位上限。"};
-  if(!c.contract||c.contract!==$("paper-symbol").value)return {id:"paper-symbol",message:"请选择策略运行合约。"};
+  if(!c.contract||c.contract!==contract)return {id:"paper-symbol",message:"请选择策略运行合约。"};
   if((c.entry!=="direct"||c.filter==="basis"||c.weighting==="model")&&(!/^[A-Z0-9]+_USDT$/.test(ctx.reference)||ctx.contract===ctx.reference))
     return {id:"stage-reference",message:"请填写有效的联动参照合约，联动时需与交易合约不同。"};
   if("long_pct" in ctx&&(!Number.isInteger(ctx.long_pct)||ctx.long_pct<1||ctx.long_pct>99))

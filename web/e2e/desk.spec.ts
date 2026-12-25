@@ -2,6 +2,7 @@ import { expect, test, type Page } from '@playwright/test'
 import { base, fits, password, shot, startWorkspace } from './harness'
 
 import { syntheticTape } from './calibrated'
+import { checkTemplateCombinations } from './composition'
 
 startWorkspace()
 let serial = 0
@@ -2418,6 +2419,14 @@ test('因子策略可以逐阶段添加校准组件，复用原来的复制与�
   expect(errors).toEqual([])
 })
 
+test('内置模板跨策略组合可以重复复制并原样通过后端校验', async ({ page }) => {
+  test.setTimeout(180000)
+  const errors = await register(page)
+  await page.goto(base + '/#strategies')
+  await checkTemplateCombinations(page)
+  expect(errors).toEqual([])
+})
+
 test('统一组件库能组合不同来源的条件和评分，重名指标自动改引用且可撤销', async ({ page }) => {
   test.setTimeout(90000)
   const errors = await register(page)
@@ -2584,6 +2593,18 @@ test('旧版评分导出导入后使用统一配置，在同一 ID 切换执行�
   await expect(page.locator('#module-market')).toBeVisible()
   await jump.selectOption('part-linked')
   await expect(page.locator('#execution-family')).toHaveValue('stage')
+  const reuse = page.locator('#cmp-reuse')
+  await reuse.locator('.cmp-open').click()
+  await reuse.locator('[data-component-key=from]').selectOption('D2-1')
+  for (const part of ['part-setup', 'part-retest']) {
+    await reuse.locator('[data-component-key=stage]').selectOption(part)
+    await reuse.getByRole('button', { name: '复制到草稿' }).click()
+    await expect(reuse.locator('.cmp-reused')).toContainText('联动分仓不能叠加')
+    await expect(page.locator('details[data-section=setup] > summary')).toContainText('未启用')
+    await expect(page.locator('details[data-section=confirmation] > summary')).toContainText('未启用')
+  }
+  await reuse.getByRole('button', { name: '前往调整' }).click()
+  await expect(page.locator('#execution-family')).toBeFocused()
   await page.locator('#execution-family').selectOption('native')
   await expect(page.locator('#execution-family')).toHaveValue('native')
   await page.locator('#save-profile').click()
@@ -2591,6 +2612,7 @@ test('旧版评分导出导入后使用统一配置，在同一 ID 切换执行�
   const current = await catalog(),
     updated = get(current, 'T-Old-Recipe')
   expect(updated.execution_modules).toBeUndefined()
+  expect(updated.rules.execution).toBeUndefined()
   expect(updated.rules.groups).toEqual(source.rules.groups)
   expect(updated.rules.scores).toEqual(source.rules.scores)
   expect(get(current, id)).toEqual(source)
