@@ -162,13 +162,9 @@ async fn launch(ctx: &Context<'_>, q: Launch, environment: &str) -> Result<Reply
                 .fixed_notional_usdt
                 .map(|n| format!("，每笔固定 {n} USDT"))
                 .unwrap_or_default();
-            let margin = if a.exchange == "bitget" {
-                let target =
-                    crate::exchange::private::BitgetMargin::from_profile(&variant.profile)?;
-                format!(
-                    "，Bitget {}，启动时自动同步该合约保证金模式和杠杆",
-                    target.label()
-                )
+            let margin = if a.exchange == "bitget" || variant.profile.get("margin_mode").is_some() {
+                let target = crate::exchange::private::MarginMode::from_profile(&variant.profile)?;
+                format!("，{}，账户设置不匹配时需在网页确认修改", target.label())
             } else {
                 String::new()
             };
@@ -230,9 +226,13 @@ async fn launch(ctx: &Context<'_>, q: Launch, environment: &str) -> Result<Reply
         .collect();
     // A fresh local session nonce binds the reviewed snapshot to this call.
     // It is never sent to either the model or the browser.
-    let review = if live {
+    let review = if remote {
         let nonce = accounts::uid();
-        let id = Review::issue(ctx.db, ctx.access(), &nonce, &targets).await?;
+        let (id, changes) = Review::inspect(ctx.db, ctx.access(), &nonce, &targets).await?;
+        ensure!(
+            changes.is_empty(),
+            "本次运行需要修改交易所设置。请在网页核对变更后启动，未更改账户"
+        );
         Some(Review::from_request(&nonce, &id, ctx.access(), &targets)?)
     } else {
         None

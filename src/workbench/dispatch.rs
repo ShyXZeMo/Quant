@@ -131,7 +131,7 @@ impl Runner<'_> {
                 "开仓信号已过期"
             );
         }
-        let request = Request::order(instrument, mode, self.api.bitget_margin, order, &tag, limit)?;
+        let request = Request::order(instrument, mode, self.api.margin, order, &tag, limit)?;
         let id = self.send(sequence, request).await?;
         let mut fills = Vec::new();
         for delay in [120, 240, 480, 750, 1000] {
@@ -157,7 +157,7 @@ impl Runner<'_> {
                     let req = Request::protection(
                         instrument,
                         mode,
-                        self.api.bitget_margin,
+                        self.api.margin,
                         order.side,
                         &tag,
                         stop,
@@ -236,42 +236,13 @@ impl Runner<'_> {
         let mut clock = Clock::new(&contract, &run, &job.strategy)?;
         let mut session = Session::arm(trader, job).await?;
         // Do not touch venue settings until all local warm-up checks pass.
-        self.prepare_mode(mode, session.job().simulation.capital)
-            .await?;
-        if self.account.exchange != "bitget" {
-            self.api
-                .verify_leverage(&run.symbol, session.job().strategy.leverage, mode)
-                .await?;
-        } else {
-            let job = session.job();
-            let ready = || async {
-                ensure!(
-                    self.task.current(self.db).await?,
-                    "任务已停止，取消账户设置"
-                );
-                let snapshot = self.snapshot().await?;
-                mode.check(&snapshot.mode)?;
-                ensure!(
-                    snapshot.positions.is_empty() && snapshot.available >= job.simulation.capital,
-                    "设置前后账户资金或持仓发生变化，已停止启动"
-                );
-                self.api.verify_flat_orders().await?;
-                ensure!(
-                    self.task.current(self.db).await?,
-                    "任务已停止，取消账户设置"
-                );
-                Ok(())
-            };
-            // Verify the task and flat account before each write. Recheck
-            // funds and open orders before entering the execution loop.
-            if self
-                .api
-                .configure_bitget(&run.symbol, job.strategy.leverage, mode, ready)
-                .await?
-            {
-                ready().await?;
-            }
-        }
+        self.prepare_settings(
+            &run.symbol,
+            mode,
+            session.job().strategy.leverage,
+            session.job().simulation.capital,
+        )
+        .await?;
         let mut notice = clock.notice(session.last());
         if !self.task.feed(self.db, notice).await? {
             return Ok(());

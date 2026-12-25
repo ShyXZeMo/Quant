@@ -66,7 +66,7 @@ function workDiff(before,after){
     performance_risk:"暂停与预警",decay_window:"滚动笔数",decay_action:"滚动净亏处理",streak_action:"日内连亏处理",loss_streak:"连亏笔数",
     daily_loss_fraction:"日亏预警",drawdown_fraction:"回撤预警",wick_cooldown_bars:"影线后禁入根数",
     mode:"组合方式",threshold:"门槛",weight:"权重",formula:"公式",rows:"条件",group:"子组",expression:"表达式",contract:"合约",
-    minutes:"周期",timing:"采样",first:"仅首个信号",hedge:"双向持仓",leverage:"杠杆",bitget_margin_mode:"Bitget 保证金模式",max_adds:"加仓上限",risk:"保护",
+    minutes:"周期",timing:"采样",first:"仅首个信号",hedge:"双向持仓",leverage:"杠杆",bitget_margin_mode:"原 Bitget 设置",margin_mode:"保证金模式",max_adds:"加仓上限",risk:"保护",
     sizing:"仓位算法",method:"算法",fraction:"凯利系数",win_rate_pct:"净胜率 %",reward_risk:"盈亏比",notional_usdt:"名义金额 USDT",
     margin:"保证金预算",initial_usdt:"策略启动资金",pct:"比例 %",max_loss_pct:"单笔亏损预算 %",min_trades:"最少结算笔数",
     size:"可开数量占比 %",trailing:"回吐止盈",activation:"激活门槛 %",giveback:"回吐比例 %",stop_long:"多仓止损",stop_short:"空仓止损",
@@ -89,9 +89,9 @@ function workDiff(before,after){
         const label=Array.isArray(b)?"第 "+(Number(key)+1)+" 项":titles[key]||key;
         walk(a[key],b[key],[...path,label]);
       }
-    }else if(path.at(-1)===titles.bitget_margin_mode){
-      const mode=value=>value==="crossed"?"全仓":"逐仓";
-      if(mode(a)!==mode(b))rows.push([titles.bitget_margin_mode,mode(a),mode(b)]);
+    }else if([titles.bitget_margin_mode,titles.margin_mode].includes(path.at(-1))){
+      const mode=value=>value==="crossed"?"全仓":value==="isolated"?"逐仓":"沿用原设置";
+      if(mode(a)!==mode(b))rows.push([path.at(-1),mode(a),mode(b)]);
     }else rows.push([path.join(" / "),describe(a),describe(b)]);
   }
   walk(before,after,[]);

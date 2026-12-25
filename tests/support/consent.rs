@@ -212,6 +212,15 @@ async fn only_an_explicit_exact_review_can_bind_a_position_change() -> Result<()
         submit(&app, &owner, "batch", &batch, false).await;
         batch["confirm_position_changes"] = json!(true);
         submit(&app, &other_session, "batch", &batch, false).await;
+        let mut forged = batch.clone();
+        forged["confirm_settings"] = json!([{"account_id":format!("change-{environment}"),"from":from,"to":to,"symbol":"ETH_USDT","leverage":10,"margin":"isolated","current":[{"margin":"crossed","leverage":2}]}]);
+        submit(&app, &owner, "batch", &forged, false).await;
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM desk_contract_switches")
+                .fetch_one(&db.app)
+                .await?,
+            0
+        );
         let mut changed = batch.clone();
         changed["targets"][1]["position_change"] = json!({"from":from,"to":to});
         submit(&app, &owner, "batch", &changed, false).await;

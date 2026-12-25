@@ -1,5 +1,6 @@
 //! Exercise signed request construction, decoded receipts and the durable
 //! one-use grant with synthetic clients. No requests leave the process.
+mod contract;
 use super::{PositionMode, Runner};
 use crate::{
     exchange::{credentials::Credentials, private::Client, venue::Venue},
@@ -221,7 +222,17 @@ async fn exercise(venue: Venue, dual: bool, case: Case) -> Result<()> {
         api,
         access: &access,
     };
-    let result = runner.prepare_mode(to, 10.).await;
+    let result = runner
+        .prepare_mode(
+            if case == Case::Matches {
+                to
+            } else {
+                PositionMode::required(!dual)
+            },
+            to,
+            10.,
+        )
+        .await;
     assert_eq!(
         result.is_ok(),
         matches!(case, Case::Switch | Case::Matches),
@@ -238,7 +249,20 @@ async fn exercise(venue: Venue, dual: bool, case: Case) -> Result<()> {
     );
     if case == Case::StaleRead {
         // Lost/stale read-back cannot reuse the grant.
-        assert!(runner.prepare_mode(to, 10.).await.is_err());
+        assert!(
+            runner
+                .prepare_mode(
+                    if case == Case::Matches {
+                        to
+                    } else {
+                        PositionMode::required(!dual)
+                    },
+                    to,
+                    10.
+                )
+                .await
+                .is_err()
+        );
     }
     assert_eq!(writes.load(SeqCst), usize::from(sent), "{case:?}");
     assert_eq!(

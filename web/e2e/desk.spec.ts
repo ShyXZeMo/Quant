@@ -165,11 +165,11 @@ test('单策略版本历史可导出和复制，保留资金和保证金模式�
   const initial = stored(await profiles())
   expect(await download('#export-profile')).toEqual(initial)
   await page.locator('[aria-controls="strategy-step-4"]').first().click()
-  await page.locator('#bitget-margin-mode').selectOption('crossed')
+  await page.locator('#contract-margin-mode').selectOption('crossed')
   await page.locator('#save-profile').click()
   await expect(page.locator('#profile-message')).toContainText('已保存')
   const saved = await profiles()
-  expect(stored(saved)).toMatchObject({ bitget_margin_mode: 'crossed' })
+  expect(stored(saved)).toMatchObject({ margin_mode: 'crossed' })
   expect(await download('#export-profile')).toEqual(stored(saved))
   await page.locator('#profile-history').click()
   await expect(page.locator('#profile-versions li')).toHaveCount(2)
@@ -184,7 +184,7 @@ test('单策略版本历史可导出和复制，保留资金和保证金模式�
   await expect(page.locator('#profile-history')).toBeDisabled()
   await expect(page.locator('#p-id')).toHaveValue('A3-1-2')
   await expect(page.locator('#p-name')).toHaveValue(/副本$/)
-  await expect(page.locator('#bitget-margin-mode')).toHaveValue('isolated')
+  await expect(page.locator('#contract-margin-mode')).toHaveValue('inherit')
   await fits(page)
   expect(await profiles()).toEqual(saved)
   expect(errors).toEqual([])
@@ -567,7 +567,7 @@ test('历史权益预设和手填只进入回测，已保存版本和草稿都�
   await open()
   await expect(budget).toHaveValue('10')
   await page.locator('[aria-controls="strategy-step-4"]').first().click()
-  await page.locator('#bitget-margin-mode').selectOption('crossed')
+  await page.locator('#contract-margin-mode').selectOption('crossed')
   await page.locator('#strategy-next').click()
   await page.locator('#history-equity [data-capital="100"]').click()
   const popup = page.waitForEvent('popup')
@@ -1358,10 +1358,10 @@ test('同一策略逐平台检查公开杠杆范围，仅标出冲突账户，�
   await page.goto(base + '/#strategies')
   const workSize = page.locator('[aria-controls="strategy-step-4"]').first()
   await workSize.click()
-  const margin = page.locator('#bitget-margin-mode')
-  await expect(margin).toHaveValue('isolated')
+  const margin = page.locator('#contract-margin-mode')
+  await expect(margin).toHaveValue('inherit')
   await margin.selectOption('crossed')
-  await expect(page.locator('#bitget-margin-note')).toContainText('全仓会共享')
+  await expect(page.locator('#contract-margin-note')).toContainText('全仓会共享')
   await shot(page, 'bitget-margin')
   await page.locator('#strategy-next').click()
   await page.locator('#save-profile').click()
@@ -1370,7 +1370,7 @@ test('同一策略逐平台检查公开杠杆范围，仅标出冲突账户，�
   await workSize.click()
   await expect(margin).toHaveValue('crossed')
   const catalog = await (await page.request.get(base + '/api/desk/profiles')).json()
-  expect(catalog.factor_profiles.find((p: { id: string }) => p.id === 'A3-1').bitget_margin_mode).toBe(
+  expect(catalog.factor_profiles.find((p: { id: string }) => p.id === 'A3-1').margin_mode).toBe(
     'crossed',
   )
   const calls: string[] = []
@@ -1456,8 +1456,8 @@ test('同一策略逐平台检查公开杠杆范围，仅标出冲突账户，�
   const first = page.locator('.batch-target').filter({ hasText: '交易一户' })
   const second = page.locator('.batch-target').filter({ hasText: '交易二户' })
   const input = first.locator('input[type=number]').nth(1)
-  await expect(first.locator('.bitget-setting')).toHaveText('全仓 · 启动时同步')
-  await expect(second.locator('.bitget-setting')).toHaveCount(0)
+  await expect(first.locator('.contract-setting')).toHaveText('全仓')
+  await expect(second.locator('.contract-setting')).toHaveText('全仓')
   await expect(first.locator('.batch-leverage-range')).toHaveText('合约 1–150×')
   await expect(second.locator('.batch-leverage-range')).toHaveText('合约 1–200×')
   await expect(input).toHaveValue('200')
@@ -1509,9 +1509,9 @@ test('同一策略逐平台检查公开杠杆范围，仅标出冲突账户，�
   await expect(page.locator('#batch-profile')).toHaveValue('direct')
   await expect(page.locator('#batch-evaluation')).toHaveValue('20')
   await expect(amount).toHaveValue(original)
-  await expect(first.locator('.bitget-setting')).toContainText('全仓')
+  await expect(first.locator('.contract-setting')).toContainText('全仓')
   await page.locator('#batch-profile').selectOption(previous.id)
-  await expect(first.locator('.bitget-setting')).toContainText('逐仓')
+  await expect(first.locator('.contract-setting')).toContainText('逐仓')
   await expect(input).toHaveValue('150')
   await expect(input).toHaveAttribute('readonly', '')
   await page.locator('#batch-close').click()
@@ -1549,6 +1549,7 @@ for (const environment of ['live', 'demo'] as const) {
       exchange: a.exchange,
     }))
     const submissions: unknown[] = []
+    let settingsChanges: unknown[] = []
     let reviewed = 0
     await page.route('**/api/desk/runner/limits**', (route) => {
       const params = new URL(route.request().url()).searchParams
@@ -1572,6 +1573,17 @@ for (const environment of ['live', 'demo'] as const) {
       expect(input.review_position_changes).toBe(true)
       expect(input.direct.strategy_id).toBe(strategy)
       expect(input.targets).toHaveLength(4)
+      settingsChanges = input.targets
+        .filter((_: unknown, i: number) => i !== 1)
+        .map((target: { account_id: string; leverage: number }) => ({
+          account_id: target.account_id,
+          symbol: input.direct.symbol,
+          from,
+          to,
+          leverage: target.leverage,
+          margin: 'isolated',
+          current: [{ margin: 'crossed', leverage: 5 }],
+        }))
       return route.fulfill({ json: rows })
     })
     const reviewedTargets = rows.map(({ account_id, revision, job_id }, i) => ({
@@ -1582,8 +1594,13 @@ for (const environment of ['live', 'demo'] as const) {
       ...(i === 1 ? {} : { position_change: { from, to } }),
     }))
     await page.route('**/api/desk/runner/review', (route) => {
-      expect(route.request().postDataJSON()).toEqual({ targets: reviewedTargets })
-      return route.fulfill({ json: { review_id: 'owner-' + ++reviewed } })
+      expect(route.request().postDataJSON()).toEqual({
+        targets: reviewedTargets,
+        inspect_settings: true,
+      })
+      return route.fulfill({
+        json: { review_id: 'owner-' + ++reviewed, settings_changes: settingsChanges },
+      })
     })
     await page.route('**/api/desk/runner/batch', (route) => {
       submissions.push(route.request().postDataJSON())
@@ -1612,6 +1629,9 @@ for (const environment of ['live', 'demo'] as const) {
       await expect(page.locator('.mode-account')).toHaveCount(3)
       await expect(dialog).not.toContainText('已匹配的账户')
       await expect(dialog).toContainText('主策略账户')
+      await expect(dialog).toContainText('全仓')
+      await expect(dialog).toContainText('逐仓')
+      await expect(dialog).toContainText('5×')
       await expect(dialog).toContainText('U 本位和币本位合约')
       await expect(page.locator('.mode-path b').first()).toHaveText(live ? '双向持仓' : '单向持仓')
       await expect(page.locator('#batch-position-accept')).toBeInViewport()
@@ -1641,6 +1661,7 @@ for (const environment of ['live', 'demo'] as const) {
       {
         review_id: 'owner-2',
         confirm_position_changes: true,
+        confirm_settings: settingsChanges,
         targets: reviewedTargets.map((t) =>
           live ? t : { ...t, confirmation: ['确认模拟盘下单', t.account_id, t.job_id].join(':') },
         ),
@@ -1670,6 +1691,20 @@ test('实盘核对账户后无需输入文字，编辑预算使旧启动请求�
   let approvals = 0,
     submitted = 0,
     prepared = 0
+  const changes = [
+    {
+      account_id: api.id,
+      symbol: 'ETH_USDT',
+      from: 'dual',
+      to: 'dual',
+      leverage: 200,
+      margin: 'isolated',
+      current: [
+        { margin: 'isolated', leverage: 25 },
+        { margin: 'isolated', leverage: 50 },
+      ],
+    },
+  ]
   let locked = true
   await page.route('**/api/desk/runner/limits**', (route) => {
     const query = new URL(route.request().url()).searchParams
@@ -1707,12 +1742,15 @@ test('实盘核对账户后无需输入文字，编辑预算使旧启动请求�
     expect(input.targets).toEqual([
       { job_id: 'direct-offline' + prepared, account_id: api.id, revision: 3, follow: true },
     ])
-    return route.fulfill({ json: { review_id: 'review-' + ++approvals } })
+    return route.fulfill({
+      json: { review_id: 'review-' + ++approvals, settings_changes: prepared === 1 ? [] : changes },
+    })
   })
   await page.route('**/api/desk/runner/batch', (route) => {
     submitted++
     expect(route.request().postDataJSON()).toEqual({
       review_id: 'review-2',
+      confirm_settings: changes,
       targets: [
         {
           job_id: 'direct-offline2',
@@ -1756,6 +1794,13 @@ test('实盘核对账户后无需输入文字，编辑预算使旧启动请求�
   await expect(page.locator('#batch-submit')).toBeInViewport()
   await page.locator('#batch-ack').check()
   await page.locator('#batch-submit').click()
+  const dialog = page.locator('#batch-position-dialog')
+  await expect(dialog).toContainText('多单杠杆')
+  await expect(dialog).toContainText('空单杠杆')
+  await expect(dialog).not.toContainText('双向持仓')
+  expect(submitted).toBe(0)
+  await shot(page, 'leverage-change-mobile')
+  await page.locator('#batch-position-accept').click()
   await expect(page.locator('#batch-feedback')).toContainText('仅测试确认请求')
   expect(approvals).toBe(2)
   expect(submitted).toBe(1)

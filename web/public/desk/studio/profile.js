@@ -109,7 +109,7 @@ function taskLeverageLabel(task){
   return "策略杠杆设置";
 }
 function positionDescription(p,leverageLabel="固定合约杠杆",exchange="gate"){
-  if(p.a1)return (p.sizing?PositionSizing.describe(p.sizing)+" · ":"")+p.contract+" · "+p.minutes+" 分钟 · "+p.leverage+("× "+(exchange==="bitget"?"按任务核验":"全仓")+" · ")+
+  if(p.a1)return (p.sizing?PositionSizing.describe(p.sizing)+" · ":"")+p.contract+" · "+p.minutes+" 分钟 · "+p.leverage+"× · "+
     (p.margin?"可用保证金 "+p.margin.pct+"% · ":"")+"策略上限 "+(Number.isFinite(p.cap)?p.cap:"待填写")+" USDT · "+
     (p.long_pct?"双向 · 多 "+p.long_pct+"% / 空 "+(100-p.long_pct)+"%":exchange==="bitget"?"策略单向持仓":"单向")+" · "+
     "首仓 "+p.pilot+"% · "+(p.addition==="pilot"?"不追加":[p.pullback,p.deep_pullback].filter(v=>v!=null).map(v=>Number((v*100).toFixed(4))+"%").join(" / ")+" 回撤追加")+
@@ -198,9 +198,10 @@ function loadPerformance(profile){
   for(const [key,id] of Object.entries(performanceFields))$(id).value=performanceValue(key,p[key]);
 }
 function applyProfileSettings(row){
-  const margin=$("bitget-margin-mode").value;
-  if(margin==="crossed"||state.draft?.bitget_margin_mode)row.bitget_margin_mode=margin;
-  else delete row.bitget_margin_mode;
+  const margin=$("contract-margin-mode").value;
+  delete row.margin_mode;delete row.bitget_margin_mode;
+  if(margin!=="inherit")row.margin_mode=margin;
+  else if(state.draft?.bitget_margin_mode)row.bitget_margin_mode=state.draft.bitget_margin_mode;
   if(!state.performanceForm?.edited){
     if(state.draft?.performance_risk)row.performance_risk={...state.draft.performance_risk};
     return row;

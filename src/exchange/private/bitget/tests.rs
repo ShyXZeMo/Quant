@@ -5,7 +5,7 @@ use std::{
     future::ready,
 };
 
-fn target(margin: BitgetMargin) -> Target<'static> {
+fn target(margin: MarginMode) -> Target<'static> {
     Target {
         name: "ETHUSDT",
         margin,
@@ -22,15 +22,15 @@ fn settings(margin: &str, leverage: Value) -> Value {
 #[test]
 fn profile_defaults_are_strict_and_margin_never_changes_direction() {
     assert_eq!(
-        BitgetMargin::from_profile(&json!({})).unwrap(),
-        BitgetMargin::Isolated
+        MarginMode::from_profile(&json!({})).unwrap(),
+        MarginMode::Isolated
     );
     for (id, mode) in [
-        ("isolated", BitgetMargin::Isolated),
-        ("crossed", BitgetMargin::Crossed),
+        ("isolated", MarginMode::Isolated),
+        ("crossed", MarginMode::Crossed),
     ] {
         let p = json!({"bitget_margin_mode":id});
-        assert_eq!(BitgetMargin::from_profile(&p).unwrap(), mode);
+        assert_eq!(MarginMode::from_profile(&p).unwrap(), mode);
     }
     for value in [
         json!(false),
@@ -38,12 +38,12 @@ fn profile_defaults_are_strict_and_margin_never_changes_direction() {
         Value::Null,
         json!("cross"),
     ] {
-        assert!(BitgetMargin::from_profile(&json!({"bitget_margin_mode":value})).is_err());
+        assert!(MarginMode::from_profile(&json!({"bitget_margin_mode":value})).is_err());
     }
 }
 #[test]
 fn one_exact_setting_is_required_and_ambiguous_data_cannot_trigger_a_write() -> Result<()> {
-    let t = target(BitgetMargin::Crossed);
+    let t = target(MarginMode::Crossed);
     let mut both = settings("isolated", json!("10"));
     let row = settings("crossed", json!("150"))["symbolConfigList"][1].clone();
     both["symbolConfigList"]
@@ -75,8 +75,8 @@ fn one_exact_setting_is_required_and_ambiguous_data_cannot_trigger_a_write() -> 
 
 #[test]
 fn account_level_stops_impossible_or_transitional_changes_before_writing() -> Result<()> {
-    let cross = target(BitgetMargin::Crossed);
-    let isolated = target(BitgetMargin::Isolated);
+    let cross = target(MarginMode::Crossed);
+    let isolated = target(MarginMode::Isolated);
     let mut s = settings("isolated", json!("150"));
     s["accountLevel"] = json!("isolated");
     assert!(
@@ -102,7 +102,7 @@ fn account_level_stops_impossible_or_transitional_changes_before_writing() -> Re
 
 #[tokio::test]
 async fn applies_cross_once_reads_back_and_skips_matching_configuration() -> Result<()> {
-    let t = target(BitgetMargin::Crossed);
+    let t = target(MarginMode::Crossed);
     let before = settings("isolated", json!(["10", "12"]));
     let after = settings("crossed", json!("150"));
     let writes = RefCell::new(Vec::new());
@@ -129,7 +129,7 @@ async fn applies_cross_once_reads_back_and_skips_matching_configuration() -> Res
 }
 #[tokio::test]
 async fn isolated_updates_are_guarded_per_side_and_bad_readback_blocks_start() -> Result<()> {
-    let t = target(BitgetMargin::Isolated);
+    let t = target(MarginMode::Isolated);
     let old = settings("crossed", json!(2));
     let changes = t.changes(&old)?;
     assert_eq!(changes.len(), 2);

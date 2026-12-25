@@ -1,5 +1,6 @@
 //! The owner reviews one set of frozen launches. A review cannot dispatch an
 //! order. Only a matching, confirmed batch can bind it to the new task IDs.
+mod contract;
 use super::{
     accounts::{Account, uid},
     assignments::{self, PositionChange, Start},
@@ -7,10 +8,12 @@ use super::{
     paper::Task,
     supervisor,
 };
+use crate::exchange::private::Adjustment;
 use crate::{
     domain::fingerprint, exchange::private::PositionMode, storage::Store, workspace::Access,
 };
 use anyhow::{Result, ensure};
+pub(crate) use contract::ContractPermit;
 use sqlx::SqliteConnection;
 
 pub(crate) fn allowed() -> bool {
@@ -23,7 +26,7 @@ pub(crate) fn allowed() -> bool {
 
 // A session-bound identifier, never the cookie or an exchange credential.
 // Including the whole batch prevents partial submissions and mix-and-match.
-pub(crate) struct Review(String);
+pub(crate) struct Review(String, Vec<Adjustment>);
 
 impl Review {
     pub(crate) fn from_request(
@@ -52,7 +55,18 @@ impl Review {
                 )
             })
             .collect();
-        Ok(Self(fingerprint(&(id, session, &a.workspace, items))?))
+        Ok(Self(
+            fingerprint(&(id, session, &a.workspace, items))?,
+            Vec::new(),
+        ))
+    }
+
+    pub(crate) fn with_settings(mut self, settings: Vec<Adjustment>) -> Result<Self> {
+        if !settings.is_empty() {
+            self.0 = fingerprint(&(&self.0, &settings))?;
+            self.1 = settings;
+        }
+        Ok(self)
     }
 
     pub(crate) async fn issue(
@@ -61,8 +75,19 @@ impl Review {
         session: &str,
         targets: &[Start],
     ) -> Result<String> {
+        Self::record(db, a, session, targets, None).await
+    }
+
+    async fn record(
+        db: &Store,
+        a: &Access,
+        session: &str,
+        targets: &[Start],
+        settings: Option<&[Adjustment]>,
+    ) -> Result<String> {
         let id = uid();
-        let review = Self::from_request(session, &id, a, targets)?;
+        let review = Self::from_request(session, &id, a, targets)?
+            .with_settings(settings.unwrap_or_default().to_vec())?;
         ensure!(
             !db.root.join("TRADING_DISABLED").try_exists()?,
             "恢复的备份已禁用执行"
@@ -85,7 +110,8 @@ impl Review {
             let account = Account::find(&mut tx, a, account_id).await?;
             let run = assignments::source(&mut tx, a, target).await?;
             ensure!(
-                (account.environment == "live" || (switching && account.environment == "demo"))
+                (account.environment == "live"
+                    || ((switching || settings.is_some()) && account.environment == "demo"))
                     && environment.get_or_insert_with(|| account.environment.clone())
                         == &account.environment
                     && target.revision == Some(account.revision)
@@ -131,6 +157,14 @@ impl Review {
             used.rows_affected() == 1,
             "本次启动确认已过期、已使用或参数有变化，请重新核对"
         );
+        if let Some(proposal) = self.1.iter().find(|p| p.account_id == task.account_id) {
+            ensure!(proposal.symbol == task.symbol, "已核对的合约和任务不符");
+            sqlx::query("INSERT INTO desk_contract_switches(task_id,proposal) VALUES(?,?)")
+                .bind(&task.id)
+                .bind(sqlx::types::Json(proposal))
+                .execute(&mut *c)
+                .await?;
+        }
         if let Some(change) = change {
             sqlx::query("INSERT INTO desk_mode_switches(task_id,from_mode,to_mode) VALUES(?,?,?)")
                 .bind(&task.id)

@@ -17,15 +17,41 @@ const QuantPosition=(()=>{
   function change(from,to){
     return name(from)&&name(to)&&from!==to?{from,to}:undefined;
   }
-  function row({a,from,to}){
+  function validate(changes,accounts,to,symbol,marginCode){
+    const seen=new Set();
+    for(const p of changes){
+      const item=accounts.find(t=>t.a.id===p.account_id),a=item?.a;
+      if(!a||seen.has(a.id)||!name(p.from)||p.from!==a.snapshot.mode||!name(p.to)||p.to!==to||
+        p.symbol!==symbol||p.leverage!==item.leverage.valueAsNumber||
+        !["isolated","crossed"].includes(p.margin)||(marginCode(a.exchange)&&marginCode(a.exchange)!==p.margin)||
+        !Array.isArray(p.current)||p.current.length>2||p.current.some(l=>!Number.isFinite(l.leverage)||!["isolated","crossed"].includes(l.margin)))
+        throw Error("交易所核对结果与当前账户或启动参数不同，请重新核对。");
+      seen.add(a.id);
+    }
+    if(accounts.some(({a})=>a.snapshot.mode!==to&&!seen.has(a.id)))throw Error("持仓模式核对不完整。");
+  }
+  function row({a,from,to,symbol,current,margin,leverage}){
     const card=el("li",null,"mode-account");
     const identity=el("div",null,"mode-identity");
     const title=el("span");
-    title.append(el("strong",a.label),el("small",QuantDesk.platform(a.exchange)+" · "+scope[a.exchange]));
+    title.append(el("strong",a.label),el("small",QuantDesk.platform(a.exchange)+" · "+symbol+(from===to?"":" · "+scope[a.exchange])));
     identity.append(QuantVisual.venue(a),title);
-    const path=el("div",null,"mode-path");
-    path.append(el("span",name(from)),el("span","→"),el("b",name(to)));
-    card.append(identity,path);
+    card.append(identity);
+    const add=(label,before,after)=>{
+      const path=el("div",null,"mode-path");
+      path.append(el("small",label),el("span",before),el("span","→"),el("b",after));
+      card.append(path);
+    };
+    if(from!==to)add("持仓",name(from),name(to));
+    const label=m=>m==="crossed"?"全仓":"逐仓";
+    const values=f=>Array.from(new Set(current.map(f))).join(" / ")||"未设置";
+    if(!current.length||current.some(l=>l.margin!==margin))add("保证金",values(l=>label(l.margin)),label(margin));
+    const levels=current.map(l=>l.leverage?l.leverage+"×":"交易所上限");
+    if(levels.length===2&&levels[0]!==levels[1]){
+      ["多单杠杆","空单杠杆"].forEach((key,i)=>add(key,levels[i],leverage+"×"));
+    }else if(!levels.length||current[0].leverage!==leverage)add("杠杆",levels[0]||"未设置",leverage+"×");
+    if(from!==to)card.append(el("small","切换后复核 "+label(margin)+" · "+leverage+"×，如有变化一并调整","mode-restore"));
+    if(margin==="crossed")card.append(el("small","全仓会共享账户保证金，风险可能超过本次预算。","mode-risk"));
     return card;
   }
   function cancel(){
@@ -35,10 +61,10 @@ const QuantPosition=(()=>{
     if(dialog.open||!changes.length)return Promise.resolve(false);
     const env=live?"实盘":"模拟盘";
     get("env").textContent=env;
-    get("summary").textContent=strategy+" · 启动 "+total+" 户，切换 "+changes.length+" 户";
+    get("summary").textContent=strategy+" · 启动 "+total+" 户，调整 "+changes.length+" 户";
     get("list").replaceChildren(...changes.map(row));
     get("batch").hidden=total===1;
-    accept.textContent="切换并启动"+env;
+    accept.textContent="修改并启动"+env;
     return new Promise(resolve=>{
       let accepted=false;
       dialog.addEventListener("close",()=>{
@@ -52,5 +78,5 @@ const QuantPosition=(()=>{
     });
   }
   back.onclick=cancel;
-  return {name,change,confirm,cancel};
+  return {name,change,confirm,cancel,validate};
 })();

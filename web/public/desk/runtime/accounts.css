@@ -59,8 +59,8 @@
 .wallet-start,.wallet-empty{gap:8px;justify-content:center;color:var(--muted);font-size:12px;min-height:52px}
 .wallet-start{border:1px dashed #c6ddc32b;background:#080e093d;padding:14px;border-radius:10px;flex-wrap:wrap}
 .wallet-start button{margin-left:8px}
-.batch-target .bitget-setting.crossed,.bitget-review{color:var(--amber);font-size:12px;line-height:1.6}
-.bitget-review{display:block;margin-top:8px}
+.batch-target .contract-setting.crossed,.contract-review{color:var(--amber);font-size:12px;line-height:1.6}
+.contract-review{display:block;margin-top:8px}
 .wallet-task-list{min-width:0}
 .wallet-task-row{display:grid;grid-template-columns:minmax(0,1fr) 28px;align-items:center;gap:4px;border-top:1px solid #c6d5bd1a}
 .wallet-task-row .status-task{border-top:none;min-width:0}
@@ -157,11 +157,11 @@
 .batch-target .check small{margin:3px 0 0;font-weight:400}
 .batch-target input[type=checkbox]{width:16px;height:16px;flex:none}
 .batch-target input[type=number]{margin-top:3px;font-size:13px}
-.bitget-setting{margin-right:5px}
+.contract-setting{margin-right:5px}
 .batch-funds{display:block;margin-top:4px;font-size:11px;line-height:1.45;font-weight:500;font-variant-numeric:tabular-nums;color:var(--muted);overflow-wrap:anywhere}
 .batch-funds[hidden]{display:none}
 .batch-funds.conflict{color:#ffae91}
-.bitget-setting,.batch-leverage-range{display:inline-flex;align-items:center;margin-top:5px;padding:2px 6px;border-radius:5px;background:#bfdfac12;color:#b7cca9;font-size:11px;line-height:1.4;font-weight:500;font-variant-numeric:tabular-nums}
+.contract-setting,.batch-leverage-range{display:inline-flex;align-items:center;margin-top:5px;padding:2px 6px;border-radius:5px;background:#bfdfac12;color:#b7cca9;font-size:11px;line-height:1.4;font-weight:500;font-variant-numeric:tabular-nums}
 .batch-leverage-range.conflict{color:#ffb69c;background:#f5846124}
 .batch-target input[type=number][aria-invalid=true]{border-color:#ed9878;background:#36241d;color:#ffd2bd;box-shadow:0 0 0 2px #e9886114}
 .batch-target .venue-mark{width:30px;height:30px;border-radius:8px}
@@ -266,14 +266,17 @@
 #batch-position-env{font-size:12px;color:var(--amber);border:1px solid #e6bc7845;background:#e6bc7812;border-radius:6px;padding:2px 7px}
 #batch-position-summary{text-wrap:balance;color:#c5cfc1;font-size:13px;line-height:1.55;overflow-wrap:anywhere;margin:0}
 #batch-position-list{list-style:none;margin:0;padding:0 14px;overflow-y:auto;min-height:92px;max-height:38dvh;border:1px solid #303d31;border-radius:12px;background:#0d140f}
-.mode-account{justify-content:space-between;padding:14px 0;min-height:90px}
+.mode-account{flex-direction:column;align-items:stretch;padding:14px 0;gap:8px}
 .mode-account+.mode-account{border-top:1px solid #303d31}
 .mode-identity{min-width:0}
 .mode-identity .venue-mark{flex:none;width:30px;height:30px;border-radius:8px}
 .mode-identity strong,.mode-identity small{display:block;overflow-wrap:anywhere}
 .mode-identity strong{font-size:14px}
 .mode-identity small{color:var(--muted);font-size:12px;margin-top:3px}
-.mode-path{flex:none;font-size:13px;gap:8px;color:#c1cbbf}
+.mode-path{display:grid;grid-template-columns:minmax(52px,1fr) minmax(0,1fr) auto minmax(0,1fr);font-size:13px;gap:8px;color:#c1cbbf;text-align:right;font-variant-numeric:tabular-nums}
+.mode-path small{text-align:left;color:var(--muted);font-size:12px}
+.mode-restore,.mode-risk{color:var(--muted);font-size:12px;line-height:1.5}
+.mode-risk{color:var(--amber)}
 .mode-path b{padding:4px 8px;border-radius:6px;background:#c4f75a13;color:var(--lime)}
 #batch-position-note{padding-left:12px;border-left:2px solid #e6bc78a6}
 #batch-position-note p{text-wrap:pretty;font-size:12px;line-height:1.65;margin:0;color:#c4ccc1}
@@ -284,7 +287,7 @@
 @media(max-width:520px){
  #batch-position-dialog{padding:17px}
  #batch-position-list{min-height:104px}
- .mode-account{align-items:flex-start;flex-direction:column;padding:12px 0;gap:8px}
- .mode-path{margin-left:40px}
+ .mode-account{padding:12px 0}
+ .mode-path{font-size:12px;gap:5px}
  .mode-actions button{flex:auto}
 }

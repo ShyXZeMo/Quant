@@ -1,5 +1,5 @@
 //! No exchange connections. Only construct requests and parse fixture replies.
-use super::{BitgetMargin, Client, Credentials, PositionMode, Request, Venue, receipts};
+use super::{Client, Credentials, MarginMode, PositionMode, Request, Venue, receipts};
 use crate::{
     domain::{Instrument, Side},
     engine::{Action, Order, Reason},
@@ -160,7 +160,7 @@ fn demo_hosts_signed_headers_and_order_scopes_are_separate() -> Result<()> {
         let req = Request::order(
             &i,
             PositionMode::Single,
-            BitgetMargin::Isolated,
+            MarginMode::Isolated,
             &o,
             "qxfixture",
             2000.10,
@@ -204,7 +204,7 @@ fn demo_hosts_signed_headers_and_order_scopes_are_separate() -> Result<()> {
         let guard = Request::protection(
             &i,
             PositionMode::Single,
-            BitgetMargin::Isolated,
+            MarginMode::Isolated,
             o.side,
             "safety",
             1960.,
@@ -217,7 +217,7 @@ fn demo_hosts_signed_headers_and_order_scopes_are_separate() -> Result<()> {
             Request::order(
                 &i,
                 PositionMode::Single,
-                BitgetMargin::Isolated,
+                MarginMode::Isolated,
                 &o,
                 "other",
                 2000.10
@@ -228,7 +228,7 @@ fn demo_hosts_signed_headers_and_order_scopes_are_separate() -> Result<()> {
         let exit = Request::order(
             &i,
             PositionMode::Single,
-            BitgetMargin::Isolated,
+            MarginMode::Isolated,
             &o,
             "exit",
             1990.,
@@ -316,8 +316,7 @@ fn hedge_orders_and_fills_are_bound_to_the_correct_leg() -> Result<()> {
             (Side::Short, "short", "close_short"),
         ] {
             o.side = side;
-            let stop =
-                Request::protection(&i, mode, BitgetMargin::Isolated, side, "stop", 1960., 5)?;
+            let stop = Request::protection(&i, mode, MarginMode::Isolated, side, "stop", 1960., 5)?;
             let exit = if side == Side::Long { "sell" } else { "buy" };
             let b = &stop.body;
             assert!(b.get("reduceOnly").is_none());
@@ -351,7 +350,7 @@ fn hedge_orders_and_fills_are_bound_to_the_correct_leg() -> Result<()> {
                 let buy = (side == Side::Long) == opening;
                 let trade = if buy { "buy" } else { "sell" };
                 let signed = if buy { "0.005" } else { "-0.005" };
-                let req = Request::order(&i, mode, BitgetMargin::Isolated, &o, "order", 2000.)?;
+                let req = Request::order(&i, mode, MarginMode::Isolated, &o, "order", 2000.)?;
                 let b = &req.body;
                 assert!(b.get("reduceOnly").is_none());
                 let mut raw = fill_reply(venue);
@@ -428,7 +427,7 @@ fn okx_hedge_resize_checks_both_request_and_existing_stop_ids() -> Result<()> {
 fn bitget_entry_exit_and_protection_use_the_same_frozen_margin() -> Result<()> {
     let (i, o) = fixture(Venue::Bitget);
     for position in [PositionMode::Single, PositionMode::Dual] {
-        for margin in [BitgetMargin::Crossed, BitgetMargin::Isolated] {
+        for margin in [MarginMode::Crossed, MarginMode::Isolated] {
             for side in [Side::Long, Side::Short] {
                 let mut order = o.clone();
                 order.side = side;

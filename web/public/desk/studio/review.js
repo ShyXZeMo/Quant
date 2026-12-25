@@ -3,7 +3,7 @@
 function positionWorkspaceModel(profile){
   const formula=!!profile.rules, staged=!!(profile.a1_full||profile.execution_modules);
   const editable=!profile.demo_atr&&profile.id!=="baseline";
-  const margin=profile.demo_atr?"模拟模板":"Bitget "+($("bitget-margin-mode").value==="crossed"?"全仓":"逐仓");
+  const margin=profile.demo_atr?"模拟模板":$("contract-margin-mode").selectedOptions[0]?.textContent;
   const heading=profile.demo_atr?"固定模拟模板":staged?(profile.execution_modules?.context?"通用分仓":"历史校准 · 归档"):formula?"公式因子":"自定义仓位";
   return {heading,margin,editable,formula,staged};
 }

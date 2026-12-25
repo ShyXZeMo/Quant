@@ -8,7 +8,7 @@ const QuantLaunch=(()=>{
   const profile=get("profile"),mode=get("mode"),follow=get("follow");
   const feedback=get("feedback"),ack=get("ack");
   const host=get("targets");
-  let model,initial,detail,targets=[],ready=null,reviewId,token=0,sending=false;
+  let model,initial,detail,targets=[],ready=null,reviewId,adjustments=[],token=0,sending=false;
   const instant=()=>local()&&(direct()||resume());
   const preferred=()=>model.accounts.find(a=>a.id===initial);
   const plan=()=>get("plan");
@@ -20,7 +20,7 @@ const QuantLaunch=(()=>{
   const local=()=>mode.value==="paper";
   const real=()=>mode.value==="live";
   function clear(){
-    ready=null;reviewId=undefined;ack.checked=false;
+    ready=null;reviewId=undefined;adjustments=[];ack.checked=false;
     get("confirm").hidden=true;plan().replaceChildren();
     get("ack-row").hidden=true;
     send.textContent=instant()?(resume()?"继续运行":"启动模拟"):real()?"核对实盘参数":direct()||resume()?"核对模拟盘参数":"核对回测与参数";
@@ -37,8 +37,12 @@ const QuantLaunch=(()=>{
     item.accountInfo.textContent=QuantDesk.platform(item.a.exchange)+" · "+
       (change?modeName(change.from)+" → "+modeName(change.to):modeName(item.a.snapshot.mode)||"仅支持查看");
   }
-  function bitgetMargin(){
-    return detail?.profile?.bitget_margin_mode==="crossed"?"全仓":"逐仓";
+  function marginCode(exchange){
+    return detail?.profile?.margin_mode||(exchange==="gate"?null:exchange==="bitget"?detail?.profile?.bitget_margin_mode||"isolated":"isolated");
+  }
+  function marginName(exchange){
+    const code=marginCode(exchange);
+    return code==="crossed"?"全仓":code==="isolated"?"逐仓":"沿用合约设置";
   }
   function strategyHint(p){
     if(p?.rules?.events)return "当前策略含历史事件因子，只支持本地固定回放。";
@@ -173,10 +177,10 @@ const QuantLaunch=(()=>{
       item.funds=funds;
       text.append(funds);
     }
-    if(!local()&&a.exchange==="bitget"&&!reason){
-      const margin=el("span",bitgetMargin()+" · 启动时同步","bitget-setting");
-      margin.classList.toggle("crossed",bitgetMargin()==="全仓");
-      margin.title="在策略工作台的仓位预算中修改。启动后会同步 Bitget 的保证金模式和本次杠杆。";
+    if(!local()&&!reason){
+      const margin=el("span",marginName(a.exchange),"contract-setting");
+      margin.classList.toggle("crossed",marginCode(a.exchange)==="crossed");
+      margin.title="来自策略的保证金设置，账户不符时会先列出差异。";
       text.append(margin);
     }
     if(real()&&!reason&&model.ownerConfirmation&&a.exchange!=="binance"){
@@ -373,10 +377,13 @@ const QuantLaunch=(()=>{
       }
       if(id!==token)return;
       for(const job of jobs)job.position_change=changes.get(job.account_id);
-      if(real()||switching){
-        const challenge=await QuantDesk.read("runner/review",{targets:jobs.map(startTarget)});
+      if(!local()){
+        feedback.textContent="正在核对交易所持仓、保证金模式与杠杆…";
+        const challenge=await QuantDesk.read("runner/review",{targets:jobs.map(startTarget),inspect_settings:true});
         if(id!==token)return;
-        if(!challenge.review_id)throw Error("启动核对未完成，请刷新窗口。");
+        if(!challenge.review_id||!Array.isArray(challenge.settings_changes))throw Error("启动核对未完成，请刷新窗口。");
+        QuantPosition.validate(challenge.settings_changes,list,detail.result.position_mode,get("symbol").value,marginCode);
+        adjustments=challenge.settings_changes;
         reviewId=challenge.review_id;
       }
       ready=jobs;
@@ -384,21 +391,20 @@ const QuantLaunch=(()=>{
       get("confirm").hidden=false;
       plan().replaceChildren(el("strong",QuantAccounts.modes[mode.value]+" · "+get("symbol").value),
         el("span",detail.name||get("strategy").selectedOptions[0]?.text));
-      if(real())for(const item of list){
+      if(!local())for(const item of list){
         const line=el("div",null,"approval-account");
-        const setting=item.a.exchange==="bitget"?" · "+bitgetMargin()+" · 同步杠杆":"";
+        const setting=" · "+marginName(item.a.exchange);
         line.append(el("span",QuantDesk.platform(item.a.exchange)+" · "+item.a.label+setting),
           el("b",item.capital.value+" USDT · "+item.leverage.value+"×"+(item.cap.value?" · 上限 "+item.cap.value+" USDT":"")+(item.fixed?" · 每笔 "+item.fixed.value+" USDT":"")));
         plan().append(line);
       }
-      if(list.some(t=>t.a.exchange==="bitget")&&!local()){
-        const note=el("span","Bitget 将同步目标合约的保证金模式和杠杆，停止后保留设置。"+(bitgetMargin()==="全仓"?"全仓可能使用本次预算之外的账户保证金。":""),"bitget-review");
-        plan().append(note);
+      if(!local()&&list.some(t=>marginCode(t.a.exchange)==="crossed")){
+        plan().append(el("span","全仓可能使用本次预算之外的账户保证金。","contract-review"));
       }
       get("ack-text").textContent=real()?"已核对 "+jobs.length+" 个实盘账户及本次参数":"已核对 "+jobs.length+" 个账户和运行参数";
       get("ack-row").hidden=false;
-      send.textContent=switching?"核对持仓模式":real()?"确认并启动实盘":"启动所选账户";
-      feedback.textContent=switching?"有 "+jobs.filter(j=>j.position_change).length+" 户需切换持仓模式":real()?"仅授权本次任务":"核对完成，请确认启动。";
+      send.textContent=adjustments.length?"核对交易所设置":real()?"确认并启动实盘":"启动所选账户";
+      feedback.textContent=adjustments.length?"有 "+adjustments.length+" 户需要调整交易所设置":real()?"仅授权本次任务":"核对完成，请确认启动。";
       get("scroll").scrollTop=get("scroll").scrollHeight;
       requestAnimationFrame(()=>{if(ready&&modal.open)ack.focus({preventScroll:true});});
     }catch(e){if(id===token)feedback.textContent=e.message;}
@@ -414,15 +420,17 @@ const QuantLaunch=(()=>{
       const accounts=chosen();
       await refreshSelected(accounts,id);
       if(id!==token||!modal.open)return;
-      const changes=[];
+      let switching=false;
       for(const job of ready){
         const a=accounts.find(t=>t.a.id===job.account_id)?.a;
         const current=a&&positionChange(a);
         if(!a||a.revision!==job.revision||current?.from!==job.position_change?.from||current?.to!==job.position_change?.to)
           throw Error("账户或持仓模式已变化，请重新核对。");
-        if(current)changes.push({a,...current});
+        if(current)switching=true;
       }
-      if(changes.length){
+      if(adjustments.length){
+        QuantPosition.validate(adjustments,accounts,detail.result.position_mode,get("symbol").value,marginCode);
+        const changes=adjustments.map(change=>({...change,a:accounts.find(t=>t.a.id===change.account_id).a}));
         const accepted=await QuantPosition.confirm(changes,ready.length,real(),detail.name||get("strategy").selectedOptions[0]?.text);
         if(id!==token||!modal.open)return;
         if(!accepted){
@@ -435,7 +443,7 @@ const QuantLaunch=(()=>{
       feedback.textContent="正在提交任务…";
       const list=ready.map(t=>({...startTarget(t),
         confirmation:mode.value==="demo"?["确认模拟盘下单",t.account_id,t.job_id].join(":"):undefined}));
-      const tasks=await QuantDesk.read("runner/batch",{targets:list,review_id:reviewId,confirm_position_changes:changes.length?true:undefined});
+      const tasks=await QuantDesk.read("runner/batch",{targets:list,review_id:reviewId,confirm_position_changes:switching||undefined,confirm_settings:adjustments.length?adjustments:undefined});
       modal.close();
       location.hash="run";
       QuantRun.focus(tasks[0]);

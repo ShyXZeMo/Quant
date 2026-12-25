@@ -51,8 +51,15 @@ pub(super) async fn review(
     Json(input): Json<Batch>,
 ) -> Api<Json<Value>> {
     let session = owner_session(&headers, &user)?;
-    if input.review_id.is_some() || input.confirm_position_changes {
+    if input.review_id.is_some()
+        || input.confirm_position_changes
+        || !input.confirm_settings.is_empty()
+    {
         return Err(anyhow::anyhow!("请重新核对启动参数").into());
+    }
+    if input.inspect_settings {
+        let (id, adjustments) = Review::inspect(&db, &user.access, session, &input.targets).await?;
+        return Ok(Json(json!({"review_id":id,"settings_changes":adjustments})));
     }
     let id = Review::issue(&db, &user.access, session, &input.targets).await?;
     Ok(Json(json!({"review_id":id})))
@@ -68,9 +75,15 @@ pub(super) async fn batch(
     if switching != input.confirm_position_changes || (switching && input.review_id.is_none()) {
         return Err(anyhow::anyhow!("请核对并确认本次账户持仓模式变更").into());
     }
+    if input.inspect_settings || (!input.confirm_settings.is_empty() && input.review_id.is_none()) {
+        return Err(anyhow::anyhow!("请重新核对交易所设置").into());
+    }
     let review = if let Some(id) = input.review_id {
         let session = owner_session(&headers, &user)?;
-        Some(Review::from_request(session, &id, a, &input.targets)?)
+        Some(
+            Review::from_request(session, &id, a, &input.targets)?
+                .with_settings(input.confirm_settings)?,
+        )
     } else {
         if input.targets.iter().any(|t| t.confirmation.is_some()) {
             super::accounts::secure(&headers)?;

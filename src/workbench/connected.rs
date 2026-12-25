@@ -19,7 +19,7 @@ pub fn live_enabled() -> bool {
     std::env::var("QUANTXZEMO_ENABLE_LIVE").is_ok_and(|v| v == "1")
 }
 
-fn client(db: &Store, a: &Access, account: &Account) -> Result<Client> {
+pub(super) fn client(db: &Store, a: &Access, account: &Account) -> Result<Client> {
     Client::new(
         account.exchange.parse()?,
         &account.environment,
@@ -169,7 +169,7 @@ pub(super) async fn run(
     run: Research,
 ) -> Result<()> {
     let mut api = client(db, a, &account)?;
-    api.bitget_margin = crate::exchange::private::BitgetMargin::from_profile(&run.profile)?;
+    api.use_margin(&run.profile)?;
     if account.environment == "live" {
         let permit = super::consent::Permit::for_task(db, task, &account).await?;
         // Re-check frozen launches made before the current contract limits.

@@ -362,15 +362,15 @@
       aria-describedby="batch-position-summary batch-position-note"
     >
       <div class="mode-heading">
-        <h2 id="batch-position-heading">切换账户持仓模式？</h2>
+        <h2 id="batch-position-heading">确认修改交易所设置？</h2>
         <span id="batch-position-env"></span>
       </div>
       <p id="batch-position-summary"></p>
-      <ul id="batch-position-list" aria-label="需要切换的账户"></ul>
+      <ul id="batch-position-list" aria-label="待调整的账户"></ul>
       <div id="batch-position-note">
-        <p>切换影响所列全部合约，停止策略后保留新模式。</p>
+        <p>持仓模式影响所列合约范围。保证金模式和杠杆按目标合约核对，停止后保留修改。</p>
         <p>有持仓或挂单时不启动，不自动平仓或撤单。</p>
-        <p id="batch-position-batch" hidden>各账户独立执行，部分失败不撤回已完成的切换。</p>
+        <p id="batch-position-batch" hidden>各账户独立执行，部分失败不撤回已完成的修改。</p>
       </div>
       <div class="mode-actions">
         <button type="button" class="button" id="batch-position-cancel" autofocus>取消</button>
@@ -1722,15 +1722,16 @@
                               disabled
                             />
                           </label>
-                          <label class="bitget-margin-field">
-                            Bitget 保证金模式
-                            <select id="bitget-margin-mode" aria-describedby="bitget-margin-note">
+                          <label class="contract-margin-field">
+                            合约保证金模式
+                            <select id="contract-margin-mode" aria-describedby="contract-margin-note">
+                              <option value="inherit">沿用原设置</option>
                               <option value="isolated">逐仓</option>
                               <option value="crossed">全仓</option>
                             </select>
                           </label>
                         </div>
-                        <div id="bitget-margin-note" hidden></div>
+                        <div id="contract-margin-note" hidden></div>
                         <p id="sizing-method-note" class="form-note"></p>
                         <div id="sizing-constraints" hidden></div>
                         <div id="sizing-parameters" class="field-grid" hidden>

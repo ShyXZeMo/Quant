@@ -1,6 +1,6 @@
 //! An exchange acknowledgement is only a lookup key for the fill journal.
 //! Entries use a bounded IOC price. Reductions cannot reverse a position.
-use super::{BitgetMargin, Client, PositionMode, Venue, single};
+use super::{Client, MarginMode, PositionMode, Venue, single};
 use crate::{
     domain::{Instrument, Side},
     engine::Order,
@@ -43,7 +43,7 @@ impl Request {
     pub(crate) fn order(
         i: &Instrument,
         mode: PositionMode,
-        margin: BitgetMargin,
+        margin: MarginMode,
         o: &Order,
         client: &str,
         price: f64,
@@ -97,7 +97,7 @@ impl Request {
                 ("/api/v3/trade/place-order", b)
             }
             Venue::Okx => {
-                let mut b = json!({"instId":contract,"tdMode":"isolated","posSide":mode.pos_side(o.side),"clOrdId":tag,"side":side,"sz":qty,
+                let mut b = json!({"instId":contract,"tdMode":margin.trade_code(),"posSide":mode.pos_side(o.side),"clOrdId":tag,"side":side,"sz":qty,
                     "ordType":if reduce{"market"}else{"ioc"}});
                 if !dual {
                     b["reduceOnly"] = json!(reduce);
@@ -131,7 +131,7 @@ impl Request {
     pub(crate) fn protection(
         i: &Instrument,
         mode: PositionMode,
-        margin: BitgetMargin,
+        margin: MarginMode,
         side: Side,
         client: &str,
         stop: f64,
@@ -178,7 +178,7 @@ impl Request {
                 ("/api/v3/trade/place-strategy-order", body)
             }
             Venue::Okx => {
-                let mut body = json!({"instId":contract,"tdMode":"isolated","posSide":mode.pos_side(side),"ordType":"conditional",
+                let mut body = json!({"instId":contract,"tdMode":margin.trade_code(),"posSide":mode.pos_side(side),"ordType":"conditional",
                     "side":exit,"algoClOrdId":tag,"slTriggerPx":price,"slOrdPx":"-1","slTriggerPxType":"mark"});
                 if dual {
                     body["sz"] = json!(decimal(lots as f64 * i.lot_size)?);

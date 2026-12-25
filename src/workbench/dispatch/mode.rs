@@ -1,7 +1,7 @@
 //! Check the live account after warm-up. A switch is a single, non-retried
 //! setting change, never an order or a recurring part of the trading loop.
 use super::{Duration, PositionMode, Runner, sleep};
-use crate::workbench::consent::ModePermit;
+use crate::workbench::consent::{ContractPermit, ModePermit};
 use anyhow::{Result, ensure};
 
 impl Runner<'_> {
@@ -14,8 +14,59 @@ impl Runner<'_> {
         PositionMode::from_snapshot(&snapshot.mode)
     }
 
-    pub(super) async fn prepare_mode(&self, to: PositionMode, capital: f64) -> Result<()> {
+    pub(super) async fn prepare_settings(
+        &self,
+        symbol: &str,
+        to: PositionMode,
+        leverage: u16,
+        capital: f64,
+    ) -> Result<()> {
         let from = self.flat_mode(capital).await?;
+        let proposal = self
+            .api
+            .adjustment(&self.account.id, symbol, from, to, leverage)
+            .await?;
+        let ready = || async {
+            ensure!(
+                self.task.current(self.db).await?
+                    && !self.db.root.join("TRADING_DISABLED").try_exists()?,
+                "任务已停止，取消账户设置"
+            );
+            ensure!(
+                self.flat_mode(capital).await? == to,
+                "持仓模式已变化，请重新核对"
+            );
+            self.api.verify_flat_orders().await?;
+            ensure!(
+                self.task.current(self.db).await?,
+                "任务已停止，取消账户设置"
+            );
+            Ok(())
+        };
+        if let Some(proposal) = proposal {
+            let permit =
+                ContractPermit::claim(self.db, self.task, &self.account, &proposal).await?;
+            if from != to {
+                self.prepare_mode(from, to, capital).await?;
+            }
+            self.api.adjust_contract(permit, ready).await.map_err(|e| {
+                anyhow::anyhow!(
+                    "交易所设置未核对通过，已停止启动，未下单。部分修改可能已生效，请核对账户。{e}"
+                )
+            })?;
+        } else {
+            ready().await?;
+        }
+        self.api.verify_leverage(symbol, leverage, to).await?;
+        ensure!(self.task.current(self.db).await?, "任务已停止");
+        Ok(())
+    }
+
+    async fn prepare_mode(&self, from: PositionMode, to: PositionMode, capital: f64) -> Result<()> {
+        ensure!(
+            self.flat_mode(capital).await? == from,
+            "持仓模式已变化，请重新核对"
+        );
         self.api.verify_flat_orders().await?;
         if from != to {
             self.api.verify_switch_scope(from).await?;

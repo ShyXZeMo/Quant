@@ -34,7 +34,7 @@ pub(crate) fn compile(p: &Value, symbol: &str, settings: &Settings) -> Result<(P
     let mut base = p.clone();
     let components = base.as_object_mut().and_then(|m| m.remove("components"));
     let p = &base;
-    crate::exchange::private::BitgetMargin::from_profile(p)?;
+    crate::exchange::private::MarginMode::from_profile(p)?;
     let staged = p.get("execution_modules").is_some();
     if staged && !p["execution_modules"]["context"].is_object() || !p["a1_full"].is_null() {
         bail!(
@@ -46,6 +46,7 @@ pub(crate) fn compile(p: &Value, symbol: &str, settings: &Settings) -> Result<(P
         if let Some(object) = row.as_object_mut() {
             object.remove("execution_modules");
             object.remove("bitget_margin_mode");
+            object.remove("margin_mode");
         }
         row.as_object_mut()
             .context("无效的策略对象")?

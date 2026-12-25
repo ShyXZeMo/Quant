@@ -92,6 +92,10 @@ pub struct Batch {
     pub review_id: Option<String>,
     #[serde(default)]
     pub confirm_position_changes: bool,
+    #[serde(default)]
+    pub inspect_settings: bool,
+    #[serde(default)]
+    pub(crate) confirm_settings: Vec<crate::exchange::private::Adjustment>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -369,7 +373,10 @@ pub(crate) async fn launch_reviewed(
             .fetch_optional(&mut *tx)
             .await?
             .context("当前任务已有跟随进度，不能退回固定回放")?;
-        if account.environment == "live" || switching {
+        if account.environment == "live"
+            || switching
+            || review.is_some() && account.environment == "demo"
+        {
             review
                 .as_ref()
                 .context("请由账户所有者核对并确认本次实盘任务")?

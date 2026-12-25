@@ -88,7 +88,7 @@ pub(super) async fn get(ctx: &Context<'_>, q: Read) -> Result<Value> {
     let c = Catalog::load(ctx.db, ctx.access(), q.revision).await?;
     let p = c.find(&q.strategy_id).context("当前版本没有该策略")?;
     let path = q.path.unwrap_or_default();
-    let margin = crate::exchange::private::BitgetMargin::from_profile(p)?;
+    let margin = crate::exchange::private::MarginMode::from_profile(p)?;
     let fallback = json!(margin.code());
     let content = if path == "/bitget_margin_mode" {
         &fallback
@@ -131,9 +131,17 @@ pub(super) fn edit(base: &Value, changes: &Changes) -> Result<Value> {
                 "不能同时覆盖父字段及其子字段"
             );
         }
+        if path == "/margin_mode" {
+            p.as_object_mut()
+                .context("策略格式无效")?
+                .remove("bitget_margin_mode");
+            p["margin_mode"] = value.clone();
+            crate::exchange::private::MarginMode::from_profile(&p)?;
+            continue;
+        }
         if path == "/bitget_margin_mode" {
             p["bitget_margin_mode"] = value.clone();
-            crate::exchange::private::BitgetMargin::from_profile(&p)?;
+            crate::exchange::private::MarginMode::from_profile(&p)?;
             continue;
         }
         let field = p
@@ -156,7 +164,7 @@ pub(super) struct Draft {
     /// 要保存的新 ID，省略时只可校验。更新原 ID 还需显式指定 replace。
     target_id: Option<String>,
     name: Option<String>,
-    /// 现有 JSON Pointer（如 /rules/leverage）或 /bitget_margin_mode（isolated 逐仓、crossed 全仓）。Bitget 启动时会同步模式和杠杆。
+    /// 现有 JSON Pointer（如 /rules/leverage）或 /margin_mode（isolated 逐仓、crossed 全仓）。变更交易所设置须在网页确认。
     #[serde(default)]
     changes: Changes,
     #[serde(default)]

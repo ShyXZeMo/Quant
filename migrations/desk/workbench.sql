@@ -128,6 +128,14 @@ CREATE TABLE IF NOT EXISTS desk_mode_switches(
     CHECK(from_mode <> to_mode)
 );
 
+-- The exact reviewed contract and both legs are claimed before the first POST.
+CREATE TABLE IF NOT EXISTS desk_contract_switches(
+    task_id TEXT PRIMARY KEY REFERENCES desk_tasks(id) ON DELETE CASCADE,
+    proposal TEXT NOT NULL CHECK(json_valid(proposal)),
+    created INTEGER NOT NULL DEFAULT (unixepoch()),
+    consumed INTEGER
+);
+
 -- Each venue order is written before dispatch. Uncertain outcomes are never
 -- retried under a fresh client order id.
 CREATE TABLE IF NOT EXISTS desk_dispatch(
