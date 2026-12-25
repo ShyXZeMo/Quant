@@ -54,7 +54,9 @@ function archiveCutoff(){
   return Date.UTC(now.getUTCFullYear(),now.getUTCMonth(),1)/1000;
 }
 // Chart resolution and strategy sampling are independently selectable.
-const frozenSource=p=>p?.execution_modules?.calibrated;
+const replaySettings=p=>p?.projection||p?.execution_modules;
+const frozenSource=p=>p?.projection?state.componentSources?.find(s=>s.id===p.projection.dataset):p?.execution_modules?.calibrated;
+const sourceTitle=p=>p?.projection?"组件回测":"校准归档";
 const closeStep=()=>Number($("bt-sampling")?.value)||60;
 function lastClose(){
   const archive=QuantDesk.archive(),grid=archive?60:closeStep();
@@ -62,7 +64,7 @@ function lastClose(){
 }
 function researchExchange(){
   const p=profile();
-  if(frozenSource(p))return p.execution_modules.context.venue;
+  if(frozenSource(p))return replaySettings(p).context.venue;
   return QuantDesk.archive()?.instrument.exchange||$("ir-venue").value||"gate";
 }
 function setExchange(value){

@@ -192,6 +192,8 @@ pub struct Tighten {
 #[serde(deny_unknown_fields)]
 pub struct Stages {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub components: Option<Box<crate::learning::Components>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adaptive: Option<super::Adaptive>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reserve_risk_usdt: Option<f64>,
@@ -214,6 +216,7 @@ impl Default for Stages {
     fn default() -> Self {
         Self {
             adaptive: None,
+            components: None,
             reserve_risk_usdt: None,
             pilot_pct: 100.,
             max_adds: 0,
@@ -311,5 +314,18 @@ impl Default for Performance {
             decay_action: Response::Pause,
             streak_action: Response::Pause,
         }
+    }
+}
+
+impl Strategy {
+    pub(crate) fn cross_market(&self) -> Option<(&str, bool)> {
+        let linked = self.stages.adaptive.as_ref().filter(|v| v.linked());
+        let filter = self.stages.components.as_ref().map(|v| &v.screen);
+        let symbol = filter
+            .and_then(|v| v.reference.as_deref())
+            .or_else(|| linked.map(|v| v.reference.as_str()))?;
+        let spot = linked.is_some_and(|v| v.filter == super::DirectionFilter::Basis)
+            || filter.is_some_and(|v| v.basis.is_some());
+        Some((symbol, spot))
     }
 }

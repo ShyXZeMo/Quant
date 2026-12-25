@@ -12,6 +12,7 @@ use serde::Serialize;
 #[derive(Debug)]
 pub struct Plan {
     pub strategy: Strategy,
+    pub(crate) components: Option<crate::learning::Bound>,
     pub library: Library,
     pub periods: Vec<u32>,
     pub warmup_secs: usize,
@@ -202,7 +203,19 @@ impl Plan {
         } else {
             warmup_secs
         };
+        let components = s
+            .stages
+            .components
+            .as_deref()
+            .map(|c| c.bind(s))
+            .transpose()?;
+        let warmup_secs = if components.is_some() {
+            warmup_secs.max(97 * s.period_secs as usize).max(49 * 300)
+        } else {
+            warmup_secs
+        };
         Ok(Self {
+            components,
             strategy: s.clone(),
             library,
             periods,
@@ -224,7 +237,7 @@ impl Plan {
     }
 
     pub fn validate_interval(&self, interval: u32) -> Result<()> {
-        if self.strategy.stages.adaptive.is_some() {
+        if self.strategy.stages.adaptive.is_some() || self.components.is_some() {
             ensure!(
                 interval > 0 && 300u32.is_multiple_of(interval),
                 "联动分仓采样周期须能整除 5 分钟"

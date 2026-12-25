@@ -42,6 +42,7 @@ function editProfile(profile,isNew=false) {
   state.modelSource=profile;state.originalScoreForm=null;
   if(QuantCalibration.mount(profile)){
     state.draft=structuredClone(profile);state.isNew=isNew;state.dirty=isNew;state.profileConflict=false;
+    StrategyComponents.load(null);
     state.sizing=PositionSizing.create(profile);
     factorEdit=null;decisionEdit=null;
     $("p-id").value=profile.id;$("p-name").value=profile.name;
@@ -61,6 +62,7 @@ function editProfile(profile,isNew=false) {
   else if(profile?.rules)configureContract(profile.rules.contract);
   else if(!state.paperTargetEdited)configureContract(state.profiles?.paper_symbol||"ETH_USDT");
   selectFactorEditor(profile?.rules);
+  StrategyComponents.load(profile);
   renderLibraryAccount();
   if(profile?.rules){
     $("p-name").value=profile.name;$("p-id").value=profile.id;
@@ -139,11 +141,11 @@ function syncProfiles(){
     btn.setAttribute("aria-controls","strategy-detail");
     btn.setAttribute("aria-pressed",String(editing));
     const running=selectedAccount()&&state.taskList?.tasks.some(r=>r.running&&r.profile_id===p.id);
-    const status=QuantCalibration.is(p)?"校准回测":running?"运行中":p.id==="baseline"?"只读基线":positionFor(p)?"已保存":"待配置仓位";
+    const status=p.projection?"精细回测":QuantCalibration.is(p)?"校准回测":running?"运行中":p.id==="baseline"?"只读基线":positionFor(p)?"已保存":"待配置仓位";
     const edit=PositionSizing.create(p),method=PositionSizing.resolve(edit,edit.route!=="native");
     btn.dataset.route=edit.route==="native"?edit.family:edit.route;
     btn.dataset.method=method.key;
-    const mode=[executionPlan(p)?.contract?.replace("_USDT","")||p.rules?.contract?.replace("_USDT",""),method.method.title].filter(Boolean).join(" · ");
+    const mode=[executionPlan(p)?.contract?.replace("_USDT","")||p.rules?.contract?.replace("_USDT",""),p.projection?"分仓预算":method.method.title].filter(Boolean).join(" · ");
     btn.classList.toggle("running",!!running);
     btn.append(el("span",p.name),el("small",[mode,status].filter(Boolean).join(" · ")));
     if(nameCounts.get(p.name)>1)btn.append(el("small","ID "+p.id));
@@ -277,7 +279,12 @@ async function fetchProfiles(){
   state.positionPreset=loaded.multifactor_preset;
   state.marketFilterDefaults=loaded.market_filter_defaults;
   state.performanceDefaults=loaded.performance_risk_defaults;
-  if(state.draft&&state.profiles?.revision===loaded.revision){formControls();return;}
+  if(state.draft&&state.profiles?.revision===loaded.revision&&
+     JSON.stringify(state.profiles.local_profiles)===JSON.stringify(loaded.local_profiles)){
+    state.profiles.component_sources=loaded.component_sources;
+    state.profiles.component_status=loaded.component_status;
+    StrategyComponents.status();formControls();return;
+  }
   state.profiles=loaded;
   acceptIndicatorCatalog(loaded);
   if(!state.draft){

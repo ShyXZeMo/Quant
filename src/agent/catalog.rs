@@ -199,7 +199,14 @@ async fn draft(ctx: &Context<'_>, q: Draft, save: bool) -> Result<Value> {
     let before = c.find(id).map(fingerprint).transpose()?;
     let after = fingerprint(&p)?;
     let will_write = save && before.as_ref() != Some(&after);
-    let (strategy, sim, warmup) = if crate::workbench::calibrated::selected(&p) {
+    let (strategy, sim, warmup) = if crate::workbench::calibration::selected(&p) {
+        let parsed = crate::workbench::calibration::compile(&p)?;
+        (
+            parsed.plan.strategy,
+            parsed.profile.execution_modules.costs.simulation,
+            parsed.plan.warmup_secs,
+        )
+    } else if crate::workbench::calibrated::selected(&p) {
         let profile = crate::workbench::calibrated::parse(&p)?;
         let a = &profile.execution_modules.calibrated;
         let job = crate::backtest::calibrated::snapshot(&profile, a.start, a.until)?;

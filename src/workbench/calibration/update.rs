@@ -1,0 +1,432 @@
+//! Background calibration is opt-in per profile and per local source. It
+//! consumes only closed public observations, never touches trading accounts,
+//! and keeps a separate cursor from verified historical reports.
+use super::{
+    Compiled,
+    archive::{self, Stamp},
+    compile,
+    dataset::{self, Bundle, Market},
+    feed::{self, Batch},
+    home,
+};
+use crate::{
+    domain::decode,
+    jobs::Preparation,
+    learning::{
+        release::Projection,
+        runner::{Cursor, Progress, Sink},
+        screen::Impulse,
+    },
+    storage::{Store, write_json},
+    workbench::catalog::Catalog,
+    workspace::Access,
+};
+use anyhow::{Context, Result, ensure};
+use flate2::{Compression, read::GzDecoder, write::GzEncoder};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    time::Duration,
+};
+use uuid::Uuid;
+
+const BUCKET: i64 = 300;
+const STATE_LIMIT: u64 = 256 * 1024 * 1024;
+#[derive(Serialize, Deserialize)]
+struct State {
+    cursor: Cursor,
+    market: Market,
+    recent: Signals,
+    gaps: Vec<[i64; 2]>,
+}
+#[derive(Default, Clone, Serialize, Deserialize)]
+struct Signals {
+    at: Option<i64>,
+    side: Option<i8>,
+}
+impl Sink for Signals {
+    fn decision(&mut self, _: Projection) -> Result<()> {
+        Ok(())
+    }
+    fn signal(&mut self, s: &Impulse) {
+        self.at = Some(s.at);
+        self.side = Some(s.side);
+    }
+}
+#[derive(Serialize, Deserialize)]
+struct Head {
+    key: String,
+    digest: String,
+    at: i64,
+    gaps: Vec<[i64; 2]>,
+    progress: Progress,
+    recent: Signals,
+}
+impl Head {
+    fn read(dir: &Path, key: &str) -> Result<Option<Self>> {
+        let path = dir.join("latest.json");
+        if !path.try_exists()? {
+            return Ok(None);
+        }
+        let head: Self = decode(&home::read(&path, 65536)?)?;
+        ensure!(
+            head.key == key
+                && head.digest.len() == 64
+                && head.digest.bytes().all(|b| b.is_ascii_hexdigit()),
+            "增量版本不匹配"
+        );
+        Ok(Some(head))
+    }
+    fn view(&self, base: &Stamp) -> Value {
+        json!({"as_of":self.at,"gaps":self.gaps,"recent":self.recent,"progress":self.progress,
+        "appended":self.progress.samples.saturating_sub(base.progress.samples),"archive_until":base.source.until})
+    }
+}
+fn persist(dir: &Path, key: &str, state: &State, old: Option<&Head>) -> Result<Head> {
+    let mut stream = GzEncoder::new(Vec::new(), Compression::fast());
+    let body = serde_json::to_vec(state)?;
+    ensure!(body.len() as u64 <= STATE_LIMIT, "增量校准状态超出限制");
+    stream.write_all(&body)?;
+    let bytes = stream.finish()?;
+    let digest = dataset::hash(&bytes);
+    let head = Head {
+        key: key.into(),
+        digest,
+        at: state.cursor.last,
+        gaps: state.gaps.clone(),
+        progress: state.cursor.progress.clone(),
+        recent: state.recent.clone(),
+    };
+    let blob = dir.join(format!("{}.gz", head.digest));
+    let scratch = dir.join(format!(".{}.tmp", Uuid::new_v4()));
+    let result = (|| -> Result<()> {
+        let mut f = fs::File::create_new(&scratch)?;
+        f.write_all(&bytes)?;
+        f.sync_all()?;
+        drop(f);
+        fs::rename(&scratch, &blob)?;
+        write_json(&scratch, &head)?;
+        fs::rename(&scratch, dir.join("latest.json"))?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&scratch);
+    }
+    result?;
+    if let Some(previous) = old
+        && previous.digest != head.digest
+    {
+        let _ = fs::remove_file(dir.join(format!("{}.gz", previous.digest)));
+    }
+    Ok(head)
+}
+impl State {
+    fn load(dir: &Path, base: &Stamp, previous: Option<&Head>) -> Result<Self> {
+        if let Some(prev) = previous {
+            let bytes = home::read(&dir.join(format!("{}.gz", prev.digest)), STATE_LIMIT)?;
+            ensure!(dataset::hash(&bytes) == prev.digest, "最新校准断点校验失败");
+            let mut json = Vec::new();
+            GzDecoder::new(&bytes[..])
+                .take(STATE_LIMIT + 1)
+                .read_to_end(&mut json)?;
+            ensure!(json.len() as u64 <= STATE_LIMIT, "增量断点超出限制");
+            let state: State = decode(&json)?;
+            ensure!(
+                state.cursor.last == prev.at && prev.at >= base.source.until,
+                "增量校准边界无效"
+            );
+            return Ok(state);
+        }
+        let buf = home::read(&dir.join("state.json"), STATE_LIMIT)?;
+        ensure!(dataset::hash(&buf) == base.state, "校准断点指纹不一致");
+        let cursor: Cursor = decode(&buf)?;
+        ensure!(cursor.last == base.source.until, "校准边界不一致");
+        Ok(Self {
+            cursor,
+            market: Market::default(),
+            recent: Signals::default(),
+            gaps: Vec::new(),
+        })
+    }
+
+    fn append(&mut self, c: &Compiled, batch: Batch) -> Result<()> {
+        let m = &c.profile.execution_modules.context;
+        let p = c
+            .recipe
+            .compile(&c.plan, m.lot_size, m.tick_size, i64::from(m.interval))?;
+        let source = self.market.sources();
+        let cursor = &mut self.cursor;
+        let mut rates = batch.funding.into_iter().peekable();
+        ensure!(
+            batch.start >= cursor.last
+                && !batch.bars.is_empty()
+                && batch.marks.len() == batch.bars.len() + 1,
+            "更新区间不连续"
+        );
+        if batch.start > cursor.last {
+            self.gaps.push([cursor.last, batch.start]);
+            if self.gaps.len() > 128 {
+                self.gaps.remove(0);
+            }
+            self.recent = Signals::default();
+            cursor.resume_after_gap(&p)?;
+            cursor.prime(&p, source.candles, batch.start, &mut self.recent)?;
+        }
+        let mut five = source
+            .candles
+            .partition_point(|v| v[0] <= batch.start as f64);
+        cursor.mark = batch.marks[0].close;
+        for (mut bar, mark) in batch.bars.into_iter().zip(&batch.marks[1..]) {
+            let t = bar.ts;
+            ensure!(
+                t == cursor.last + p.step && t == mark.ts,
+                "行情或标记价未连续覆盖"
+            );
+            let first = (t - p.step) as f64;
+            let row = [
+                t as f64, bar.close, first, bar.open, bar.high, bar.low, bar.volume,
+            ];
+            cursor.opening(&p, &source, row, &mut self.recent)?;
+            while rates.peek().is_some_and(|(at, _)| *at <= t) {
+                let (at, rate) = rates.next().unwrap();
+                ensure!(at == t, "费率结算时点与标记价未对齐");
+                cursor.fund(&p, t as f64, cursor.funding + rate * mark.close);
+            }
+            cursor.mark(&p, t as f64, mark.close, &mut self.recent)?;
+            cursor.quote(&p, t, bar.close, &mut self.recent)?;
+            if t % 300 == 0 {
+                let k = source
+                    .candles
+                    .get(five)
+                    .filter(|k| k[0] == t as f64)
+                    .context("主周期行情未就绪")?;
+                cursor.commit(&p, *k, &mut self.recent)?;
+                five += 1;
+            }
+            bar.mark = Some(mark.close);
+            cursor.advance(&p, &source, bar, first, &mut self.recent)?;
+        }
+        cursor.refresh(&p, &source, cursor.last)?;
+        feed::retain(&mut self.market, cursor.last);
+        Ok(())
+    }
+}
+
+struct Source {
+    bundle: Bundle,
+    program: Compiled,
+    cache: PathBuf,
+    signals: PathBuf,
+}
+impl Source {
+    fn local(root: &Path, signals: &Path, profile: &Value) -> Result<Self> {
+        let program = compile(profile)?;
+        let bundle = Bundle::workspace(root, &program)?;
+        Ok(Self {
+            bundle,
+            program,
+            cache: root.join("cache"),
+            signals: signals.to_owned(),
+        })
+    }
+    fn overview(&self) -> Result<Value> {
+        let key = archive::key(&self.program, &self.bundle)?;
+        let dir = self.cache.join(&key);
+        let base: Stamp = decode(&home::read(&dir.join("status.json"), 65536)?)?;
+        let mut result = if let Some(head) = Head::read(&dir, &key)? {
+            head.view(&base)
+        } else {
+            json!({"as_of":base.source.until,"archive_until":base.source.until,"progress":base.progress,"appended":0,"gaps":[]})
+        };
+        if let Ok(buf) = home::read(&dir.join("retry.json"), 4096)
+            && let Ok(v) = decode::<Value>(&buf)
+            && v["at"]
+                .as_i64()
+                .is_some_and(|t| t > result["as_of"].as_i64().unwrap_or_default())
+        {
+            result["retry"] = v;
+        }
+        Ok(result)
+    }
+    async fn run(mut self, now: i64) -> Result<Value> {
+        ensure!(self.bundle.index.refresh.is_some(), "数据源没有增量配置");
+        let until = (now - 15).div_euclid(BUCKET) * BUCKET;
+        let key = archive::key(&self.program, &self.bundle)?;
+        let dir = self.cache.join(&key);
+        let (this, base) = tokio::task::spawn_blocking(move || -> Result<_> {
+            let base = archive::build(
+                &self.bundle,
+                &mut self.program,
+                &self.cache,
+                &self.signals,
+                &Preparation::default(),
+            )?;
+            Ok((self, base))
+        })
+        .await??;
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(dir.join("update.lock"))?;
+        if fs2::FileExt::try_lock_exclusive(&lock).is_err() {
+            return this.overview();
+        }
+        let head = Head::read(&dir, &key)?;
+        let last = head.as_ref().map_or(base.source.until, |h| h.at);
+        if until <= last {
+            return this.overview();
+        }
+        let state_dir = dir.clone();
+        let (this, mut state, head, base) = tokio::task::spawn_blocking(move || -> Result<_> {
+            let mut state = State::load(&state_dir, &base, head.as_ref())?;
+            // If the previous segment expired, gather() resets the lookback
+            // buffers, so attach model coefficients only after that step.
+            feed::retain(&mut state.market, last);
+            Ok((this, state, head, base))
+        })
+        .await??;
+        let got = feed::gather(
+            &this.bundle.index,
+            &this.program,
+            &mut state.market,
+            last,
+            until,
+        )
+        .await;
+        let batch = match got {
+            Ok(b) => b,
+            Err(err) => {
+                let scratch = dir.join(format!(".{}.tmp", Uuid::new_v4()));
+                let status = json!({"at":now,"message":"行情未完整收盘或暂时不可用，后台将重试"});
+                if write_json(&scratch, &status).is_ok() {
+                    let _ = fs::rename(scratch, dir.join("retry.json"));
+                }
+                return Err(err);
+            }
+        };
+        tokio::task::spawn_blocking(move || -> Result<Value> {
+            let _lock = lock;
+            this.bundle
+                .models(&this.program, &mut state.market, batch.start)?;
+            state.append(&this.program, batch)?;
+            ensure!(state.cursor.last == until, "未覆盖目标校准日");
+            let result = persist(&dir, &key, &state, head.as_ref())?.view(&base);
+            let _ = fs::remove_file(dir.join("retry.json"));
+            Ok(result)
+        })
+        .await?
+    }
+}
+/// Explicit CLI synchronization uses the same sidecar files as offline replay.
+pub async fn synchronize(profile: &Value, input: &Path) -> Result<Value> {
+    let program = compile(profile)?;
+    let bundle = Bundle::open(input, &program)?;
+    let cache = input.join("cache");
+    Source {
+        program,
+        bundle,
+        cache: cache.join("state"),
+        signals: cache.join("signals"),
+    }
+    .run(chrono::Utc::now().timestamp())
+    .await
+}
+
+fn profiles(c: &Catalog) -> impl Iterator<Item = &Value> {
+    c.factor_profiles
+        .iter()
+        .chain(&c.profiles)
+        .chain(&c.managed_profiles)
+        .filter(|v| super::selected(v))
+}
+
+pub(crate) fn status(db: &Store, ws: &str, c: &Catalog) -> Value {
+    let Ok(dir) = home::root(db, ws) else {
+        return json!({});
+    };
+    let mut out = json!({});
+    for p in profiles(c) {
+        let Some(id) = p["id"].as_str() else {
+            continue;
+        };
+        let view = match Source::local(&dir, &super::super::calibrated::root(db, ws), p) {
+            Err(_) => json!({"message":"所选数据源或模型与当前策略不匹配，请检查数据输入。"}),
+            Ok(source) => source.overview().unwrap_or_else(|_| {
+                if !source.program.auto_update {
+                    json!({"message":"首次精细回测时生成样本与校准记录。"})
+                } else if source.bundle.index.refresh.is_none() {
+                    json!({"message":"数据源未配置增量行情，目前仅随回测计算。"})
+                } else {
+                    json!({"message":"正在等待首轮校准完成。可关闭网页，后台会继续计算。"})
+                }
+            }),
+        };
+        out[id] = view;
+    }
+    out
+}
+
+async fn cycle(db: &Store) -> Result<()> {
+    let names: Vec<String> = sqlx::query_scalar("SELECT workspace FROM accounts")
+        .fetch_all(&db.auth)
+        .await?;
+    for workspace in names {
+        let Ok(dir) = home::root(db, &workspace) else {
+            continue;
+        };
+        if home::open(&dir).is_err() {
+            continue;
+        }
+        let signals = super::super::calibrated::root(db, &workspace);
+        let a = Access {
+            workspace,
+            role: "editor".into(),
+        };
+        let Ok(c) = Catalog::load(db, &a, None).await else {
+            continue;
+        };
+        let mut checked = std::collections::HashSet::new();
+        for p in profiles(&c).filter(|p| p["projection"]["auto_update"] == true) {
+            let Ok(src) = Source::local(&dir, &signals, p) else {
+                continue;
+            };
+            if !src.program.auto_update
+                || src.bundle.index.refresh.is_none()
+                || !checked.insert(archive::key(&src.program, &src.bundle)?)
+            {
+                continue;
+            }
+            let now = chrono::Utc::now().timestamp();
+            if let Ok(v) = src.overview()
+                && (v["as_of"]
+                    .as_i64()
+                    .is_some_and(|t| t >= (now - 15) / BUCKET * BUCKET)
+                    || v["retry"]["at"].as_i64().is_some_and(|t| now - t < 120))
+            {
+                continue;
+            }
+            if let Err(e) = src.run(now).await {
+                eprintln!("校准更新暂缓 {e:#}");
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) async fn worker(db: Store) {
+    loop {
+        if let Err(e) = cycle(&db).await {
+            eprintln!("校准服务暂缓 {e:#}");
+        }
+        tokio::time::sleep(Duration::from_secs(60)).await;
+    }
+}
+
+#[cfg(test)]
+#[path = "update_tests.rs"]
+mod tests;

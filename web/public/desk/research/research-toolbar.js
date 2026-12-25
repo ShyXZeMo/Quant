@@ -72,7 +72,7 @@ window.ResearchToolbar=(()=>{
     }
     function sync(){
       const p=profile(),pos=p?.custom_position||p?.rules||p?.a1_full;
-      const wallet=frozenSource(p)?{initial_usdt:p.execution_modules.costs.simulation.capital,leverage:p.execution_modules.context.leverage}:state.defaults?.[p?.id]??{
+      const wallet=frozenSource(p)?{initial_usdt:replaySettings(p).costs.simulation.capital,leverage:replaySettings(p).context.leverage}:state.defaults?.[p?.id]??{
         initial_usdt:10,
         leverage:pos?.leverage??null
       };

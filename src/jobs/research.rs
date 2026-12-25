@@ -104,7 +104,12 @@ struct Entry<'a> {
 
 impl<'a> Entry<'a> {
     fn new(run: &'a Research, db: &Store, workspace: &str) -> Result<Self> {
-        let name = if let Some(job) = run.calibrated_job()? {
+        let name = if crate::workbench::calibration::selected(&run.profile) {
+            crate::workbench::calibration::compile(&run.profile)?
+                .plan
+                .strategy
+                .name
+        } else if let Some(job) = run.calibrated_job()? {
             let digest = job.data.archive.context("缺少校准归档指纹")?;
             let folder = crate::workbench::calibrated::root(db, workspace).join(digest);
             ensure!(
@@ -291,7 +296,13 @@ pub(super) async fn materialize(db: &Store, lease: &Lease) -> Result<Option<Job>
     let progress = Preparation::default();
     progress.phase("checking");
     let prepare = async {
-        let (job, tape_hash) = if let Some(job) = run.calibrated_job()? {
+        let (job, tape_hash) = if crate::workbench::calibration::selected(&run.profile) {
+            (
+                crate::workbench::calibration::prepare(db, &lease.workspace, &run, &progress)
+                    .await?,
+                None,
+            )
+        } else if let Some(job) = run.calibrated_job()? {
             let id = job.data.archive.as_ref().context("未指定校准归档")?;
             let root = crate::workbench::calibrated::root(db, &lease.workspace);
             ensure!(

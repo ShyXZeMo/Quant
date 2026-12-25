@@ -27,14 +27,15 @@ function readFactorDraft(){
     if(!modulesOn()&&activeSizing().shared)p.rules.sizing=readSharedSizing();
   }
   if(typeof modulesOn==="function"&&modulesOn()){p.rules.leverage=$("stage-leverage").valueAsNumber;p.execution_modules=readModules();}
-  return state.performanceForm?applyProfileSettings(p):p;
+  return StrategyComponents.apply(state.performanceForm?applyProfileSettings(p):p);
 }
 function validatedFactor(){
+  StrategyComponents.validate();
   const row=readFactorDraft();
   if(row.execution_modules){const issue=moduleIssue(row);if(issue)throw Error(issue.message);}
   if(!row.name||row.name.length>64||!/^[-A-Za-z0-9_]{1,48}$/.test(row.id)||row.id==="baseline")throw Error("请填写策略名称和有效 ID。");
   if(state.isNew&&getLibraryProfile(row.id))throw Error("策略 ID 已被占用。");
-  if(state.symbols.size&&!state.symbols.has(row.rules.contract))throw Error("第 1 步请选择当前行情源提供的合约。");
+  if(!row.projection&&state.symbols.size&&!state.symbols.has(row.rules.contract))throw Error("第 1 步请选择当前行情源提供的合约。");
   const issues=ruleIssues(row.rules);
   for(const field of all("[data-factor-step] input,[data-factor-step] select,[data-factor-step] textarea,#performance-panel input,#sizing-settings input,#stage-controls input,#stage-controls select,#stage-reference")){
     if(field.willValidate&&!field.validity.valid){
@@ -178,7 +179,7 @@ function ruleIssues(m){
   if(m.replay?.start_month>m.replay?.end_month)issues.push("第 5 步开始月不能晚于结束月。");
   if(!m.groups.long.rows.length&&!m.groups.short.rows.length)issues.push("第 3 步至少需要一个方向的信号。");
   for(const [key,formula] of ruleTerms(m)){
-    if(!formula.trim())issues.push(key+" 需要填写表达式。");
+    if(key!=="wick"&&!formula.trim())issues.push(key+" 需要填写表达式。");
     for(const [_,id] of formula.matchAll(/\b(?:cur|prev|bar|hour)\.(\w+)/g))if(!m.indicator_library.some(d=>d.id===id))issues.push(key+" 缺少 "+id);
   }
   return issues;

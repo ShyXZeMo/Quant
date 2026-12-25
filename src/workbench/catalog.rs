@@ -81,6 +81,7 @@ impl Catalog {
                 }
                 if revision.is_none() {
                     catalog.upgrade_presets()?;
+                    super::calibration::attach(db, &a.workspace, &mut catalog);
                     // Older workspaces stored a copy of the research defaults.
                     // Leave the actual strategy, revision and archived jobs alone.
                     if let Some(Value::Object(defaults)) =
@@ -93,7 +94,11 @@ impl Catalog {
                 }
                 Ok(catalog)
             }
-            None if revision.is_none() => Ok(Self::default()),
+            None if revision.is_none() => {
+                let mut catalog = Self::default();
+                super::calibration::attach(db, &a.workspace, &mut catalog);
+                Ok(catalog)
+            }
             _ => anyhow::bail!("找不到该版本"),
         }
     }

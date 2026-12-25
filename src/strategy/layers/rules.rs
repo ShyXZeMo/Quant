@@ -1,53 +1,9 @@
 //! Ordered, bounded selectors. An entry formula cannot refer to a later quote,
 //! stop, release or the result of a higher-priority execution decision.
 use super::{Changes, Policy, Rule, bps, fraction};
-use crate::strategy::expression::{Expr, Math, parse};
+use crate::strategy::program::Node;
 use anyhow::{Context, Result, ensure};
 use std::collections::{BTreeMap, BTreeSet};
-
-enum Node {
-    Number(f64),
-    Slot(usize),
-    Apply(Math, Vec<Node>),
-}
-
-impl Node {
-    fn bind(e: Expr, names: &[String]) -> Result<Self> {
-        Ok(match e {
-            Expr::Number(v) => Self::Number(v),
-            Expr::Name(n) => Self::Slot(
-                names
-                    .iter()
-                    .position(|k| k.eq_ignore_ascii_case(&n))
-                    .with_context(|| format!("分仓规则引用了未知或尚不可见的字段 {n}"))?,
-            ),
-            Expr::Call(n, exprs) => {
-                let op = Math::named(&n).context("未知分仓函数")?;
-                ensure!(op.arity() == exprs.len(), "分仓函数参数数目不匹配");
-                Self::Apply(
-                    op,
-                    exprs
-                        .into_iter()
-                        .map(|e| Self::bind(e, names))
-                        .collect::<Result<_>>()?,
-                )
-            }
-        })
-    }
-    fn value(&self, slots: &[f64]) -> Option<f64> {
-        match self {
-            Self::Number(v) => Some(*v),
-            Self::Slot(i) => slots.get(*i).copied(),
-            Self::Apply(op, children) => {
-                let mut values = [None; 3];
-                for (out, node) in values.iter_mut().zip(children) {
-                    *out = node.value(slots);
-                }
-                op.apply(&values)
-            }
-        }
-    }
-}
 
 pub(crate) struct Rules {
     entry: Vec<Node>,
@@ -157,7 +113,7 @@ impl Rules {
                 .iter()
                 .map(|r| {
                     check_set(&r.set, cfg.allocation.deep_pullback, entry)?;
-                    let n = Node::bind(parse(&r.when)?, &names)?;
+                    let n = Node::compile(&r.when, &names)?;
                     push(&mut names, &r.tag)?;
                     Ok(n)
                 })

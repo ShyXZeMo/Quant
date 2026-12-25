@@ -79,6 +79,13 @@ pub enum Command {
         #[arg(long)]
         file: PathBuf,
     },
+    /// 仅用公开收盘行情推进本机组件的校准状态，不连接交易账户
+    Calibrate {
+        #[arg(long)]
+        spec: PathBuf,
+        #[arg(long)]
+        input: PathBuf,
+    },
     /// 从独立快照离线回放
     Backtest {
         #[arg(long)]

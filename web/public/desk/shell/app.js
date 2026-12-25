@@ -54,6 +54,13 @@ if(state.researchPortal){
 
 function researchInputs(profile,months=false){
   const initial_usdt=$("history-capital").valueAsNumber;
+  if(profile?.projection){
+    const data=state.profiles?.component_sources?.find(m=>m.id===profile.projection.dataset);
+    if(data){
+      const stamp=t=>new Date(t*1000).toISOString().slice(0,16);
+      return {symbol:data.symbol,exchange:data.venue,start:stamp(data.start),end:stamp(data.until),sample:data.interval,initial_usdt};
+    }
+  }
   if(months&&profile?.rules){
     const {start_month=202212,end_month=202611}=profile.rules.replay||{};
     const instant=(stamp,offset=0)=>new Date(Date.UTC(Math.floor(stamp/100),stamp%100-1+offset,1)).toISOString().slice(0,16);

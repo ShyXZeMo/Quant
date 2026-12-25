@@ -17,12 +17,23 @@ use serde_json::{Value, json};
 pub(super) struct Version {
     revision: Option<u64>,
 }
+fn decorate(db: &Store, a: &Access, mut c: Catalog) -> Catalog {
+    let status = crate::workbench::calibration::status(db, &a.workspace, &c);
+    c.options.insert("component_status".into(), status);
+    c.options.insert(
+        "component_sources".into(),
+        crate::workbench::calibration::library(db, &a.workspace),
+    );
+    c
+}
+
 pub(super) async fn get(
     State(db): State<Store>,
     Extension(a): Extension<Access>,
     Query(q): Query<Version>,
 ) -> Api<Json<Catalog>> {
-    Ok(Json(Catalog::load(&db, &a, q.revision).await?))
+    let c = Catalog::load(&db, &a, q.revision).await?;
+    Ok(Json(decorate(&db, &a, c)))
 }
 #[derive(Deserialize)]
 pub(super) struct History {
@@ -54,7 +65,7 @@ async fn commit(
 ) -> Api<Json<Catalog>> {
     c.commit(db, a, expected, changed)
         .await?
-        .map(Json)
+        .map(|c| Json(decorate(db, a, c)))
         .ok_or_else(Failure::conflict)
 }
 
@@ -107,7 +118,8 @@ fn select(c: &mut Catalog, input: Edit) -> Result<String> {
     }
     c.active = c.find(&id).context("找不到指定策略")?.clone();
     ensure!(
-        !crate::workbench::calibrated::selected(&c.active),
+        !crate::workbench::calibrated::selected(&c.active)
+            && !crate::workbench::calibration::selected(&c.active),
         "校准归档仅用于历史回测，请到回测页选择"
     );
     let instrument = c.active["rules"]["contract"]

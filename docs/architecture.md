@@ -79,3 +79,7 @@
 
 
 公开行情读取按完整 URL 合并并发请求，优先读取有效缓存。推送仅在缺帧时补读同平台公开接口。收到 HTTP 429 或 418 后，同一进程的该域名暂缓新请求。优先采用 `Retry-After` 指定的秒数或日期，缺失时本项目分别等待 60 秒或 120 秒。限流不会被当成归档缺失，不触发跨所补价。已连接的推送和其他平台仍然可用，已显示的历史行情会保留。限流状态码见 [Binance USDⓈ-M 官方说明](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/general-info)。
+
+## 组合式策略与校准
+
+`strategy/program` 按阶段绑定可读字段和可写动作。`learning` 保存时序特征、校准窗口、持仓参照和保护规则。常规执行通过 `engine/learning` 接入，精细撮合通过 `workbench/calibration` 的原始行情适配器接入。两个入口复用条件、评分、仓位调整和减仓逻辑。工作区索引只允许本机配置的标识，服务端通过内容摘要区分输入与决策，行情增量游标与不可变报告各自保存。[数据约定](components.md)

@@ -10,6 +10,7 @@ pub mod domain;
 pub mod engine;
 pub mod exchange;
 pub mod jobs;
+pub mod learning;
 pub mod market;
 pub mod storage;
 pub mod strategy;

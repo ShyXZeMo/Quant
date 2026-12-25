@@ -284,7 +284,7 @@ function readDraft() {
     for(const {key} of executionFilterFields)delete limits[key];
     Object.assign(limits,readMarketFilters());
     if(Object.keys(limits).length)row.market_filters=limits;else delete row.market_filters;
-    return state.performanceForm?applyProfileSettings(row):row;
+    return StrategyComponents.apply(state.performanceForm?applyProfileSettings(row):row);
   }
   const row={score_only:true,score_timing:"intrabar",direction_score:readDirectionScore(),regime_score:readRegimeScore(),score_directions:readScoreDirections()};
   const indicators=profileIndicatorSubset(row);
@@ -331,7 +331,7 @@ function readDraft() {
       if(direction==="both")delete payload.trade_direction;else payload.trade_direction=direction;
     }
   }
-  return state.performanceForm?applyProfileSettings(payload):payload;
+  return StrategyComponents.apply(state.performanceForm?applyProfileSettings(payload):payload);
 }
 function profileIssue(draft){
   if(state.sizing&&activeSizing().family==="score"&&activeSizing().key==="fixed"&&!(draft.custom_position?.fixed_notional_usdt>0))

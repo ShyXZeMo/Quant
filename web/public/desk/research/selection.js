@@ -51,7 +51,7 @@ function blankViewer(){
 function resetWorkspace(){
   ResearchFollows.reset();
   state.toolbar?.reset();
-  state.scope++;state.listRequest++;state.profiles=[];state.revision=null;state.draft=null;state.jobs=[];state.busy=false;state.savedEntry=null;
+  state.scope++;state.listRequest++;state.profiles=[];state.componentSources=[];state.revision=null;state.draft=null;state.jobs=[];state.busy=false;state.savedEntry=null;
   state.moreJobs=state.listing=state.initialized=false;
   $("chart-sync-note").textContent="";
   $("history-query").value=$("history-status").value="";
@@ -100,6 +100,7 @@ function catalogProfiles(catalog){
   return [...byId.values()];
 }
 function strategyType(p){
+  if(p?.projection)return "因子策略";
   if(frozenSource(p))return "校准回测";
   if(p?.execution_modules||p?.a1_full)return "分仓模块";
   if(p?.rules||p?.a3)return "因子策略";
@@ -123,7 +124,7 @@ function archiveRequired(p){
   return !!p&&$("profile").value!==DRAFT&&!!state.archiveOnly?.includes(p.id);
 }
 function canFollow(p){
-  return QuantDesk.network()!=="archive"&&!!p&&!p.demo_atr&&!calibrated(p)&&!frozenSource(p)&&!archiveRequired(p);
+  return QuantDesk.network()!=="archive"&&!!p&&!p.demo_atr&&!calibrated(p)&&!p.projection&&!frozenSource(p)&&!archiveRequired(p);
 }
 function selectedStart(){return utcSeconds(instant("start"));}
 function defaultDates(p){
@@ -160,15 +161,16 @@ function checkDates(p){
     if(field.max!==max)field.max=max;
   }
   const a=selectedStart(),b=utcSeconds(instant("end"));
-  const grid=frozenSource(p)?p.execution_modules.context.interval:closeStep(),minutes=Math.floor((b-a)/60);
+  const grid=frozenSource(p)?replaySettings(p).context.interval:closeStep(),minutes=Math.floor((b-a)/60);
   $("strategy-fields").dataset.seconds=String(grid%60!==0);
   for(const key of ["start-clock","end-clock"])$(key).step=grid%60===0?"60":grid===10?"10":"1";
   const incomplete=key=>!$(key).value||($(key+"-clock").required&&!$(key+"-clock").value);
   let issue="";
-  if(incomplete("start")||!live&&incomplete("end")||!Number.isSafeInteger(a)||!Number.isSafeInteger(b))
+  if(p?.projection&&!frozenSource(p))issue="当前工作区没有此策略绑定的行情源。";
+  else if(incomplete("start")||!live&&incomplete("end")||!Number.isSafeInteger(a)||!Number.isSafeInteger(b))
     issue="请选择完整的起止时间。";
   else if(frozenSource(p)&&(a<frozenSource(p).start||b>frozenSource(p).until))
-    issue="校准归档仅覆盖 "+beijingTime(frozenSource(p).start)+" 至 "+beijingTime(frozenSource(p).until)+" 北京时间。";
+    issue=sourceTitle(p)+"仅覆盖 "+beijingTime(frozenSource(p).start)+" 至 "+beijingTime(frozenSource(p).until)+" 北京时间。";
   else if((frozenSource(p)||!QuantDesk.archive())&&(a%grid||b%grid))
     issue="起止时间须与 "+grid+" 秒采样周期对齐。";
   else if(!frozenSource(p)&&QuantDesk.archive()&&(a<archiveStart()||b>lastClose()||a%QuantDesk.archive().interval_secs||b%QuantDesk.archive().interval_secs))
@@ -218,7 +220,7 @@ function syncPeriodMenu(){
   const latest=frozenSource(p)?.until??(fixed?Math.min(lastClose(),a1Until):archiveRequired(p)?archiveCutoff():lastClose());
   const validEnd=Number.isFinite(until)&&until>min&&until<=latest;
   const note=$("bt-period-bounds");
-  note.textContent=frozenSource(p)?"校准归档 · "+beijingTime(min)+" 至 "+beijingTime(latest)+" 北京时间":fixed?"当前 A1 校准范围 "+beijingTime(min)+" 至 "+beijingTime(a1Until)+"。只能选已收盘的行情。":
+  note.textContent=frozenSource(p)?sourceTitle(p)+" · "+beijingTime(min)+" 至 "+beijingTime(latest)+" 北京时间":fixed?"当前 A1 校准范围 "+beijingTime(min)+" 至 "+beijingTime(a1Until)+"。只能选已收盘的行情。":
     archiveRequired(p)?"逐笔归档截至 "+beijingTime(latest)+"。":
     "全部历史从所选行情和策略共同可用的起点开始。长区间分段读取，保留原采样周期。";
   const modules=p?.execution_modules;
@@ -246,7 +248,8 @@ async function selectAllHistory(button){
     // Ignore an answer received after another edit, menu close or account change.
     if(scope!==state.scope||$("bt-period-menu").hidden||QuantDesk.selected()!==source||
       JSON.stringify(query)!==JSON.stringify(backtestBody(false,true,false)))return;
-    if(bounds.source!==(frozenSource(profile())?"calibrated":source)||bounds.symbol!==query.symbol||bounds.exchange!==query.exchange||
+    const expected=profile()?.projection?/^derived-[a-f0-9]{64}$/.test(bounds.source):bounds.source===(frozenSource(profile())?"calibrated":source);
+    if(!expected||bounds.symbol!==query.symbol||bounds.exchange!==query.exchange||
       !(utcSeconds(bounds.start)<utcSeconds(bounds.end)&&utcSeconds(bounds.end)<=utcSeconds(query.end)))
       throw Error("回测区间与所选行情不一致，请重新选择。");
     state.followLatest=false;
@@ -273,6 +276,7 @@ function adjustDays(button){
   return true;
 }
 function researchSizingLabel(p,compact=false){
+  if(p?.projection)return "精细撮合";
   if(frozenSource(p))return "校准分仓";
   const policy=(p?.execution_modules||p?.a1_full||p?.rules||p?.custom_position)?.sizing;
   if(!policy)return "";
@@ -429,14 +433,14 @@ function syncArchivePeriod(p){
       options:[...field.options],value:field.value,disabled:field.disabled,
       venue:venue.value,locked:venue.disabled,caption:caption.textContent
     };
-    const cfg=p.execution_modules.context;
-    $("qx-source-name").textContent="私有归档";
+    const cfg=replaySettings(p).context;
+    $("qx-source-name").textContent=p.projection?"工作区行情":"私有归档";
     $("qx-source-open").disabled=true;
     $("qx-source-open").title="当前策略使用固定归档，切换策略即可更改行情源";
-    field.replaceChildren(new Option(cfg.interval+" 秒 · 校准归档",String(cfg.interval)));
+    field.replaceChildren(new Option(cfg.interval+" 秒 · "+sourceTitle(p),String(cfg.interval)));
     field.disabled=true;
     venue.value=cfg.venue;venue.disabled=true;
-    caption.textContent="校准指令、历史标记价格及资金费均来自当前工作区的私有归档。";
+    caption.textContent=p.projection?"用策略组件逐步生成信号，按当前工作区的成交、标记价和资金费撮合。":"校准指令、历史标记价格及资金费均来自当前工作区的私有归档。";
   }else if(state.previousSample){
     const prior=state.previousSample;
     $("qx-source-name").textContent=QuantDesk.label();
@@ -459,6 +463,6 @@ function updateHint(){
   if(state.toolbar)state.toolbar.sync();
   const mode=state.followLatest?"按收盘自动回测":state.tail?"按最新收盘倒推区间":"固定起止时间";
   const version=$("profile").value===DRAFT?"使用当前草稿":"使用已保存版本";
-  $("hint").textContent=frozenSource(p)?[version,mode,"校准归档"].join(" · "):[version,mode,QuantDesk.label()].join(" · ")+"。缺失连续行情会中止计算。";
+  $("hint").textContent=frozenSource(p)?[version,mode,sourceTitle(p)].join(" · "):[version,mode,QuantDesk.label()].join(" · ")+"。缺失连续行情会中止计算。";
   $("fresh").hidden=!(state.job?.reused_report&&!state.followLatest);syncButtons();
 }

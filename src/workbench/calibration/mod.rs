@@ -1,0 +1,195 @@
+//! Compile the same factor/score profile for finer execution. No profile ID,
+//! interpreter, precomputed signal file or broker credential is an input.
+mod archive;
+mod dataset;
+mod feed;
+mod update;
+pub use update::synchronize;
+pub(crate) use update::{status, worker};
+mod home;
+mod stream;
+use super::replay::{Research, Settings, input_stamp, readable};
+use crate::{
+    domain::{decode, valid_id},
+    learning::{
+        Components,
+        book::Reference,
+        release::{Distribution, Extension},
+        runner::Recipe,
+    },
+    storage::Store,
+    strategy::{
+        Plan,
+        layers::{self, Profile},
+    },
+};
+use anyhow::{Context, Result, ensure};
+pub use archive::offline;
+pub(crate) use archive::prepare;
+pub(crate) use home::{attach, library};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Projection {
+    pub dataset: String,
+    #[serde(default)]
+    pub auto_update: bool,
+    pub sample_closes: bool,
+    pub max_open_delay_secs: u32,
+    pub training_rules: Option<Vec<crate::strategy::program::Rule>>,
+    pub reference: Reference,
+    pub price_buffer_bps: f64,
+    pub extension: Option<Extension>,
+    pub context: layers::Market,
+    pub allocation: layers::Allocation,
+    pub costs: layers::Costs,
+    pub risk: layers::Limits,
+    pub protection: layers::Protection,
+    pub entry_rules: Vec<layers::Rule>,
+    pub pullback_rules: Vec<layers::Rule>,
+}
+
+pub struct Compiled {
+    pub plan: Plan,
+    pub profile: Profile,
+    pub recipe: Recipe,
+    pub auto_update: bool,
+    pub dataset: String,
+}
+
+pub fn selected(p: &Value) -> bool {
+    p.get("projection").is_some()
+}
+
+pub fn compile(p: &Value) -> Result<Compiled> {
+    ensure!(
+        !super::calibrated::selected(p),
+        "不能同时使用历史指令与自动生成信号"
+    );
+    let mut base = p.clone();
+    let fields = base.as_object_mut().context("无效策略对象")?;
+    let selected: Projection = decode(&serde_json::to_vec(
+        &fields.remove("projection").context("缺少精细撮合参数")?,
+    )?)?;
+    let c: Components = decode(&serde_json::to_vec(
+        &fields.remove("components").context("缺少策略组件")?,
+    )?)?;
+    ensure!(valid_id(&selected.dataset), "数据源 ID 无效");
+    ensure!(
+        base.get("execution_modules").is_none(),
+        "精细撮合与现有分仓路由不能重复启用"
+    );
+    let market = selected.context;
+    let (plan, _) = super::profile::compile(&base, &market.contract, &Settings::default())?;
+    let s = &plan.strategy;
+    ensure!(
+        !s.hedge && s.execution.is_none() && s.first && s.confirm_samples == 1,
+        "持仓参照要求单向、每周期首次信号。分段确认请在确认阶段配置"
+    );
+    ensure!(s.leverage == market.leverage, "策略和撮合杠杆不一致");
+    let mut inputs = vec!["warning", "volatility", "growth", "adx"];
+    if c.price.is_some() {
+        inputs.push("score");
+    }
+    if c.screen.direction.is_some() {
+        inputs.push("rank");
+    }
+    if c.screen.basis.is_some() {
+        inputs.push("percentile");
+    }
+    let recipe = Recipe {
+        screen: c.screen,
+        confirmation: c.confirmation,
+        price: c.price,
+        recovery: c.recovery,
+        reference: selected.reference,
+        training_rules: selected.training_rules,
+        sample_closes: selected.sample_closes,
+        max_open_delay_secs: selected.max_open_delay_secs,
+        distribution: Distribution {
+            price_buffer_bps: selected.price_buffer_bps,
+            sizing: c.sizing,
+            memory: c.memory,
+            protection: c.protection,
+            ladder: c.ladder,
+            extension: selected.extension,
+        },
+    };
+    let step = i64::from(market.interval);
+    plan.validate_interval(market.interval)?;
+    recipe.compile(&plan, market.lot_size, market.tick_size, step)?;
+    // Only used for structural validation. Actual timestamps and content
+    // hashes come from the validated market snapshot in the research worker.
+    let source = layers::Source {
+        archive: "0".repeat(64),
+        start: step,
+        until: step * 2,
+        inputs: inputs.into_iter().map(String::from).collect(),
+    };
+    let profile = Profile {
+        id: s.id.clone(),
+        name: s.name.clone(),
+        execution_modules: layers::Policy {
+            context: market,
+            calibrated: source,
+            allocation: selected.allocation,
+            costs: selected.costs,
+            risk: selected.risk,
+            protection: selected.protection,
+            entry_rules: selected.entry_rules,
+            pullback_rules: selected.pullback_rules,
+        },
+    };
+    profile.validate()?;
+    Ok(Compiled {
+        plan,
+        profile,
+        recipe,
+        dataset: selected.dataset,
+        auto_update: selected.auto_update,
+    })
+}
+
+/// Resolve the immutable data version before computing the normal request key.
+pub(crate) fn resolve(db: &Store, ws: &str, run: &mut Research, all: bool, now: i64) -> Result<()> {
+    let mut program = compile(&run.profile)?;
+    let cfg = &program.profile.execution_modules;
+    ensure!(
+        run.symbol == cfg.context.contract
+            && run.exchange == cfg.context.venue
+            && run.sample_seconds == cfg.context.interval,
+        "合约、交易所或采样周期与精细撮合设置不一致"
+    );
+    let data = dataset::Bundle::workspace(&home::root(db, ws)?, &program)?;
+    let index = &data.index;
+    ensure!(
+        !run.rolling_snapshot,
+        "逐笔归档按已核验的时间段回放，模型更新独立于报告"
+    );
+    super::calibrated::overrides(&mut program.profile, &run.research_settings)?;
+    program.profile.validate()?;
+    if all {
+        run.from = index.start;
+        run.until = run.until.min(index.until).min(now) / i64::from(index.interval)
+            * i64::from(index.interval);
+        run.start = input_stamp(run.from)?;
+        run.end = input_stamp(run.until)?;
+    }
+    ensure!(
+        run.from >= index.start
+            && run.until <= index.until
+            && run.from < run.until
+            && run.from % i64::from(index.interval) == 0
+            && run.until % i64::from(index.interval) == 0,
+        "可核验的撮合行情为 {} 至 {}，请选择范围内已收盘的时段或全部历史",
+        readable(index.start),
+        readable(index.until)
+    );
+    run.source = format!("derived-{}", data.hash);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

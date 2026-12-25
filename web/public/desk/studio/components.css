@@ -1,0 +1,72 @@
+/* Component cards follow the same editor tabs, grid and focus order. */
+#strategy-config-panel .cmp-stage {
+  display:grid;gap:10px;container-type:inline-size;min-width:0;max-width:100%;
+  border:0;margin:16px 0 0;padding:0;align-content:start;
+}
+#strategy-config-panel .cmp-stage:is([hidden],:empty),.cmp-body[hidden] {display:none}
+.cmp-card,.cmp-summary {
+  border:1px solid var(--studio-line,var(--border));border-radius:12px;
+  min-width:0;background:var(--inner);overflow-wrap:anywhere;
+}
+.cmp-card[data-enabled="false"] {background:transparent}
+.cmp-top,.cmp-rule-head,.cmp-rule-tools,.cmp-rule-top {
+  display:flex;align-items:center;min-width:0;gap:10px;justify-content:space-between;
+}
+.cmp-top {padding:14px 16px}
+.cmp-top strong,.cmp-rule-head strong {font-size:14px;color:var(--ink);font-weight:600}
+.cmp-caption {flex:1;min-width:0;display:grid;gap:4px}
+.cmp-card[data-enabled="true"]>.cmp-top .cmp-caption strong:before {
+  content:"";display:inline-block;vertical-align:2px;margin-right:8px;
+  width:7px;height:7px;background:var(--lime);border-radius:50%;
+}
+.cmp-stage small,.cmp-note,.cmp-stage label {color:var(--muted);font-size:12px;line-height:1.6}
+.cmp-body,.cmp-rules {display:grid;gap:14px;min-width:0}
+.cmp-body {border-top:1px solid var(--border);padding:16px}
+.cmp-stage button {font-size:12px;line-height:1.5;white-space:nowrap;min-height:32px}
+.cmp-switch,.cmp-open,.cmp-action,.cmp-delete {color:var(--ink);cursor:pointer;background:none;padding:5px 9px;border:1px solid var(--border);border-radius:7px}
+.cmp-switch[aria-pressed="true"],.cmp-badge {background:color-mix(in srgb,var(--lime) 9%,transparent);color:var(--lime);border-color:transparent}
+.cmp-open,.cmp-action {justify-self:start;color:var(--lime);border-color:transparent}
+.cmp-delete {color:var(--red);border-color:transparent}
+.cmp-stage button:hover {border-color:currentColor}
+.cmp-stage button:focus-visible {outline:2px solid var(--lime);outline-offset:2px}
+.cmp-note {margin:0}
+.cmp-warn,.cmp-gaps summary {color:var(--amber)}
+.cmp-grid,.cmp-metrics {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,185px),1fr));gap:12px;min-width:0}
+.cmp-field {display:grid;gap:6px;min-width:0;align-content:end}
+.cmp-field.cmp-check {display:flex;gap:8px;align-items:center;flex-direction:row-reverse;justify-content:flex-end}
+.cmp-field.cmp-check input {width:17px;height:17px;accent-color:var(--lime)}
+.cmp-stage :is(input:not([type=checkbox]),select,textarea) {min-width:0;width:100%;max-width:100%;background:var(--panel);font:13px/1.55 var(--mono);color:var(--ink)}
+.cmp-stage textarea {border-radius:7px;border:1px solid var(--border);padding:10px;resize:vertical}
+.cmp-rule {border-top:1px solid var(--border);min-width:0}
+.cmp-rule summary,.cmp-gaps summary {padding:10px 2px;cursor:pointer;font-size:13px;line-height:1.6}
+.cmp-rule summary::marker,.cmp-gaps summary::marker {color:var(--up)}
+.cmp-rule summary small {margin-left:10px}
+.cmp-rule[open]>:not(summary) {margin-top:12px}
+.cmp-rule-top>.cmp-field {flex:1 1 180px}
+.cmp-rule-top,.cmp-rule-tools {flex-wrap:wrap}
+.cmp-rule-tools {justify-content:flex-end;gap:5px;align-self:end}
+.cmp-write {display:grid;align-items:end;gap:10px;grid-template-columns:minmax(120px,1fr) minmax(0,2fr) auto}
+.cmp-summary {border:1px solid var(--border);padding:14px 16px;display:grid;gap:12px}
+.cmp-summary .cmp-top {padding:0}
+.cmp-badge {font-size:12px;border-radius:6px;padding:5px 9px}
+.cmp-metrics {grid-template-columns:repeat(auto-fit,minmax(min(100%,145px),1fr))}
+.cmp-metric {display:grid;gap:6px;align-content:start;padding:12px;background:var(--panel);border-radius:9px}
+.cmp-metric strong {font:600 17px var(--mono)}
+#strategy-detail.cmp-precision :is(#position-workspace,#factor-step-4,#sizing-settings,#performance-panel,#factor-history,.review-path[aria-labelledby="execution-title"],.task-review,.local-paper-history,#module-permission) {display:none!important}
+#strategy-detail.cmp-precision .review-paths {grid-template-columns:minmax(0,1fr)}
+@container (width < 540px){
+  .cmp-top {gap:5px;padding:12px;flex-wrap:wrap}
+  .cmp-caption {flex:1 1 148px}
+  .cmp-body {padding:12px;gap:12px}
+  .cmp-stage .cmp-top button {padding:6px}
+  .cmp-grid {grid-template-columns:repeat(auto-fit,minmax(min(100%,128px),1fr))}
+  .cmp-write {grid-template-columns:1fr auto}
+  .cmp-write .cmp-field {grid-column:1/-1;grid-row:2}
+  .cmp-rule summary small {display:block;margin:4px 0 0 16px}
+}
+
+.cmp-reuse {display:grid;gap:10px;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;align-items:end}
+.cmp-reuse .cmp-action {background:var(--lime);color:var(--inner);font-weight:600;min-height:38px}
+.cmp-reused {color:var(--up);font-size:12px}
+.cmp-reused:empty {display:none}
+@container (width < 600px){.cmp-reuse {grid-template-columns:1fr}}

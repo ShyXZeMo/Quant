@@ -183,6 +183,13 @@ async fn pending_markets(
                 && run.source == source,
             "行情准备任务输入异常 {id}"
         );
+        // A pending profile still depends on private source files outside the
+        // service root. After preparation its immutable job and calibrated
+        // input bundle are included by the regular snapshot path.
+        ensure!(
+            !crate::workbench::calibration::selected(&run.profile),
+            "请等策略组件完成信号准备后再备份。任务 {id}"
+        );
         let calibrated = run.calibrated_job()?.and_then(|job| job.data.archive);
         pending.insert(
             id,

@@ -9,6 +9,9 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 
 pub(super) fn validate(p: &Value) -> Result<()> {
+    if super::calibration::selected(p) {
+        return super::calibration::compile(p).map(|_| ());
+    }
     if super::calibrated::selected(p) {
         return super::calibrated::parse(p).map(|_| ());
     }
@@ -24,6 +27,13 @@ pub(crate) fn compile(p: &Value, symbol: &str, settings: &Settings) -> Result<(P
         !super::calibrated::selected(p),
         "已选择历史校准指令，请在回测页使用匹配归档。历史指令不能用于实时交易"
     );
+    ensure!(
+        p.get("projection").is_none(),
+        "精细撮合需要配套的历史行情，不能直接提交交易所"
+    );
+    let mut base = p.clone();
+    let components = base.as_object_mut().and_then(|m| m.remove("components"));
+    let p = &base;
     crate::exchange::private::BitgetMargin::from_profile(p)?;
     let staged = p.get("execution_modules").is_some();
     if staged && !p["execution_modules"]["context"].is_object() || !p["a1_full"].is_null() {
@@ -85,6 +95,11 @@ pub(crate) fn compile(p: &Value, symbol: &str, settings: &Settings) -> Result<(P
         }
     }
     item.strategy.risk.performance = Some(serde_json::from_value(policy)?);
+    if let Some(v) = components {
+        item.strategy.stages.components = Some(Box::new(
+            serde_json::from_value(v).context("策略组件配置无效")?,
+        ));
+    }
     let plan = Plan::compile(&item.strategy)?;
     let mut sim = item.simulation.context("缺少成本与期初资金")?;
     if let Some(n) = settings.initial_usdt {

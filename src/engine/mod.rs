@@ -4,6 +4,7 @@ mod adaptive;
 mod confirmation_frame;
 mod evidence;
 pub(crate) mod layered;
+mod learning;
 mod lots;
 mod orders;
 mod performance;
@@ -49,6 +50,8 @@ pub struct Engine {
     adaptive: Option<Box<adaptive::Clock>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     qualification: Option<Box<qualification::Qualification>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    learning: Option<Box<learning::Clock>>,
 }
 
 impl Engine {
@@ -67,6 +70,7 @@ impl Engine {
             market: Market::new(plan, job.data.interval_secs),
             confirmation: Confirmation::default(),
             adaptive: adaptive::Clock::new(job),
+            learning: learning::Clock::new(job, plan),
             qualification: job
                 .strategy
                 .execution
@@ -196,7 +200,8 @@ impl Engine {
             fills.push(self.account.apply(job, r, now)?);
         }
         let point = self.account.mark(job, bar)?;
-        let (state, ready) = self.observe(job, plan, bar, point.equity);
+        let (mut state, ready) = self.observe(job, plan, bar, point.equity);
+        let closed = at_ms.is_none();
         let raw = self.confirmation.decide(plan, &self.market, bar, &state);
         let (raw, candidate) = if let Some(clock) = &mut self.qualification {
             let signal = clock.update(plan, &self.market, bar, job.data.interval_secs, raw)?;
@@ -204,6 +209,24 @@ impl Engine {
         } else {
             (raw, None)
         };
+        let learned =
+            if let (Some(clock), Some(components)) = (&mut self.learning, &plan.components) {
+                clock.settle(&fills);
+                Some(clock.decide(
+                    learning::Observation {
+                        job,
+                        components,
+                        account: &self.account,
+                        bar,
+                        state: &mut state,
+                        closed,
+                    },
+                    raw,
+                )?)
+            } else {
+                None
+            };
+        let raw = learned.map_or(raw, |v| v.side);
         let started = job
             .data
             .trade_from
@@ -239,11 +262,12 @@ impl Engine {
             plan,
             market: &self.market,
             primary: candidate.as_ref().is_none_or(|s| s.primary),
-            grade: if flow.and_then(|v| v.intent).is_some_and(|p| p.reduced) {
-                0.2
-            } else {
-                candidate.as_ref().map_or(1., |s| s.grade)
-            },
+            grade: learned.map_or(1., |v| v.grade)
+                * if flow.and_then(|v| v.intent).is_some_and(|p| p.reduced) {
+                    0.2
+                } else {
+                    candidate.as_ref().map_or(1., |s| s.grade)
+                },
             bar: risk,
             state,
         };
@@ -251,10 +275,20 @@ impl Engine {
             self.latest = Some(inputs.requirements(&self.account, allow, at_ms, raw));
         }
         let (orders, cancelled, mut signal) = inputs.decide(&mut self.account, raw, allow);
+        if let Some(clock) = &mut self.learning
+            && let Some(d) = learned
+        {
+            clock.submitted(&orders, d);
+        }
         if let (Some(candidate), Some(evidence)) =
             (candidate, signal.as_mut().and_then(|s| s.evidence.as_mut()))
         {
             evidence["qualification"] = candidate.evidence();
+        }
+        if let (Some(value), Some(evidence)) =
+            (learned, signal.as_mut().and_then(|s| s.evidence.as_mut()))
+        {
+            evidence["components"] = serde_json::to_value(value)?;
         }
         self.signals += u64::from(signal.is_some());
         self.orders += orders.len() as u64;
@@ -318,3 +352,6 @@ mod forming_tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod learning_tests;

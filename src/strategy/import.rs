@@ -205,7 +205,7 @@ pub fn import_strategy(bytes: &[u8]) -> Result<Imported> {
                 activation: r.activation,
                 giveback: r.giveback,
             }),
-            wick: Some(r.wick),
+            wick: (!r.wick.trim().is_empty() && r.wick.trim() != "0").then_some(r.wick),
             tighten: r.tighten,
             ..Risk::default()
         },

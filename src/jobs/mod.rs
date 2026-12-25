@@ -131,6 +131,7 @@ pub async fn worker(store: Store) {
     // A multi-year initial backtest must not block an existing subscription.
     tokio::join!(
         queue_loop(store.clone()),
+        crate::workbench::calibration::worker(store.clone()),
         crate::workbench::follow::worker(store)
     );
 }

@@ -70,7 +70,7 @@ impl Job {
     /// Version the decision inputs, not unrelated desktop releases. Old ordinary
     /// strategies retain their original checkpoint and ledger identifiers.
     pub(crate) fn decision_version(&self) -> Result<String> {
-        if self.strategy.stages.adaptive.is_some() {
+        if self.strategy.stages.adaptive.is_some() || self.strategy.stages.components.is_some() {
             return crate::domain::fingerprint(&(
                 "0.3.2",
                 &self.basis,

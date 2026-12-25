@@ -31,6 +31,7 @@ SHARED = (
     "examples/public/events.json",
     "docs/api.md",
     "docs/calibrated.md",
+    "docs/components.md",
     "docs/architecture.md",
     "docs/icon.md",
     "docs/operations.md",

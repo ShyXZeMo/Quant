@@ -125,15 +125,8 @@ impl Dataset {
                 prior = Some(row);
             }
         }
-        let policy = plan
-            .strategy
-            .stages
-            .adaptive
-            .as_ref()
-            .filter(|a| a.linked());
-        if let Some(cfg) = policy {
+        if let Some((_, basis)) = plan.strategy.cross_market() {
             ensure!(!self.cross.is_empty(), "缺少联动分仓同步参照行情");
-            let basis = cfg.filter == crate::strategy::DirectionFilter::Basis;
             let mut previous = None;
             for row in &self.cross {
                 ensure!(

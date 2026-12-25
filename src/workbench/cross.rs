@@ -5,11 +5,7 @@ use super::{
     replay::check_range,
     tape::{self, Source},
 };
-use crate::{
-    domain::Instrument,
-    market::CrossClose,
-    strategy::{DirectionFilter, Strategy},
-};
+use crate::{domain::Instrument, market::CrossClose, strategy::Strategy};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -66,7 +62,11 @@ fn decode(venue: &str, data: &[u8], start: i64, end: i64) -> Result<BTreeMap<i64
     Ok(out)
 }
 
-async fn spot(inst: &Instrument, mut start: i64, end: i64) -> Result<BTreeMap<i64, f64>> {
+pub(super) async fn spot(
+    inst: &Instrument,
+    mut start: i64,
+    end: i64,
+) -> Result<BTreeMap<i64, f64>> {
     let base = inst
         .symbol
         .strip_suffix("_USDT")
@@ -140,7 +140,7 @@ pub(crate) async fn collect_research(
         &mut Vec<crate::market::archive::Replacement>,
     )>,
 ) -> Result<Vec<CrossClose>> {
-    let Some(cfg) = strategy.stages.adaptive.as_ref().filter(|p| p.linked()) else {
+    let Some((symbol, basis)) = strategy.cross_market() else {
         return Ok(vec![]);
     };
     ensure!(
@@ -152,12 +152,12 @@ pub(crate) async fn collect_research(
     if start >= end {
         return Ok(vec![]);
     }
-    let peer = source.instrument(&inst.exchange, &cfg.reference).await?;
+    let peer = source.instrument(&inst.exchange, symbol).await?;
     let hour = start / 3600 * 3600;
     let stop = end / 3600 * 3600;
     let cache = research.as_ref().map(|(cache, _)| *cache);
     let prices = async |symbol: &Instrument| -> Result<BTreeMap<i64, f64>> {
-        if cfg.filter != DirectionFilter::Basis || hour == stop {
+        if !basis || hour == stop {
             return Ok(BTreeMap::new());
         }
         if matches!(source, Source::Sample) {
@@ -208,7 +208,7 @@ pub(crate) async fn collect_research(
         Ok::<_, anyhow::Error>(rows)
     };
     let (mut rows, left, right) = tokio::try_join!(futures, prices(inst), prices(&peer))?;
-    if cfg.filter == DirectionFilter::Basis {
+    if basis {
         for row in &mut rows {
             let ts = row.ts;
             if ts % 3600 == 0 {

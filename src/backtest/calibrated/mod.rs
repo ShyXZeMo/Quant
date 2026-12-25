@@ -15,6 +15,7 @@ pub(crate) fn index_input(profile: &Profile, path: &Path) -> Result<usize> {
 }
 mod journal;
 mod series;
+pub(crate) use series::Series;
 mod session;
 
 use super::Summary;

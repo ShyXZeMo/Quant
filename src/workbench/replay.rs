@@ -156,6 +156,38 @@ impl Research {
             serde_json::to_vec(&profile)?.len() <= 262144,
             "策略草稿过大"
         );
+        if super::calibration::selected(&profile) {
+            let c = super::calibration::compile(&profile)?;
+            let opts = &c.profile.execution_modules;
+            let mut settings = request.research_settings.unwrap_or_default();
+            settings
+                .initial_usdt
+                .get_or_insert(opts.costs.simulation.capital);
+            let from = if request.all_history {
+                0
+            } else {
+                parse(&request.start)?
+            };
+            let mut run = Self {
+                exchange: request
+                    .exchange
+                    .unwrap_or_else(|| opts.context.venue.clone()),
+                symbol: request.symbol,
+                profile,
+                revision: request.revision,
+                start: request.start,
+                end: request.end,
+                research_settings: settings,
+                sample_seconds: request.sample_seconds.unwrap_or(opts.context.interval),
+                source: String::new(),
+                rolling_snapshot: request.rolling_snapshot,
+                evaluation_ms: None,
+                from,
+                until,
+            };
+            super::calibration::resolve(db, &a.workspace, &mut run, request.all_history, now)?;
+            return Ok(run);
+        }
         if super::calibrated::selected(&profile) {
             let selected = super::calibrated::parse(&profile)?;
             let cfg = &selected.execution_modules;
@@ -263,14 +295,8 @@ impl Research {
         if let Source::Public = source {
             let venue = self.exchange.parse()?;
             let mut symbols = vec![self.symbol.as_str()];
-            if let Some(peer) = plan
-                .strategy
-                .stages
-                .adaptive
-                .as_ref()
-                .filter(|a| a.linked())
-            {
-                symbols.push(&peer.reference);
+            if let Some((symbol, _)) = plan.strategy.cross_market() {
+                symbols.push(symbol);
             }
             for symbol in symbols {
                 let search = discover || venue == crate::exchange::venue::Venue::Bitget;
@@ -280,13 +306,7 @@ impl Research {
             }
             // Linked series consume closed five-minute candles, without
             // introducing prices from before either contract was available.
-            if plan
-                .strategy
-                .stages
-                .adaptive
-                .as_ref()
-                .is_some_and(|a| a.linked())
-            {
+            if plan.strategy.cross_market().is_some() {
                 first = ceil(first, 300);
             }
         }
@@ -541,12 +561,7 @@ impl Research {
     // cannot affect a fully verified tape with identical warm-up requirements.
     fn input_shape(&self, source: &Source, plan: &Plan) -> Result<String> {
         let s = &plan.strategy;
-        let peer = s.stages.adaptive.as_ref().filter(|m| m.linked()).map(|m| {
-            (
-                &m.reference,
-                m.filter == crate::strategy::DirectionFilter::Basis,
-            )
-        });
+        let peer = s.cross_market();
         let confirmation = s
             .execution
             .as_ref()

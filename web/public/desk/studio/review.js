@@ -190,7 +190,7 @@ function formControls(){
   refreshPerformance();
   $("signal-method").disabled=state.readOnly||!!state.profileBusy;
   syncSignalControls();
-  if(state.draft?.rules){updateCatalogControls();factorControls();return;}
+  if(state.draft?.rules){updateCatalogControls();factorControls();StrategyComponents.sync();return;}
   const base=state.draft?.id==="baseline"&&!state.isNew, selected=!!state.draft, busy=state.profileBusy;
   const demo=editingDemo(),locked=!selected||base||demo||!!busy||state.readOnly;
   const legacyStop=state.draft?.custom_position?.signal_stop_ticks;
@@ -291,6 +291,7 @@ function formControls(){
     strategySteps[3].querySelector(".workflow-state").textContent=plan.margin&&!plan.sizing?"保证金 "+plan.margin.pct+"%":activeSizing().method.title;
     strategySteps[4].querySelector(".workflow-state").textContent="回测 / 运行";
   }
+  StrategyComponents.sync();
   window.refreshIntrabarScore?.();
 }
 function configureContract(symbol){
@@ -316,7 +317,7 @@ $("launch-mode").addEventListener("change",explainLaunchMode);
 function strategyLaunchControls(demo,disabled){
   const profile=state.draft, locked=!!state.profileBusy||!profile||state.readOnly;
   for(const field of all("[data-factor-step]"))field.disabled=locked||demo||profile?.id==="baseline";
-  const blocked=demo||!!ruleModel()?.events?.archive||!!profile?.a1_full;
+  const blocked=demo||StrategyComponents.precise()||!!ruleModel()?.events?.archive||!!profile?.a1_full;
   $("paper-symbol").disabled=locked;
   $("launch-mode").disabled=locked||blocked||disabled;
   $("activate-profile").hidden=blocked;

@@ -62,6 +62,7 @@ function workSection(key,title,...items){
 function workDiff(before,after){
   const groups={long:"做多",short:"做空",exit_long:"平多",exit_short:"平空",market:"市场过滤"};
   const titles={name:"名称",id:"ID",rules:"策略",decision_rules:"组合配置",indicator_library:"因子",groups:"条件",...groups,
+    components:"策略组件",screen:"入场筛选",direction:"方向校准",price:"价格评分",basis:"跨合约基差",confirmation:"异常确认",protection:"持仓保护",fit:"拟合",window:"样本窗口",months:"月数",minimum:"最少样本",cadence:"更新频率",recovery:"持仓恢复",projection:"精细撮合",dataset:"数据源",auto_update:"后台校准",
     performance_risk:"暂停与预警",decay_window:"滚动笔数",decay_action:"滚动净亏处理",streak_action:"日内连亏处理",loss_streak:"连亏笔数",
     daily_loss_fraction:"日亏预警",drawdown_fraction:"回撤预警",wick_cooldown_bars:"影线后禁入根数",
     mode:"组合方式",threshold:"门槛",weight:"权重",formula:"公式",rows:"条件",group:"子组",expression:"表达式",contract:"合约",
@@ -179,6 +180,7 @@ function setStrategyStep(step,focusHeading=false){
   updateDraftAtrPreview();
   syncDraftSizing();
   if(focusHeading)$(library?"indicator-library-title":"strategy-heading").focus();
+  if(step===strategySteps.length)StrategyComponents.status();
   window.refreshIntrabarScore?.();
 }
 editorTabs.forEach((tab,i)=>{
@@ -296,7 +298,7 @@ function renderStrategyProgress(name,stageNotes,problems){
   if(m){
     const captions=[$("paper-symbol").value+" · "+m.minutes+" 分钟",groupLeaves(m.groups.market).length+" 项共同条件",
       "做多 "+groupLeaves(m.groups.long).length+" · 做空 "+groupLeaves(m.groups.short).length,
-      stageNotes[3],"回测 / 模拟 / 实盘"];
+      stageNotes[3],StrategyComponents.precise()?"精细回测与校准":"回测 / 模拟 / 实盘"];
     strategySteps.forEach((n,i)=>{if(!n.dataset.tone)n.querySelector(".workflow-state").textContent=captions[i];});
   }
 }

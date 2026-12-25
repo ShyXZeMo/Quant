@@ -82,9 +82,9 @@ Windows x64 在构建后运行
 
 ```powershell
 python tools/package.py windows
-python tools/smoke.py dist/QuantXZeMo-Windows-x64-v0.3.18
-python tools/runner_check.py --binary dist/QuantXZeMo-Windows-x64-v0.3.18/QuantXZeMo.exe
-python tools/restart_check.py dist/QuantXZeMo-Windows-x64-v0.3.18
+python tools/smoke.py dist/QuantXZeMo-Windows-x64-v0.3.19
+python tools/runner_check.py --binary dist/QuantXZeMo-Windows-x64-v0.3.19/QuantXZeMo.exe
+python tools/restart_check.py dist/QuantXZeMo-Windows-x64-v0.3.19
 ```
 
 Linux x64 安装目标工具链和 musl 编译工具后运行
@@ -93,7 +93,7 @@ Linux x64 安装目标工具链和 musl 编译工具后运行
 rustup target add x86_64-unknown-linux-musl
 cargo build --release --locked --target x86_64-unknown-linux-musl
 python tools/package.py linux
-python tools/smoke.py dist/QuantXZeMo-Linux-x64-v0.3.18
+python tools/smoke.py dist/QuantXZeMo-Linux-x64-v0.3.19
 ```
 
 对比外部 SHA-256 与包内 `SHA256SUMS`。解压源码到新目录，再次构建，检查编译时依赖、静态资源和相对链接。跨版本测试可给 `tools/smoke.py` 追加 `--previous <旧版程序>`。签名与安装验证流程见[软件更新](updates.md)。模拟环境的回执不能证明真实交易所允许某个账户交易，也不能保证收益。
@@ -103,3 +103,7 @@ python tools/smoke.py dist/QuantXZeMo-Linux-x64-v0.3.18
 用合成时序输入运行 `cargo test --test calibrated --test risk`，覆盖多空追加、撤单、风险预算、结算、保护价、延期上限、保证金不足、区间截断、缺失成交量、提前引用和报告完整性。`web/e2e/desk.spec.ts` 覆盖归档导入、表单切换、保存并重开、依据、流水下载入口和原模板隔离。测试不连接交易账户。
 
 历史模型由使用方在自己的环境中验证。建议冻结模型和给定时点可见的候选特征，分别在完整序列和截断序列中重算，对照共同前缀后再比较成交手数、现金流和权益变化。[回测格式说明](calibrated.md)
+
+## 组件时间与执行一致性
+
+`cargo test --lib` 覆盖标签严格到期、跨月剔除、窗口左端保留、持仓分组权重、规则求值顺序、逐笔信号去重、按成交减仓、断点恢复、缺失行情和工作区隔离。合成撮合只用指标与价格生成决策。更换费用应复用信号，改变方向规则应重新生成决策。浏览器测试还验证组件可以随工作台保存、回测并按阶段复用。

@@ -186,6 +186,12 @@ impl Inputs<'_> {
             };
             let opposite = opposite == Some(side.other());
             let can_reduce = leg.order.is_none();
+            let component = self
+                .state
+                .get([Var::ReduceLong, Var::ReduceShort][side.index()])
+                .filter(|v| *v >= 1. || can_reduce)
+                .map(|v| (p.lots as f64 * v + 1e-8).floor() as i64)
+                .filter(|n| *n > 0);
             let result = if account.liquidating {
                 Some((Reason::Maintenance, p.lots, None))
             } else if leg.parts.is_empty() {
@@ -221,6 +227,19 @@ impl Inputs<'_> {
                     first
                 }
             };
+            let result = result.or_else(|| {
+                component.map(|n| {
+                    (
+                        if n == p.lots {
+                            Reason::Recovery
+                        } else {
+                            Reason::Reduction
+                        },
+                        n,
+                        None,
+                    )
+                })
+            });
             if let Some((reason, lots, part)) = result {
                 if let Some(pending) = leg.order.take() {
                     cancelled.push(pending.id);

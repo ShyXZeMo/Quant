@@ -55,6 +55,8 @@ pub enum Var {
     Trend,
     RegimeScore,
     X,
+    ReduceLong,
+    ReduceShort,
     ModelScore,
 }
 
@@ -162,7 +164,7 @@ impl Scope {
             | EventSurprise => true,
             Equity => self != Self::Model,
             ModelScore => self != Self::Model,
-            Deviation => false,
+            Deviation | ReduceLong | ReduceShort => false,
             Side => matches!(self, Self::Filter | Self::Holding | Self::Sizing),
             Entry | Adds => matches!(self, Self::Holding | Self::Sizing),
             Capacity => self == Self::Sizing,

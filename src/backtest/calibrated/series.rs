@@ -17,7 +17,7 @@ struct Cache<const N: usize> {
     number: usize,
     values: Vec<[f64; N]>,
 }
-pub(super) struct Series<const N: usize> {
+pub(crate) struct Series<const N: usize> {
     file: File,
     pages: Vec<Boundary>,
     cache: [Cache<N>; 2],

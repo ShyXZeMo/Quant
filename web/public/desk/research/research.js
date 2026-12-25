@@ -15,6 +15,10 @@ function showReport(tab){
   }
 }
 function jobPhase(job){
+  if(job.profile?.projection){
+    if(job.market?.phase==="loading")return "计算信号与校准模型";
+    if(job.market?.phase==="writing")return "校验撮合数据";
+  }
   return ({waiting:"排队中",checking:"核对缓存",loading:"准备行情",writing:"校验行情"})[job.market?.phase]||
     (job.status==="queued"?"排队中":"计算中");
 }
@@ -218,7 +222,7 @@ function backtestBody(fresh=false,allHistory=false,align=true){
   const exchange=researchExchange(),archive=frozenSource(p)?null:QuantDesk.archive();
   if(archive&&archive.instrument.symbol!==symbol)throw Error("所选归档为 "+archive.instrument.symbol+"，请更换策略或行情。");
   const body={symbol,exchange,start,end,prefer_existing:!fresh};
-  if(frozenSource(p))body.sample_seconds=p.execution_modules.context.interval;
+  if(frozenSource(p))body.sample_seconds=replaySettings(p).context.interval;
   else if(!$("bt-sampling").disabled)body.sample_seconds=Number($("bt-sampling").value);
   const input=researchProfile(p);
   if(input===p&&$("profile").value!==DRAFT){
@@ -293,7 +297,7 @@ async function refresh(keepPages=false){
       $("bt-origin").textContent=QuantDesk.label()+" · 盘中信号按所选频率采样。每笔订单在下一可成交开盘模拟撮合。";
       sample.onchange=()=>{syncWindow();updateHint();state.toolbar?.schedule({immediate:true});};
     }
-    state.profiles=catalogProfiles(catalog);state.revision=catalog.revision;
+    state.componentSources=catalog.component_sources||[];state.profiles=catalogProfiles(catalog);state.revision=catalog.revision;
     state.defaults=catalog.research_defaults||{};state.archiveOnly=catalog.archive_only||[];
     const preferred=preferredResearchProfile(catalog.active?.id);
     renderProfiles(preferred);

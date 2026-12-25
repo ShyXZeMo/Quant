@@ -11,6 +11,7 @@ use quantxzemo::{
     market::{archive, collector},
     storage::{Store, read_json, write_json},
     strategy::{Plan, import_strategy, layers::Profile as CalibratedProfile},
+    workbench::calibration,
 };
 use std::fs;
 
@@ -107,6 +108,11 @@ async fn main() -> Result<()> {
             let count = collector::publish_events(&Store::open(&data_root).await?, &events).await?;
             println!("新增 {count} 项公共事件");
         }
+        Command::Calibrate { spec, input } => {
+            let v: serde_json::Value = read_json(&spec)?;
+            let update = calibration::synchronize(v.get("profile").unwrap_or(&v), &input).await?;
+            println!("{}", serde_json::to_string_pretty(&update)?);
+        }
         Command::Backtest {
             spec,
             offline: _,
@@ -118,14 +124,21 @@ async fn main() -> Result<()> {
         } => {
             let summary = if let Some(input) = input {
                 anyhow::ensure!(resume.is_none(), "校准归档不支持增量续算");
-                let profile = CalibratedProfile::from_document(&fs::read(&spec)?)?;
-                let bounds = &profile.execution_modules.calibrated;
-                let job = backtest::calibrated::snapshot(
-                    &profile,
-                    from.unwrap_or(bounds.start),
-                    until.unwrap_or(bounds.until),
-                )?;
-                backtest::calibrated::run(&job, &input, &output, |_, _| Ok(()))?
+                let bytes = fs::read(&spec)?;
+                let v: serde_json::Value = decode(&bytes)?;
+                let draft = v.get("profile").unwrap_or(&v);
+                if calibration::selected(draft) {
+                    calibration::offline(draft, &input, &output, from, until)?
+                } else {
+                    let profile = CalibratedProfile::from_document(&bytes)?;
+                    let bounds = &profile.execution_modules.calibrated;
+                    let job = backtest::calibrated::snapshot(
+                        &profile,
+                        from.unwrap_or(bounds.start),
+                        until.unwrap_or(bounds.until),
+                    )?;
+                    backtest::calibrated::run(&job, &input, &output, |_, _| Ok(()))?
+                }
             } else {
                 let job: Job = read_json(&spec)?;
                 backtest::run(&job, &root, &output, resume.as_deref(), |_, _| Ok(()))?
@@ -155,6 +168,15 @@ async fn main() -> Result<()> {
         Command::Validate { strategy } => {
             let bytes = fs::read(strategy)?;
             let input: serde_json::Value = decode(&bytes)?;
+            let draft = input.get("profile").unwrap_or(&input);
+            if calibration::selected(draft) {
+                let c = calibration::compile(draft)?;
+                println!(
+                    "策略 {} 通过 · 本机行情和模型将在回测时核验",
+                    c.plan.strategy.id
+                );
+                return Ok(());
+            }
             if input["execution_modules"].get("calibrated").is_some()
                 || input["profile"]["execution_modules"]
                     .get("calibrated")

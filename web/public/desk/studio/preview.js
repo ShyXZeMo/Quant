@@ -62,7 +62,7 @@ async function fetchRuleFeed(){
   if(factorEdit||decisionEdit){
     requests.push((async()=>{
       const profile=readDraft();
-      if(!profile?.id||!profile?.name||profile.execution_modules&&!profile.execution_modules.context)return;
+      if(profile?.projection||!profile?.id||!profile?.name||profile.execution_modules&&!profile.execution_modules.context)return;
       const data=await read("/api/terminal/preview",{exchange,symbol,profile});
       if(active()&&data.symbol===symbol)ruleSpec=data;
     })());
@@ -180,7 +180,7 @@ function renderFactorSummary(){
   renderStrategyProgress($("p-name").value.trim()||"未命名策略",[
     m.contract+" · "+m.minutes+" 分钟",m.indicator_library.length+" 个因子 · "+m.groups.market.rows.length+" 项过滤",
     "多 "+m.groups.long.rows.length+" 项 · 空 "+m.groups.short.rows.length+" 项",
-    sizing.method.title+" · "+(m.leverage||"—")+"×","复核与运行"],new Set(issues.length?["strategy-step-5"]:[]));
+    draft.projection?"分批预算 · "+draft.projection.context.leverage+"×":sizing.method.title+" · "+(m.leverage||"—")+"×","复核与运行"],new Set(issues.length?["strategy-step-5"]:[]));
   review.replaceChildren();review.dataset.factorSummary="true";
   const lines=[
     ["数据输入",QuantDesk.platform(QuantDesk.venue())+" · "+m.contract+" · "+m.minutes+" 分钟 · "+(m.timing==="close"?"收盘":"盘中采样")],
@@ -197,7 +197,13 @@ function renderFactorSummary(){
     if(draft.execution_modules.context?.scene)lines[1][1]+=" · "+$("formula-scene").value+" · "+sceneDirectionSummary({directions:readScoreDirections()});
   }else if(m.execution)lines.splice(-1,0,["执行选项",Object.keys(m.execution).map(k=>k==="wick_cooldown_bars"?
     "异常影线后额外禁入 "+m.execution[k]+" 根 5 分钟线":executionLabels[k]).join(" · ")]);
-  lines.splice(4,0,["暂停与预警",performanceSummary(draft)]);
+  if(draft.projection){
+    const {context:x,allocation:a,risk:r,costs}=draft.projection;
+    lines[0][1]=QuantDesk.platform(x.venue)+" · "+x.contract+" · "+m.minutes+" 分钟 · "+x.interval+" 秒";
+    lines[3][1]=x.leverage+"× · "+x.cap+" USDT 上限 · 首仓 "+a.pilot+"% · "+(a.deep_pullback?"两次":"一次")+"追加 · 止损 "+r.stop_atr+" ATR";
+    lines[4][1]=draft.projection.dataset+" · 单边费 "+costs.simulation.fee_bps+" bp · 逐笔撮合";
+    lines.splice(4,0,["日内限制",r.daily_losses?"亏损 "+r.daily_losses+" 次":"关闭"]);
+  }else lines.splice(4,0,["暂停与预警",performanceSummary(draft)]);
   lines.forEach(([title,text],index)=>{
     const row=el("div"),dt=el("dt",title);
     if(index<4)dt.append(ruleButton("修改",()=>setStrategyStep(index+1,true)));

@@ -322,8 +322,13 @@ impl Projection {
             _ => "导入归档",
         };
         let mut notes = if let Some(bound) = &job.strategy.calibrated {
+            let source = if super::calibration::selected(&run.profile) {
+                "策略组件按时点生成信号"
+            } else {
+                "私有校准归档"
+            };
             let mut lines = vec![format!(
-                "{} · 私有校准归档 · 每 {} 秒采样，按逐笔成交、标记价格和历史资金费结算。",
+                "{} · {source} · 每 {} 秒采样，按逐笔成交、标记价格和历史资金费结算。",
                 run.exchange, run.sample_seconds
             )];
             if let Some(stats) = &self.trades.calibrated {
@@ -416,7 +421,11 @@ impl Projection {
         out["long_lots"] = json!(s.long_lots);
         out["short_lots"] = json!(s.short_lots);
         if job.strategy.calibrated.is_some() {
-            out["engine_label"] = json!("校准分仓 · QuantXZeMo");
+            out["engine_label"] = if super::calibration::selected(&run.profile) {
+                json!("策略组件 · 精细撮合")
+            } else {
+                json!("校准分仓 · QuantXZeMo")
+            };
             out["calibrated"] = json!(self.trades.calibrated);
             out["strategy_capital"] =
                 run.profile["execution_modules"]["costs"]["simulation"]["capital"].clone();

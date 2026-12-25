@@ -13,6 +13,7 @@ mod formula;
 mod functions;
 mod indicators;
 pub mod layers;
+pub(crate) mod program;
 mod schema;
 mod scoring;
 pub use scoring::{Component, Layer, Mapping, ScorePlan, Scores};
