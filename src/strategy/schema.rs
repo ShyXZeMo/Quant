@@ -52,6 +52,8 @@ pub struct Strategy {
     pub execution: Option<super::Execution>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub percentage_budget: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calibrated: Option<Box<super::layers::Binding>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -199,6 +201,9 @@ pub struct Stages {
     pub max_adds: u16,
     #[serde(default)]
     pub pullback_pct: Option<f64>,
+    /// Optional second threshold, always relative to the actual pilot fill.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deep_pullback_pct: Option<f64>,
     #[serde(default)]
     pub add_delay_secs: u32,
     #[serde(default)]
@@ -213,6 +218,7 @@ impl Default for Stages {
             pilot_pct: 100.,
             max_adds: 0,
             pullback_pct: None,
+            deep_pullback_pct: None,
             add_delay_secs: 0,
             reductions: Vec::new(),
         }

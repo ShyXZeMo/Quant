@@ -72,7 +72,7 @@ window.ResearchToolbar=(()=>{
     }
     function sync(){
       const p=profile(),pos=p?.custom_position||p?.rules||p?.a1_full;
-      const wallet=state.defaults?.[p?.id]??{
+      const wallet=frozenSource(p)?{initial_usdt:p.execution_modules.costs.simulation.capital,leverage:p.execution_modules.context.leverage}:state.defaults?.[p?.id]??{
         initial_usdt:10,
         leverage:pos?.leverage??null
       };
@@ -96,7 +96,7 @@ window.ResearchToolbar=(()=>{
       const r=job.result||{},p=job.profile||{},amount=job.research_settings?.initial_usdt??
         r.initial_equity??r.capital??p.execution_modules?.margin?.initial_usdt??p.a1_full?.margin?.initial_usdt;
       const leverage=job.research_settings?.leverage??r.leverage??p.custom_position?.leverage??
-        p.a1_full?.leverage??p.rules?.leverage??r.contract_model?.leverage;
+        p.execution_modules?.context?.leverage??p.a1_full?.leverage??p.rules?.leverage??r.contract_model?.leverage;
       const title=node("strong",p.name||"策略回测");title.title=title.textContent;
       const values=[job.symbol,Number.isFinite(amount)?number(amount,8)+" USDT":"",
         Number.isFinite(leverage)?leverage+"×":"",researchSizingLabel(p,true)].filter(Boolean);
@@ -225,7 +225,7 @@ window.ResearchToolbar=(()=>{
       current={id,scope};
       const valid=()=>current?.id===id&&state.scope===scope&&ready();
       const title=profile().name+" · "+body.symbol;
-      showLatest(body.symbol,body.exchange);
+      if(!frozenSource(profile()))showLatest(body.symbol,body.exchange);
       if(!lookup&&utcSeconds(body.end)-utcSeconds(body.start)>31*86400){
         const count=(utcSeconds(body.end)-utcSeconds(body.start))/(body.sample_seconds||QuantDesk.archive()?.interval_secs||60);
         display("准备行情",title+" · 约 "+number(count,0)+" 根采样，正在提交后台任务…","busy");

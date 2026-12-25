@@ -12,6 +12,7 @@ mod expression;
 mod formula;
 mod functions;
 mod indicators;
+pub mod layers;
 mod schema;
 mod scoring;
 pub use scoring::{Component, Layer, Mapping, ScorePlan, Scores};

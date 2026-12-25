@@ -60,7 +60,7 @@ const PositionSizing=(()=>{
     if(!sizing||!Object.hasOwn(detail,sizing.method))return "";
     return methods[sizing.method].title+" · "+detail[sizing.method]();
   }
-  const routes={stage:"通用分仓",calibrated:"历史校准分仓 · ETH"};
+  const routes={stage:"通用分仓",calibrated:"历史校准分仓"};
   const routeTitle=edit=>routes[edit.route]||families[edit.family].title;
   const literal=value=>typeof value==="string"&&/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(value.trim())&&+value>0&&+value<=100;
   function create(profile){
@@ -68,7 +68,7 @@ const PositionSizing=(()=>{
     const family=!profile||profile.demo_atr||profile.id==="baseline"?"template":
       formula?"formula":profile.boll_combo&&!profile.direction_score&&p?"band":"score";
     const size=formula?.risk?.size;
-    const route=!modules?"native":profile.execution_modules?.context?"stage":"calibrated";
+    const route=!modules?"native":profile.execution_modules?.context&&!modules.calibrated?"stage":"calibrated";
     const initial=family==="template"?"template":family==="formula"?literal(size)?"ratio":"expression":
       family==="band"?p.kelly?"settled":p.max_loss_pct!=null?"loss":"budget":
       !modules&&p?.fixed_notional_usdt!=null?"fixed":"kelly";

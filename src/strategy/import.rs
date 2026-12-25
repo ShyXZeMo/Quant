@@ -215,6 +215,7 @@ pub fn import_strategy(bytes: &[u8]) -> Result<Imported> {
         },
         execution: f.execution,
         percentage_budget: f.percentage_budget,
+        calibrated: None,
         model: None,
         scores: None,
         events: f.events.map(|e| e.compile()).transpose()?,

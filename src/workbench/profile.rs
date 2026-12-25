@@ -9,6 +9,9 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 
 pub(super) fn validate(p: &Value) -> Result<()> {
+    if super::calibrated::selected(p) {
+        return super::calibrated::parse(p).map(|_| ());
+    }
     let symbol = p["rules"]["contract"]
         .as_str()
         .or_else(|| p["execution_modules"]["context"]["contract"].as_str())
@@ -17,6 +20,10 @@ pub(super) fn validate(p: &Value) -> Result<()> {
 }
 
 pub(crate) fn compile(p: &Value, symbol: &str, settings: &Settings) -> Result<(Plan, Simulation)> {
+    ensure!(
+        !super::calibrated::selected(p),
+        "已选择历史校准指令，请在回测页使用匹配归档。历史指令不能用于实时交易"
+    );
     crate::exchange::private::BitgetMargin::from_profile(p)?;
     let staged = p.get("execution_modules").is_some();
     if staged && !p["execution_modules"]["context"].is_object() || !p["a1_full"].is_null() {
@@ -91,6 +98,37 @@ pub(crate) fn compile(p: &Value, symbol: &str, settings: &Settings) -> Result<(P
 mod tests {
     use super::*;
     use crate::workbench::catalog::Catalog;
+
+    #[test]
+    fn optional_second_threshold_roundtrips_without_changing_the_original() -> Result<()> {
+        let catalog = Catalog::default();
+        let before = catalog.find("ETH-A1").unwrap();
+        let settings = Settings::default();
+        let old = compile(before, "ETH_USDT", &settings)?.0.strategy;
+        assert_eq!(old.stages.max_adds, 1);
+        let mut row = before.clone();
+        row["execution_modules"]["allocation"]["deep_pullback"] = json!(0.02);
+        let new = compile(&row, "ETH_USDT", &settings)?.0.strategy;
+        assert_eq!(new.stages.max_adds, 2);
+        assert_eq!(new.stages.deep_pullback_pct, Some(2.));
+        assert_eq!(old.stages.pullback_pct, new.stages.pullback_pct);
+        assert_eq!(old.stages.reserve_risk_usdt, new.stages.reserve_risk_usdt);
+        row["execution_modules"]["allocation"]["deep_pullback"] = json!(0.0001);
+        assert!(validate(&row).is_err());
+        row["execution_modules"]["allocation"]["deep_pullback"] = json!(0.02);
+        row["execution_modules"]["allocation"]["addition"] = json!("pilot");
+        assert!(validate(&row).is_err());
+        assert!(
+            before["execution_modules"]["allocation"]
+                .get("deep_pullback")
+                .is_none()
+        );
+        let recorded: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/calibrated.json"))?;
+        validate(&recorded)?;
+        assert!(compile(&recorded, "ETH_USDT", &settings).is_err());
+        Ok(())
+    }
 
     #[test]
     fn bitget_margin_only_changes_exchange_execution() -> Result<()> {

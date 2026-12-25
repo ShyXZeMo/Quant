@@ -1,6 +1,8 @@
 import { expect, test, type Page } from '@playwright/test'
 import { base, fits, password, shot, startWorkspace } from './harness'
 
+import { syntheticTape } from './calibrated'
+
 startWorkspace()
 let serial = 0
 
@@ -712,6 +714,7 @@ test('ETH A1 无校准版可复制编辑、回测并按同一依据运行', asyn
   await expect(page.locator('#module-field-entry')).toHaveValue('adaptive')
   await expect(page.locator('#module-field-weighting option[value=model]')).toBeEnabled()
   await expect(page.locator('#module-field-pilot')).toHaveValue('20')
+  await expect(page.locator('#module-field-deep_pullback')).toHaveValue('')
   await expect(page.locator('#module-field-budget')).toHaveValue('3')
   await expect(page.locator('#stage-margin-pct')).toHaveValue('10')
   await expect(page.locator('#stage-cap')).toHaveValue('7500')
@@ -2087,5 +2090,97 @@ test('外部 AI 仅保留插件绑定与操作记录', async ({ page }) => {
   await panel.getByRole('button', { name: '插件绑定' }).click()
   await fits(page)
   await shot(page, 'plugin-mobile')
+  expect(errors).toEqual([])
+})
+
+test('校准分仓使用私有归档，参数可编辑，回测不切换到示例行情', async ({ page }) => {
+  const errors = await register(page)
+  const tape = syntheticTape()
+  try {
+    await page.goto(base + '/#strategies')
+    await page.locator('#import-profile').click()
+    await page.locator('#import-file').setInputFiles({
+      name: 'example.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify(tape.profile)),
+    })
+    await expect(page.locator('#import-kind')).toContainText('校准分仓')
+    await page.locator('#import-save').click()
+    const host = page.locator('#calibration-editor')
+    await expect(host).toBeVisible()
+    await expect(page.locator('#strategy-map')).toBeHidden()
+    await expect(page.locator('#new-profile')).toBeEnabled()
+    await expect(page.locator('#cal-run')).toBeDisabled()
+    await expect(page.locator('#cal-allocation-deep_pullback')).toHaveValue('4')
+    await page.locator('#cal-allocation-deep_pullback').fill('5')
+    await page.locator('#save-profile').click()
+    await expect(page.locator('#save-profile')).toBeDisabled()
+    await expect(page.locator('#cal-allocation-deep_pullback')).toHaveValue('5')
+    await expect(page.locator('#edit-state')).toHaveText('已保存')
+    await expect(page.locator('#cal-select')).toBeEnabled()
+    await page.locator('#cal-files').setInputFiles(tape.dir)
+    await expect(page.locator('#cal-run')).toBeEnabled()
+    await page.locator('#profile-list [data-profile-id="ETH-A1"]').click()
+    await expect(host).toBeHidden()
+    await expect(page.locator('#strategy-map')).toBeVisible()
+    await page.locator('#profile-list [data-profile-id="LAB-FLOW"]').click()
+    await expect(page.locator('#cal-run')).toBeEnabled()
+    await expect(page.locator('#cal-allocation-deep_pullback')).toHaveValue('5')
+    await shot(page, 'calibration')
+    await page.setViewportSize({ width: 390, height: 844 })
+    await fits(page)
+    await shot(page, 'calibration-mobile')
+    await page.setViewportSize({ width: 1440, height: 960 })
+    const started = page.waitForRequest(
+      (req) => req.url().endsWith('/desk/backtest') && !req.postDataJSON().lookup_only,
+    )
+    await page.locator('#cal-run').click()
+    await expect(page.locator('#profile')).toHaveValue(tape.profile.id)
+    await expect(
+      page.locator('#submit:visible,#status:has-text("已完成"),#status:has-text("运行中")').first(),
+    ).toBeVisible()
+    if ((await page.locator('#submit').isVisible()) && (await page.locator('#submit').isEnabled()))
+      await page.locator('#submit').click()
+    expect((await started).postDataJSON()).toMatchObject({
+      strategy_id: tape.profile.id,
+      exchange: 'gate',
+      sample_seconds: 60,
+    })
+    await expect(page.locator('#status')).toHaveText('已完成')
+    await expect(page.locator('#qx-source-name')).toHaveText('私有归档')
+    await expect(page.locator('#qx-open-run')).toHaveCount(0)
+    await expect(page.locator('a[href$="/execution.jsonl"]')).toHaveCount(1)
+    await shot(page, 'calibration-report')
+    await page.locator('[data-report=evidence]').click()
+    await expect(page.locator('.qx-inspector')).toContainText('信号时已知的特征')
+    await expect(page.locator('.qx-inspector')).toContainText('positive')
+    await page.locator('#profile').selectOption('A3-1')
+    await expect(page.locator('#qx-source-name')).toHaveText('示例行情')
+    await expect(page.locator('#qx-source-open')).toBeEnabled()
+    expect(errors).toEqual([])
+  } finally {
+    tape.close()
+  }
+})
+
+test('分仓副本可以启用第二次回踩并独立保存，不改变原模板', async ({ page }) => {
+  const errors = await register(page)
+  await page.goto(base + '/#strategies')
+  await page.locator('#profile-list [data-profile-id="ETH-A1"]').click()
+  await page.locator('#copy-profile').click()
+  for (let step = 2; step <= 4; step++) await page.locator('#strategy-next').click()
+  await page.locator('[data-risk-tab=allocation]').click()
+  const deep = page.locator('#module-field-deep_pullback')
+  await expect(deep).toBeVisible()
+  await deep.fill('2')
+  await page.locator('#save-profile').click()
+  await expect(page.locator('#profile-message')).toContainText('已保存')
+  const catalog = await (await page.request.get(base + '/api/desk/profiles')).json()
+  const original = catalog.managed_profiles.find((p: { id: string }) => p.id === 'ETH-A1')
+  const copy = catalog.managed_profiles.find(
+    (p: { name: string }) => p.name.includes('无校准') && p.name.endsWith('副本'),
+  )
+  expect(original.execution_modules.allocation.deep_pullback).toBeUndefined()
+  expect(copy.execution_modules.allocation.deep_pullback).toBe(0.02)
   expect(errors).toEqual([])
 })

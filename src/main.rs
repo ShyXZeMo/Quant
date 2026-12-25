@@ -10,7 +10,7 @@ use quantxzemo::{
     jobs,
     market::{archive, collector},
     storage::{Store, read_json, write_json},
-    strategy::{Plan, import_strategy},
+    strategy::{Plan, import_strategy, layers::Profile as CalibratedProfile},
 };
 use std::fs;
 
@@ -110,11 +110,26 @@ async fn main() -> Result<()> {
         Command::Backtest {
             spec,
             offline: _,
+            input,
+            from,
+            until,
             output,
             resume,
         } => {
-            let job: Job = read_json(&spec)?;
-            let summary = backtest::run(&job, &root, &output, resume.as_deref(), |_, _| Ok(()))?;
+            let summary = if let Some(input) = input {
+                anyhow::ensure!(resume.is_none(), "校准归档不支持增量续算");
+                let profile = CalibratedProfile::from_document(&fs::read(&spec)?)?;
+                let bounds = &profile.execution_modules.calibrated;
+                let job = backtest::calibrated::snapshot(
+                    &profile,
+                    from.unwrap_or(bounds.start),
+                    until.unwrap_or(bounds.until),
+                )?;
+                backtest::calibrated::run(&job, &input, &output, |_, _| Ok(()))?
+            } else {
+                let job: Job = read_json(&spec)?;
+                backtest::run(&job, &root, &output, resume.as_deref(), |_, _| Ok(()))?
+            };
             println!("{}", serde_json::to_string_pretty(&summary)?);
         }
         Command::Scan { spec, grid, output } => {
@@ -140,8 +155,23 @@ async fn main() -> Result<()> {
         Command::Validate { strategy } => {
             let bytes = fs::read(strategy)?;
             let input: serde_json::Value = decode(&bytes)?;
+            if input["execution_modules"].get("calibrated").is_some()
+                || input["profile"]["execution_modules"]
+                    .get("calibrated")
+                    .is_some()
+            {
+                let p = CalibratedProfile::from_document(&bytes)?;
+                p.validate()?;
+                println!("校准分仓策略 {} 结构校验通过，行情指纹将在回测时验证", p.id);
+                return Ok(());
+            }
             let plan = if input["format"] == JOB_FORMAT {
                 let job: Job = decode(&bytes)?;
+                if job.strategy.calibrated.is_some() {
+                    backtest::calibrated::validate(&job)?;
+                    println!("校准分仓快照结构校验通过");
+                    return Ok(());
+                }
                 let plan = job.compile()?;
                 if job.data.archive.is_some() {
                     let _ = backtest::source(&job, &root)?;

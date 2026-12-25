@@ -115,7 +115,7 @@ function checkA3(input){
   return input;
 }
 function strategyFile(profile){
-  if(profile.a1_full||profile.rules)return {format:"gatequant.profile.v1",profile};
+  if(profile.a1_full||profile.rules||QuantCalibration.is(profile))return {format:"gatequant.profile.v1",profile};
   const {id,name,decision_rules,...model}=profile;
   const rules=profile.rules||{format:"gatequant.decisions.v1",model,...(decision_rules||defaultDecisions(profile))};
   return {format:"gatequant.profile.v1",profile:{id,name,rules}};
@@ -127,6 +127,10 @@ function parseStrategyFile(source){
   if(value?.format===a3Preset.format)return {study:true,profile:{id:value.id,name:"A3-1 · ETH 双向",rules:fromA3(value)}};
   if(value?.format&&value.format!=="gatequant.profile.v1")throw new Error("未识别的配置格式。支持多因子策略和 A3-1 配置。");
   let p=value?.profile??value;
+  if(QuantCalibration.is(p)){
+    if(typeof p.id!=="string"||typeof p.name!=="string"||!p.name.trim())throw Error("校准策略缺少名称或 ID。");
+    return {profile:p,study:false};
+  }
   if(p?.a1_full){
     const spec=state.comboEditor;
     if(!spec||typeof p.id!=="string"||typeof p.name!=="string"||Object.keys(p).filter(k=>k!=="performance_risk").length!==3||

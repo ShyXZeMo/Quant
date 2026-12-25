@@ -1,0 +1,336 @@
+//! Immutable, workspace-scoped inputs. Browsers provide a digest, never a file path.
+use super::series::Series;
+use crate::{domain::decode, engine::layered::Entry, strategy::layers::Policy};
+use anyhow::{Context, Result, ensure};
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::File,
+    io::Read,
+    path::Path,
+};
+
+pub(crate) const PARTS: [&str; 6] = [
+    "signals.json",
+    "bars.bin",
+    "marks.bin",
+    "funding.bin",
+    "trades.bin",
+    "coverage.bin",
+];
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Index {
+    version: u32,
+    venue: String,
+    symbol: String,
+    interval: u32,
+    start: i64,
+    until: i64,
+    files: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Instruction {
+    pub entry: Entry,
+    pub stop_at: f64,
+    pub stop: f64,
+    pub units: i64,
+    pub releases: Vec<Release>,
+    /// The archive can end with an active reference position. Do not
+    /// invent a reduction or discard its earlier signal at the boundary.
+    #[serde(default)]
+    pub unfinished: bool,
+}
+#[derive(Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Release {
+    pub at: f64,
+    pub cumulative: i64,
+}
+
+fn checked(path: &Path, max: u64, expected: &str) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    File::open(path)
+        .context("未在当前工作区找到对应校准归档，请先导入本机归档")?
+        .take(max + 1)
+        .read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() as u64 <= max && hex::encode(Sha256::digest(&bytes)) == expected,
+        "校准归档超过容量限制或指纹不匹配"
+    );
+    Ok(bytes)
+}
+
+fn instructions(path: &Path, expected: &str, cfg: &Policy) -> Result<Vec<Instruction>> {
+    let bytes = checked(path, 64 * 1024 * 1024, expected)?;
+    let rows: Vec<Instruction> = decode(&bytes)?;
+    let mut ids = BTreeSet::new();
+    let mut prior = cfg.calibrated.start as f64;
+    let mut last = None;
+    for (index, row) in rows.iter().enumerate() {
+        row.entry.validate(cfg)?;
+        let e = &row.entry;
+        ensure!(
+            ids.insert(e.id)
+                && e.at >= prior
+                && last.is_none_or(|t| e.at > t)
+                && (1e-12..=1e12).contains(&row.stop)
+                && row.stop_at >= e.at
+                && row.stop_at < cfg.calibrated.until as f64
+                && (1..=1_000_000_000_000i64).contains(&row.units)
+                && row.releases.len() <= 256
+                && (!row.unfinished || index + 1 == rows.len()),
+            "校准信号重复、重叠或缺少退出事件"
+        );
+        last = Some(e.at);
+        prior = row.stop_at;
+        let mut amount = 0;
+        for r in &row.releases {
+            ensure!(
+                r.at >= prior
+                    && r.at < cfg.calibrated.until as f64
+                    && r.cumulative > amount
+                    && r.cumulative <= row.units,
+                "退出事件乱序或累计数量无效"
+            );
+            prior = r.at;
+            amount = r.cumulative;
+        }
+        ensure!(
+            (amount < row.units) == row.unfinished,
+            "退出事件未结清参考数量或末笔标记不符"
+        );
+    }
+    Ok(rows)
+}
+
+#[derive(Default)]
+pub(super) struct Funding(pub Vec<[f64; 2]>);
+impl Funding {
+    pub fn through(&self, t: f64) -> usize {
+        self.0.partition_point(|v| v[0] <= t)
+    }
+    pub fn cumulative(&self, through: usize) -> f64 {
+        if through == 0 {
+            0.
+        } else {
+            self.0[through - 1][1]
+        }
+    }
+    pub fn delta(&self, from: f64, through: f64) -> f64 {
+        self.cumulative(self.through(through)) - self.cumulative(self.through(from))
+    }
+}
+
+pub(super) struct Tape {
+    pub bars: Series<7>,
+    pub marks: Series<2>,
+    pub trades: Series<3>,
+    pub funding: Funding,
+    pub coverage: Vec<u8>,
+    pub start: i64,
+    pub step: i64,
+}
+
+pub(crate) fn bundle_ready(path: &Path) -> bool {
+    path.join("manifest.json").is_file()
+        && path.join("bars.index").is_file()
+        && PARTS.iter().all(|file| path.join(file).is_file())
+}
+
+fn manifest(path: &Path, archive: &str) -> Result<Index> {
+    let bytes = checked(&path.join("manifest.json"), 16384, archive)?;
+    let idx: Index = decode(&bytes)?;
+    ensure!(
+        idx.version == 1
+            && idx.files.len() == PARTS.len()
+            && PARTS.iter().all(|k| idx.files.contains_key(*k)),
+        "校准归档版本或文件清单不匹配"
+    );
+    Ok(idx)
+}
+
+/// Backups already hashed each file. Compare those digests and the chart
+/// index header without scanning a multi-gigabyte tape a second time.
+pub(crate) fn bundle_hashes(path: &Path, archive: &str) -> Result<BTreeMap<String, String>> {
+    let idx = manifest(path, archive)?;
+    Series::<7>::indexed(&path.join("bars.bin"), &path.join("bars.index"), archive)?;
+    Ok(idx.files)
+}
+
+pub(super) fn open(
+    dir: &Path,
+    cfg: &Policy,
+    mut tick: impl FnMut() -> Result<()>,
+) -> Result<(Tape, Vec<Instruction>)> {
+    let s = &cfg.calibrated;
+    let m = &cfg.context;
+    let index = manifest(dir, &s.archive)?;
+    ensure!(
+        index.venue == m.venue
+            && index.symbol == m.contract
+            && index.start == s.start
+            && index.until == s.until
+            && index.interval == m.interval,
+        "校准指令的合约、时间、采样周期或清单与策略不匹配"
+    );
+    let h = &index.files;
+    let rows = instructions(&dir.join("signals.json"), &h["signals.json"], cfg)?;
+    let step = i64::from(m.interval);
+    let start = s.start;
+    let count = ((s.until - start) / step) as u64;
+    let coverage = checked(
+        &dir.join("coverage.bin"),
+        count.min(256 * 1024 * 1024),
+        &h["coverage.bin"],
+    )?;
+    ensure!(
+        coverage.len() as u64 == count && coverage.iter().all(|x| *x <= 1),
+        "逐笔覆盖标记无效"
+    );
+    let price = |n: f64| (1e-12..=1e12).contains(&n);
+    let mut last = 0.;
+    let mut open = 0.;
+    let mut bars = Series::open(
+        &dir.join("bars.bin"),
+        &h["bars.bin"],
+        |[at, p, first, opening, high, low, volume]| {
+            let valid = at > last
+                && at % step as f64 == 0.
+                && first >= open
+                && first >= at - step as f64
+                && first < at
+                && price(p)
+                && price(opening)
+                && price(low)
+                && price(high)
+                && (0.0..=1e21).contains(&volume)
+                && low <= opening.min(p)
+                && high >= opening.max(p);
+            last = at;
+            open = first;
+            valid
+        },
+        &mut tick,
+    )?;
+    let mut marks = Series::open(
+        &dir.join("marks.bin"),
+        &h["marks.bin"],
+        |[at, p]| at > 0. && price(p),
+        &mut tick,
+    )?;
+    ensure!(
+        bars.len > 0
+            && marks.len > 0
+            && bars.row(bars.len - 1)?[0] >= s.until as f64
+            && marks.row(0)?[0] <= start as f64
+            && marks.row(marks.len - 1)?[0] >= s.until as f64 - step as f64,
+        "归档缺少区间行情或标记价格"
+    );
+    let trades = Series::open(
+        &dir.join("trades.bin"),
+        &h["trades.bin"],
+        |[at, p, units]| {
+            (start as f64 * 1e6..s.until as f64 * 1e6).contains(&at)
+                && at.fract() == 0.
+                && price(p)
+                && price(units)
+        },
+        &mut tick,
+    )?;
+    let mut history = Series::open(
+        &dir.join("funding.bin"),
+        &h["funding.bin"],
+        |[at, c]| at > 0. && c.abs() <= 1e12,
+        &mut tick,
+    )?;
+    ensure!(history.len <= 1_000_000, "资金费结算记录过多");
+    let mut funding = Funding::default();
+    for i in 0..history.len {
+        let row = history.row(i)?;
+        ensure!(
+            funding.0.last().is_none_or(|prev| prev[0] < row[0]),
+            "资金费结算时点重复"
+        );
+        funding.0.push(row);
+    }
+    Ok((
+        Tape {
+            bars,
+            marks,
+            trades,
+            funding,
+            coverage,
+            start,
+            step,
+        },
+        rows,
+    ))
+}
+
+/// A chart is a projection of the same frozen bars as the fills. Read just
+/// the affected pages and leave entirely missing intervals empty.
+pub(crate) struct Chart {
+    pub venue: String,
+    pub symbol: String,
+    pub start: i64,
+    pub until: i64,
+    step: u32,
+    data: Series<7>,
+}
+impl Chart {
+    pub fn open(dir: &Path, archive: &str) -> Result<Self> {
+        let idx = manifest(dir, archive)?;
+        let data = Series::indexed(&dir.join("bars.bin"), &dir.join("bars.index"), archive)?;
+        ensure!(
+            idx.interval > 0 && idx.start > 0 && idx.until > idx.start,
+            "图表区间无效"
+        );
+        Ok(Self {
+            venue: idx.venue,
+            symbol: idx.symbol,
+            start: idx.start,
+            until: idx.until,
+            step: idx.interval,
+            data,
+        })
+    }
+    pub fn window(&mut self, from: i64, until: i64, step: u32) -> Result<Vec<crate::domain::Bar>> {
+        use crate::domain::Bar;
+        ensure!(
+            step > 0 && step.is_multiple_of(self.step),
+            "图表周期须是校准归档采样周期的整数倍"
+        );
+        let mut rows: Vec<Bar> = vec![];
+        let width = i64::from(step);
+        let last = self.data.upper(until.min(self.until) as f64)?;
+        for i in self.data.upper(from.max(self.start) as f64)?..last {
+            let [t, close, _, open, high, low, volume] = self.data.row(i)?;
+            let end = from + ((t as i64 - from - 1) / width + 1) * width;
+            if end > until || end > self.until || end - width < self.start {
+                continue;
+            }
+            if let Some(current) = rows.last_mut().filter(|b| b.ts == end) {
+                current.high = current.high.max(high);
+                current.low = current.low.min(low);
+                current.close = close;
+                current.volume += volume;
+            } else {
+                rows.push(Bar {
+                    ts: end,
+                    open,
+                    high,
+                    low,
+                    close,
+                    volume,
+                    ..Default::default()
+                })
+            }
+        }
+        Ok(rows)
+    }
+}

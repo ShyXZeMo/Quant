@@ -17,6 +17,7 @@ function marginPlan(){
 function executionPlan(p){
   if(p?.a1_full)return p.a1_full;
   if(!p?.execution_modules)return null;
+  if(QuantCalibration.is(p))return {...p.execution_modules.context,...p.execution_modules.allocation};
   const pos=p.custom_position||p.rules||{},ctx=p.execution_modules.context;
   const {sizing,margin,...sections}=p.execution_modules;
   return {...Object.assign({},...Object.values(sections)),margin,...(sizing?{sizing}:{}),cap:ctx?.cap??pos.fixed_notional_usdt,
@@ -198,8 +199,8 @@ const executionSections=[
     "方向分根据价格趋势计算。基差模式使用两个合约与各自现货的同步小时收盘价，取最近 96 小时分位。"],
   ["entry","入场与预警确认",["entry","confirm"],
     "联动回踩比较近 4 小时相对涨跌。需要等待时，回踩 0.25 ATR 后再检查预警，宽幅或假突破按偏移方向确认。"],
-  ["size","首仓与追加",["weighting","pilot","addition","pullback","budget"],
-    "首仓 100% 且禁止追加时一次建仓。降低首仓占比后，可独立开启回踩追加，首仓成交满 60 秒后最多追加一次。部分成交不追加。风险预算只限制追加数量。"],
+  ["size","首仓与追加",["weighting","pilot","addition","pullback","deep_pullback","budget"],
+    "两档回踩均相对首仓成交均价。第二档留空时只追加一次。每次须等上笔全部成交满 60 秒，追加共用风险预算。"],
   ["stop","恢复风险保护",["recovery","failure","rescue","reduce1","reduce2","reduce3"],
     "恢复风险分由逆向价格变化和反向趋势按 70% 与 30% 合成。连续两个周期达到阈值后降低净收益目标。"],
   ["take","动态止盈与尾仓",["harvest","same_bps","reverse_bps","weak","trail","tail"],
@@ -214,6 +215,7 @@ function buildModules(p){
 
   if(!spec?.score)return;
   const fields=Object.fromEntries(spec.fields.map(f=>[f.key,f])),values=executionPlan(p);
+  fields.deep_pullback={label:"第二次回踩 · %",limits:[.000001,1,.000001],initial:null};
   $("stage-margin-pct").value=values?.margin?.pct??1;
   $("stage-capital").value=values?.margin?.initial_usdt??2000;
   const ctx=p?.execution_modules?.context;
@@ -256,12 +258,13 @@ function buildModules(p){
     for(const key of keys){
       const f=fields[key],number=Array.isArray(f.limits),value=values?.[key]??(key==="direction"?p?.trade_direction:null)??f.initial;
       const caption=portableStage()?({recovery:"恢复风险保护",failure:"恢复风险分阈值"}[key]||f.label):f.label;
-      const label=el("label",caption),node=el(number?"input":"select"),scale=key==="pullback"?100:1;
-      node.id="module-field-"+key;node.dataset.moduleKey=key;node.required=true;node.disabled=!enabled;
+      const label=el("label",caption),node=el(number?"input":"select"),scale=key.endsWith("pullback")?100:1;
+      node.id="module-field-"+key;node.dataset.moduleKey=key;node.required=key!=="deep_pullback";node.disabled=!enabled;
       if(number){
         node.type="number";node.inputMode="decimal";
         [node.min,node.max,node.step]=f.limits.map(v=>Number((v*scale).toFixed(7)));
-        node.value=node.defaultValue=String(Number((value*scale).toFixed(7)));
+        node.value=node.defaultValue=value==null?"":String(Number((value*scale).toFixed(7)));
+        if(key==="deep_pullback")node.placeholder="留空关闭";
       }else{
         for(const [val,text] of Object.entries(f.limits)){
           const label=key==="filter"&&val==="basis"?"方向评分 + 双合约基差":key==="entry"&&val==="adaptive"?"趋势与参照合约联动回踩":text;
@@ -282,17 +285,19 @@ function readModules(){
   const raw={};
   for(const input of all("[data-module-key]")){
     const key=input.dataset.moduleKey;
-    raw[key]=input.type==="number"?(key==="pullback"?Number((input.valueAsNumber/100).toFixed(8)):input.valueAsNumber):
+    raw[key]=input.type==="number"?(key.endsWith("pullback")?Number((input.valueAsNumber/100).toFixed(8)):input.valueAsNumber):
       key==="confirm"?Number(input.value):input.value;
   }
   const inactive=inactiveSettings(raw);
   for(const field of all("input[data-module-key]")){
     const key=field.dataset.moduleKey;
     if(inactive[key]&&(!field.value||!field.validity.valid)){
-      raw[key]=key==="pullback"?Number((Number(field.defaultValue)/100).toFixed(8)):Number(field.defaultValue);
+      raw[key]=key.endsWith("pullback")?Number((Number(field.defaultValue)/100).toFixed(8)):Number(field.defaultValue);
     }
   }
   const mods=moduleData(raw);
+  if(portableStage()&&raw.addition!=="pilot"&&$("module-field-deep_pullback")?.value)
+    mods.allocation.deep_pullback=raw.deep_pullback;
   if(marginPlan()){
     mods.margin={pct:$("stage-margin-pct").valueAsNumber,initial_usdt:$("stage-capital").valueAsNumber};
     if(activeSizing().shared)mods.sizing=readSharedSizing();
@@ -359,12 +364,14 @@ function moduleIssue(row){
     if(!(c.margin.initial_usdt>=.01&&c.margin.initial_usdt<=1e12))return {id:"stage-capital",message:"请核对策略启动资金。"};
   }
   if(c.addition!=="pilot"&&c.pilot>=100)return {id:"module-field-pilot",message:"启用追加时，首仓比例应低于 100%。"};
+  if(c.deep_pullback!=null&&!(c.deep_pullback>c.pullback&&c.deep_pullback<=1))
+    return {id:"module-field-deep_pullback",message:"第二次回踩须大于第一次，或留空关闭。"};
   if(c.rescue==="on"&&!(c.reduce1<c.reduce2&&c.reduce2<c.reduce3))return {id:"module-field-reduce1",message:"减仓比例须依次递增。"};
   return null;
 }
 function inactiveSettings(c){
   return {flip:c.filter==="raw",percentile:c.filter!=="basis",basis_flip:c.filter!=="basis",
-    relative_vol:c.entry==="direct"&&c.weighting==="fixed",budget:c.addition==="pilot",pullback:c.addition==="pilot",
+    relative_vol:c.entry==="direct"&&c.weighting==="fixed",budget:c.addition==="pilot",pullback:c.addition==="pilot",deep_pullback:c.addition==="pilot"||!portableStage(),
     harvest:!c.confirm,same_bps:!c.confirm||c.harvest==="off",reverse_bps:!c.confirm||c.harvest==="off",
     failure:c.recovery==="off",trail:c.weak==="off"&&c.tail==="off",reduce1:c.rescue==="off",reduce2:c.rescue==="off",reduce3:c.rescue==="off"};
 }

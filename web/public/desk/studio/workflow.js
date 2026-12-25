@@ -172,6 +172,7 @@ function setStrategyStep(step,focusHeading=false){
   txt("strategy-progress",String(lastWorkflowStep).padStart(2,"0")+" / "+String(strategySteps.length).padStart(2,"0"));
   txt("strategy-heading",strategySteps[lastWorkflowStep-1].querySelector("strong").textContent);
   $("strategy-back").hidden=library||step===1;$("strategy-next").hidden=library||step===strategySteps.length;
+  if(QuantCalibration.is(state.draft)&&!library){QuantCalibration.sync();return;}
   updateStrategyOverlapLink();syncWorkTabs();
   if(step>1)showStrategyPicker(false);
   if(!library&&step<strategySteps.length)txt("strategy-next","下一步 · "+strategySteps[step].querySelector("strong").textContent+" →");
@@ -204,6 +205,7 @@ $("strategy-open-monitor").onclick=()=>{
   location.hash="run";jumpRunStep("monitor");
 };
 function editingIssue(draft){
+  if(QuantCalibration.is(draft))return QuantCalibration.issue(draft);
   const semantic=profileIssue(draft);
   const first=Array.from($("profile-form").elements).find(node=>node.willValidate&&!node.validity.valid&&node.id!=="paper-symbol");
   if(first)return {node:first,message:"请检查"+(first.closest("label")?.childNodes[0]?.textContent.trim()||"标出的字段")+"。"+first.validationMessage};

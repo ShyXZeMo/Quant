@@ -112,7 +112,7 @@ function positionDescription(p,leverageLabel="固定合约杠杆",exchange="gate
   if(p.a1)return (p.sizing?PositionSizing.describe(p.sizing)+" · ":"")+p.contract+" · "+p.minutes+" 分钟 · "+p.leverage+("× "+(exchange==="bitget"?"按任务核验":"全仓")+" · ")+
     (p.margin?"可用保证金 "+p.margin.pct+"% · ":"")+"策略上限 "+(Number.isFinite(p.cap)?p.cap:"待填写")+" USDT · "+
     (p.long_pct?"双向 · 多 "+p.long_pct+"% / 空 "+(100-p.long_pct)+"%":exchange==="bitget"?"策略单向持仓":"单向")+" · "+
-    "首仓 "+p.pilot+"% · "+(p.addition==="pilot"?"不追加":Number((p.pullback*100).toFixed(3))+"% 回撤追加")+
+    "首仓 "+p.pilot+"% · "+(p.addition==="pilot"?"不追加":[p.pullback,p.deep_pullback].filter(v=>v!=null).map(v=>Number((v*100).toFixed(4))+"%").join(" / ")+" 回撤追加")+
     " · "+(p.stop_pct?(p.stop_mode==="fixed"?"固定止损 ":"保护上限 ")+p.stop_pct+"%":"动态止损")+
     " · "+(p.take_pct?(p.take_mode==="fixed"?"固定止盈 ":"附加目标 ")+p.take_pct+"%":"动态止盈");
   if(p.rules){
@@ -254,6 +254,7 @@ $("performance-panel").addEventListener("input",e=>{
   state.performanceForm.edited=true;
 });
 function readDraft() {
+  if(QuantCalibration.is(state.draft))return QuantCalibration.read();
   if(state.draft?.rules)return readFactorDraft();
   if(!state.draft||editingDemo()||state.draft.id==="baseline"&&!state.isNew)return state.draft;
   if(state.draft.boll_combo&&isBandProfile(state.draft)){

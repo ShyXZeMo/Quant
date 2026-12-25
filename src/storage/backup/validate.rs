@@ -58,12 +58,42 @@ fn has_archive(backup: &Backup, ws: &str, data: &str) -> bool {
             .contains_key(&format!("market/parquet/{data}/bars.parquet"))
 }
 
+fn has_calibrated(backup: &Backup, workspace: &str, archive: &str) -> bool {
+    backup.files.contains_key(&format!(
+        "workspaces/{workspace}/signals/{archive}/manifest.json"
+    ))
+}
+
 /// Checksums catch changed bytes. These checks catch *missing* inputs, reports
 /// or ledgers that were already missing before a backup was attempted.
 async fn verify_references(root: &Path, backup: &Backup) -> Result<()> {
     let files = &backup.files;
     for key in files.keys() {
-        if let Some(folder) = key.strip_suffix("/bars.parquet") {
+        if let ["workspaces", workspace, "signals", archive, file] =
+            key.split('/').collect::<Vec<_>>().as_slice()
+        {
+            let folder = format!("workspaces/{workspace}/signals/{archive}");
+            ensure!(
+                has_calibrated(backup, workspace, archive),
+                "校准行情缺少清单 {folder}"
+            );
+            if *file == "manifest.json" {
+                ensure!(
+                    files.contains_key(&format!("{folder}/bars.index")),
+                    "校准行情缺少图表索引 {folder}"
+                );
+                for (name, expected) in
+                    crate::backtest::calibrated::bundle_hashes(&root.join(&folder), archive)?
+                {
+                    ensure!(
+                        files
+                            .get(&format!("{folder}/{name}"))
+                            .is_some_and(|info| info.sha256 == expected),
+                        "校准数据缺失或指纹不符 {folder}/{name}"
+                    );
+                }
+            }
+        } else if let Some(folder) = key.strip_suffix("/bars.parquet") {
             ensure!(
                 files.contains_key(&format!("{folder}/manifest.json")),
                 "行情缺少清单 {folder}"
@@ -157,11 +187,15 @@ async fn verify_references(root: &Path, backup: &Backup) -> Result<()> {
     let pending = super::pending_markets(&mut conn).await?;
     conn.close().await?;
     for (ws, id, sha, attempt, status) in jobs {
-        if let Some((owner, source)) = pending.get(&id) {
+        if let Some(p) = pending.get(&id) {
+            let available = if let Some(digest) = &p.calibrated {
+                has_calibrated(backup, &ws, digest)
+            } else {
+                matches!(p.source.as_str(), "public" | "sample")
+                    || has_archive(backup, &ws, &p.source)
+            };
             ensure!(
-                owner == &ws
-                    && (matches!(source.as_str(), "public" | "sample")
-                        || has_archive(backup, &ws, source)),
+                p.workspace == ws && available,
                 "待准备任务缺少所选归档 {id}"
             );
             continue;
@@ -173,7 +207,17 @@ async fn verify_references(root: &Path, backup: &Backup) -> Result<()> {
             "任务输入与库内摘要不符 {id}"
         );
         let job: crate::config::Job = read_json(&root.join(&job_name))?;
-        if let Some(data) = job.data.archive {
+        let calibrated = job.strategy.calibrated.is_some();
+        if calibrated {
+            crate::backtest::calibrated::validate(&job)?;
+            ensure!(
+                job.data
+                    .archive
+                    .as_ref()
+                    .is_some_and(|data| has_calibrated(backup, &ws, data)),
+                "任务缺少匹配的校准归档 {id}"
+            );
+        } else if let Some(data) = job.data.archive {
             ensure!(has_archive(backup, &ws, &data), "任务缺少行情归档 {id}");
         }
         if status == "completed" {
@@ -184,6 +228,10 @@ async fn verify_references(root: &Path, backup: &Backup) -> Result<()> {
                 "缺少已完成的报告 {id}"
             );
             let manifest = crate::backtest::verify(&root.join(&path))?;
+            ensure!(
+                calibrated == manifest.files.contains_key("execution.jsonl"),
+                "执行流水与任务类型不匹配 {id}"
+            );
             ensure!(
                 manifest
                     .files

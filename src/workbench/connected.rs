@@ -74,7 +74,9 @@ pub(crate) async fn save_snapshot(
 
 /// The report and both launch phases must describe the same saved rules.
 pub(crate) fn strategy_block(s: &crate::strategy::Strategy) -> Option<&'static str> {
-    if s.risk.stop_long.is_none() || s.risk.stop_short.is_none() {
+    if s.calibrated.is_some() {
+        Some("历史校准指令仅限回测，不能启动交易账户。")
+    } else if s.risk.stop_long.is_none() || s.risk.stop_short.is_none() {
         Some("交易所执行要求多、空两个方向都设置保护止损。")
     } else if s.events.is_some() || !s.references.is_empty() {
         Some("此策略依赖未接入交易所跟随的事件或额外行情，只能本地回放。")

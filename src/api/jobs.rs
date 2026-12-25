@@ -105,6 +105,8 @@ pub(super) async fn file(
     }
     let mime = if name.ends_with(".parquet") {
         "application/vnd.apache.parquet"
+    } else if name.ends_with(".jsonl") {
+        "application/x-ndjson"
     } else {
         "application/json"
     };

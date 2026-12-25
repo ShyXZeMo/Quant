@@ -104,6 +104,13 @@ const QuantEvidence = (() => {
     const body=make("section",null,"qx-evidence");
     body.append(facts([["信号时间 · 北京",clock(s.ts)],["可见时间",clock(s.visible_at)],["方向",dir(s.side)],["判定",label(s)],
       ["信号价",num(e.price)],["权益 · USDT",num(e.equity)],["委托手数",num(order?.lots)],["止损距离",Number.isFinite(order?.stop_pct)?num(order.stop_pct)+"%":"—"]]));
+    if(e.source==="calibrated"){
+      body.append(facts([["信号序号",e.id],["标记价格",num(e.mark)],["信号 ATR",num(e.atr)],
+        ["计划手数",num(order?.plan_lots)],["风险预算 · USDT",num(order?.risk_budget)],
+        ["首仓命中规则",order?.tags?.join(" / ")||"—"]]));
+      if(e.features&&Object.keys(e.features).length)body.append(make("h4","信号时已知的特征"),facts(Object.entries(e.features).map(([name,value])=>[name,num(value)])));
+      return body;
+    }
     if(s.evidence){
       if(e.staged){
         const v=e.staged,i=v.intent,m=profile?.execution_modules;

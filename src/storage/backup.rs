@@ -86,6 +86,12 @@ fn allowed(path: &str) -> bool {
             "manifest.json" | "bars.parquet",
         ]
         | ["workspaces", _, "runs", _, "job.json"] => true,
+        ["workspaces", _, "signals", archive, file] => {
+            archive.len() == 64
+                && archive.bytes().all(|b| b.is_ascii_hexdigit())
+                && (matches!(*file, "manifest.json" | "bars.index")
+                    || crate::backtest::calibrated::PARTS.contains(file))
+        }
         ["workspaces", _, "runs", _, "attempts", _, file] => crate::backtest::is_report_file(file),
         ["models", ..] | ["workspaces", _, "models", ..] => {
             path.ends_with(".json") || path.ends_with(".safetensors")
@@ -144,9 +150,15 @@ fn copy_synced(src: &Path, dest: &Path) -> Result<()> {
 
 // Before the tape exists, the queue's immutable input is the request stored
 // in the app database. Require its digest even on cancelled/failed downloads.
+struct Pending {
+    workspace: String,
+    source: String,
+    calibrated: Option<String>,
+}
+
 async fn pending_markets(
     conn: &mut SqliteConnection,
-) -> Result<std::collections::HashMap<String, (String, String)>> {
+) -> Result<std::collections::HashMap<String, Pending>> {
     let mut pending = std::collections::HashMap::new();
     let exists: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='desk_market_jobs')",
@@ -164,13 +176,22 @@ async fn pending_markets(
     .fetch_all(&mut *conn)
     .await?;
     for (id, ws, status, sha, raw, source) in rows {
+        let run = crate::workbench::report::decode(&raw)?;
         ensure!(
             status != "completed"
                 && sha == crate::domain::fingerprint(&raw)?
-                && crate::workbench::report::decode(&raw)?.source == source,
+                && run.source == source,
             "行情准备任务输入异常 {id}"
         );
-        pending.insert(id, (ws, source));
+        let calibrated = run.calibrated_job()?.and_then(|job| job.data.archive);
+        pending.insert(
+            id,
+            Pending {
+                workspace: ws,
+                source,
+                calibrated,
+            },
+        );
     }
     Ok(pending)
 }

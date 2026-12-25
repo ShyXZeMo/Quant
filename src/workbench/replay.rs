@@ -156,6 +156,38 @@ impl Research {
             serde_json::to_vec(&profile)?.len() <= 262144,
             "策略草稿过大"
         );
+        if super::calibrated::selected(&profile) {
+            let selected = super::calibrated::parse(&profile)?;
+            let cfg = &selected.execution_modules;
+            let mut settings = request.research_settings.unwrap_or_default();
+            settings
+                .initial_usdt
+                .get_or_insert(cfg.costs.simulation.capital);
+            let from = if request.all_history {
+                cfg.calibrated.start
+            } else {
+                parse(&request.start)?
+            };
+            let mut run = Self {
+                exchange: request
+                    .exchange
+                    .unwrap_or_else(|| cfg.context.venue.clone()),
+                profile,
+                revision: request.revision,
+                symbol: request.symbol,
+                start: request.start,
+                end: request.end,
+                research_settings: settings,
+                sample_seconds: request.sample_seconds.unwrap_or(cfg.context.interval),
+                source: String::new(),
+                rolling_snapshot: request.rolling_snapshot,
+                evaluation_ms: None,
+                from,
+                until,
+            };
+            super::calibrated::resolve(&mut run, request.all_history, now)?;
+            return Ok(run);
+        }
         let exchange = source.venue(request.exchange.as_deref())?;
         let step = match source {
             Source::File { archive, .. } => archive.interval_secs,

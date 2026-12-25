@@ -44,6 +44,7 @@ function renderPositionWorkspace(profile=state.draft){
   }));
 }
 function renderStrategySummary(){
+  if(QuantCalibration.is(state.draft))return QuantCalibration.sync();
   if(state.draft?.rules)return renderFactorSummary();
   const selected=!!state.draft,demo=editingDemo(),draft=selected?expandSharedMetrics(readDraft()):null,quote=signalQuoteUsed(draft);
   renderPositionWorkspace(draft);
@@ -184,6 +185,7 @@ function renderDeleteControl(){
   txt("profile-delete-reason",reason);$("profile-delete-reason").hidden=!reason;
 }
 function formControls(){
+  if(QuantCalibration.is(state.draft))return QuantCalibration.sync();
   renderSizingControls();
   refreshPerformance();
   $("signal-method").disabled=state.readOnly||!!state.profileBusy;

@@ -82,6 +82,10 @@ impl Plan {
     }
 
     pub fn compile(s: &Strategy) -> Result<Self> {
+        ensure!(
+            s.calibrated.is_none(),
+            "校准归档只支持专用行情回测，不能作为实时指令运行"
+        );
         validate(s)?;
         let library = Library::compile(&s.indicators)?;
         let mut b = Binder {
@@ -390,7 +394,7 @@ fn validate(s: &Strategy) -> Result<()> {
         pct(stages.pilot_pct)
             && stages.reserve_risk_usdt.is_none_or(|n| n > 0.
                 && n <= 1e12
-                && stages.max_adds <= 1
+                && stages.max_adds <= 1 + u16::from(stages.deep_pullback_pct.is_some())
                 && (stages.max_adds == 0
                     || (stages.pilot_pct < 100. && stages.pullback_pct.is_some()))
                 && s.risk.stop_long.is_some()
@@ -398,7 +402,12 @@ fn validate(s: &Strategy) -> Result<()> {
             && stages.max_adds <= 20
             && stages.reductions.len() <= 12
             && stages.reductions.iter().all(|r| pct(r.pct))
-            && stages.pullback_pct.is_none_or(pct),
+            && stages.pullback_pct.is_none_or(pct)
+            && stages.deep_pullback_pct.is_none_or(|deep| pct(deep)
+                && stages.max_adds == 2
+                && stages.reserve_risk_usdt.is_some()
+                && stages.add_delay_secs > 0
+                && stages.pullback_pct.is_some_and(|first| deep > first)),
         "分仓参数越界"
     );
     ensure!(

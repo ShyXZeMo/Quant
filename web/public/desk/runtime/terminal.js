@@ -11,7 +11,7 @@ const QuantRun=(()=>{
   let timer,requested=false;
   const active=t=>["running","starting"].includes(t?.state);
   const own=()=>m.directRuns.find(r=>r.id===m.id)||m.reports.find(r=>r.id===m.id);
-  const catalogProfiles=()=>[...(state.profiles?.factor_profiles||[]),...(state.profiles?.profiles||[]),...(state.profiles?.managed_profiles||[])].filter(p=>!state.profiles?.archive_only?.includes(p.id)&&(p.execution_modules?p.execution_modules.context:p.rules||p.score_only));
+  const catalogProfiles=()=>[...(state.profiles?.factor_profiles||[]),...(state.profiles?.profiles||[]),...(state.profiles?.managed_profiles||[])].filter(p=>!p.execution_modules?.calibrated&&!state.profiles?.archive_only?.includes(p.id)&&(p.execution_modules?p.execution_modules.context:p.rules||p.score_only));
   const profile=()=>m.job?.profile||catalogProfiles().find(p=>p.id===(own()?.profile_id||m.profileId))||state.profiles?.active||catalogProfiles()[0];
   const symbol=()=>m.job?.symbol||own()?.symbol||profile()?.rules?.contract||state.profiles?.paper_symbol||state.symbol;
   const context=()=>({...m,account:m.accounts.find(a=>a.id===m.task?.account_id),active:active(m.task),record:own(),profile:profile(),symbol:symbol(),profiles:catalogProfiles()});

@@ -55,7 +55,11 @@ async fn execute(store: &Store, lease: &Lease) -> Result<Summary> {
         Some(job) => job,
         None => load_snapshot(lease.path(store), lease.snapshot_sha256.clone()).await?,
     };
-    let root = store.archive_root(&lease.workspace, job.data.archive.as_deref())?;
+    let root = if job.strategy.calibrated.is_some() {
+        crate::workbench::calibrated::root(store, &lease.workspace)
+    } else {
+        store.archive_root(&lease.workspace, job.data.archive.as_deref())?
+    };
     let output = lease.output(store);
     let access = Access {
         workspace: lease.workspace.clone(),

@@ -114,6 +114,10 @@ impl Inputs<'_> {
                     return Err("计划不允许继续追加");
                 }
             }
+            if stages.deep_pullback_pct.is_some() && (reason != Reason::Pullback || p.add_consumed)
+            {
+                return Err("须等待完整的上一次成交，且同一阶段仅尝试一次");
+            }
             if p.adds >= stages.max_adds {
                 return Err("已达到加仓次数上限");
             }
@@ -126,8 +130,14 @@ impl Inputs<'_> {
             if self.bar.visible() - p.last_add < i64::from(stages.add_delay_secs) {
                 return Err("未到最短加仓间隔");
             }
-            if let Some(d) = stages.pullback_pct
-                && (p.avg - self.bar.close) * side.sign() < p.avg * d / 100.
+            let anchor = p.pilot_price.unwrap_or(p.avg);
+            let required = if p.adds == 1 {
+                stages.deep_pullback_pct.or(stages.pullback_pct)
+            } else {
+                stages.pullback_pct
+            };
+            if let Some(d) = required
+                && (anchor - self.bar.close) * side.sign() < anchor * d / 100.
             {
                 return Err("未达到加仓回调幅度");
             }
@@ -141,15 +151,16 @@ impl Inputs<'_> {
             }
             Action::Open
         };
-        // A confirmed pullback consumes the one reserve attempt even if
-        // the remaining risk budget cannot buy one lot.
+        // A confirmed pullback consumes the current attempt even if the
+        // remaining budget cannot buy one lot. Only a full receipt unlocks more.
         if action == Action::Add
-            && let Some(a) = account.legs[side.index()]
-                .position
-                .as_mut()
-                .and_then(|p| p.protection.as_mut())
+            && let Some(p) = &mut account.legs[side.index()].position
         {
-            a.reserve = false;
+            if self.job.strategy.stages.deep_pullback_pct.is_some() {
+                p.add_consumed = true;
+            } else if let Some(a) = &mut p.protection {
+                a.reserve = false;
+            }
         }
         let Some(budget) = self.budget(account, side) else {
             return Err(match self.estimate().map(|s| s.share) {

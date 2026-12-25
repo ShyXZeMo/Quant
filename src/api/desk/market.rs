@@ -100,11 +100,31 @@ pub(super) async fn candles(
     h: HeaderMap,
     Query(q): Query<Request>,
 ) -> Api<Json<Value>> {
-    let tape = source(&db, &a, &h)?;
     let unit = q.interval.as_deref().unwrap_or("5m");
     let base = interval(unit)?;
     let step = q.step.unwrap_or(base);
-    let range = tape.range(now());
+    let archive = h
+        .get("x-quant-tape")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("public");
+    let root = crate::workbench::calibrated::root(&db, &a.workspace);
+    let private = archive.len() == 64
+        && archive.bytes().all(|b| b.is_ascii_hexdigit())
+        && root.join(archive).is_dir();
+    let (tape, window, range) = if private {
+        let id = archive.to_owned();
+        let feed = tokio::task::spawn_blocking(move || {
+            crate::backtest::calibrated::Chart::open(&root.join(&id), &id)
+        })
+        .await
+        .map_err(anyhow::Error::from)??;
+        let range = (feed.start, feed.until);
+        (None, Some(feed), range)
+    } else {
+        let tape = source(&db, &a, &h)?;
+        let range = tape.range(now());
+        (Some(tape), None, range)
+    };
     let w = i64::from(base);
     let last = range.1 / w * w;
     let first = (range.0 + w - 1) / w * w;
@@ -129,13 +149,36 @@ pub(super) async fn candles(
     {
         return Err(anyhow::anyhow!("行情范围须按周期对齐").into());
     }
-    let inst = q.instrument(&tape).await?;
-    let rows = tape
-        .bars(&inst, base, step, start, end.min(last).max(start))
-        .await?;
-    let has_more = start > first && q.after.is_none_or(|after| start > after) && !rows.is_empty();
+    let (symbol, exchange, network, key, rows) = if let Some(mut feed) = window {
+        if q.symbol.as_ref().is_some_and(|s| *s != feed.symbol)
+            || q.exchange.as_ref().is_some_and(|v| *v != feed.venue)
+        {
+            return Err(anyhow::anyhow!("图表合约与校准归档不匹配").into());
+        }
+        let symbol = feed.symbol.clone();
+        let venue = feed.venue.clone();
+        let rows = tokio::task::spawn_blocking(move || feed.window(start, end, step))
+            .await
+            .map_err(anyhow::Error::from)??;
+        (symbol, venue, "archive", archive.to_owned(), rows)
+    } else {
+        let tape = tape.context("缺少行情来源")?;
+        let inst = q.instrument(&tape).await?;
+        let rows = tape
+            .bars(&inst, base, step, start, end.min(last).max(start))
+            .await?;
+        (
+            inst.symbol,
+            inst.exchange,
+            tape.network(),
+            tape.key().to_owned(),
+            rows,
+        )
+    };
+    let has_more =
+        start > first && q.after.is_none_or(|after| start > after) && (private || !rows.is_empty());
     Ok(Json(
-        json!({"symbol":inst.symbol,"interval":unit,"network":tape.network(),"source":tape.key(),"exchange":inst.exchange,
+        json!({"symbol":symbol,"interval":unit,"network":network,"source":key,"exchange":exchange,
         "start":start,"end":end,"step":step,"forming":false,"stale":false,"as_of":range.1,
         "has_more":has_more,"bars":chart(&rows,step)}),
     ))

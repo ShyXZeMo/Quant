@@ -260,7 +260,11 @@ impl Details {
 // One allowlist for manifests, HTTP downloads and portable backups. Older
 // reports are still valid without the optional decision evidence table.
 pub(crate) fn is_report_file(name: &str) -> bool {
-    FILES.contains(&name) || matches!(name, "manifest.json" | "evidence.parquet")
+    FILES.contains(&name)
+        || matches!(
+            name,
+            "manifest.json" | "evidence.parquet" | "execution.jsonl"
+        )
 }
 
 const FILES: [&str; 9] = [
@@ -297,25 +301,41 @@ pub(super) fn manifest(dir: &Path, s: &Summary) -> Result<()> {
             hash_file(&dir.join("evidence.parquet"))?,
         );
     }
-    let m=Manifest {format:"quantxzemo.report.v1".into(),engine_version:ENGINE_VERSION.into(),
+    let calibrated = dir.join("execution.jsonl").is_file();
+    if calibrated {
+        files.insert(
+            "execution.jsonl".into(),
+            hash_file(&dir.join("execution.jsonl"))?,
+        );
+    }
+    let mut m=Manifest {format:"quantxzemo.report.v1".into(),engine_version:ENGINE_VERSION.into(),
         strategy_sha256:s.strategy_sha256.clone(),tape_sha256:s.tape_sha256.clone(),files,
         order_of_events:"UTC seconds: visible receipts, funding, mark, signal, protective exits, increases. Fill at next eligible open.".into(),
         rounding:"Integer lots, buy ticks ceil, sell ticks floor, USDT postings rounded to 8 decimals. No forced terminal fill.".into()};
+    if calibrated {
+        m.order_of_events="UTC. Settlements, marks, aggregate receipts, staged decisions and confirmed passive fills. See execution.jsonl for subsecond receipts.".into();
+        m.rounding="Integer lots, adverse market ticks, outward limit ticks, unrounded cash transfers. No forced terminal fill.".into();
+    }
     write_json(&dir.join("manifest.json"), &m)
 }
 
 pub fn verify(dir: &Path) -> Result<Manifest> {
     let m: Manifest = read_json(&dir.join("manifest.json"))?;
+    let extra = ["evidence.parquet", "execution.jsonl"];
+    ensure!(
+        m.files.contains_key("execution.jsonl") == dir.join("execution.jsonl").is_file(),
+        "执行流水与校验清单不符"
+    );
     ensure!(
         m.format == "quantxzemo.report.v1"
-            && m.files.len() == FILES.len() + usize::from(m.files.contains_key("evidence.parquet")),
+            && m.files.len()
+                == FILES.len() + extra.iter().filter(|n| m.files.contains_key(**n)).count(),
         "报告清单版本或文件数量不符"
     );
-    for n in FILES.into_iter().chain(
-        m.files
-            .contains_key("evidence.parquet")
-            .then_some("evidence.parquet"),
-    ) {
+    for n in FILES
+        .into_iter()
+        .chain(extra.into_iter().filter(|k| m.files.contains_key(*k)))
+    {
         ensure!(
             m.files.get(n) == Some(&hash_file(&dir.join(n))?),
             "报告校验失败 {n}"

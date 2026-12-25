@@ -135,7 +135,14 @@ pub(super) fn apply(p: &Value, item: &mut Imported) -> Result<()> {
     let alloc = fields(
         &modules["allocation"],
         "allocation",
-        &["pilot", "weighting", "addition", "pullback", "budget"],
+        &[
+            "pilot",
+            "weighting",
+            "addition",
+            "pullback",
+            "deep_pullback",
+            "budget",
+        ],
     )?;
     let protection = fields(
         &modules["protection"],
@@ -196,6 +203,14 @@ pub(super) fn apply(p: &Value, item: &mut Imported) -> Result<()> {
     } else {
         None
     };
+    let deep_pullback_pct = alloc
+        .get("deep_pullback")
+        .map(|_| number(alloc, "deep_pullback", 0.000001, 1.).map(|v| v * 100.))
+        .transpose()?;
+    ensure!(
+        deep_pullback_pct.is_none_or(|d| pullback.is_some_and(|first| first < d)),
+        "第二次回踩须大于第一次，且必须启用追加"
+    );
     let long = ctx
         .get("long_pct")
         .map(|_| number(ctx, "long_pct", 1., 99.))
@@ -217,7 +232,8 @@ pub(super) fn apply(p: &Value, item: &mut Imported) -> Result<()> {
     }
     s.stages = Stages {
         pilot_pct: pilot,
-        max_adds: u16::from(add),
+        max_adds: u16::from(add) + u16::from(deep_pullback_pct.is_some()),
+        deep_pullback_pct,
         add_delay_secs: if add { 60 } else { 0 },
         pullback_pct: pullback,
         reserve_risk_usdt: Some(budget),

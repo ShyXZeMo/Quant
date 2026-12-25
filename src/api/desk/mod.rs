@@ -1,6 +1,7 @@
 //! The terminal and research UI use one workspace and one execution engine.
 mod accounts;
 mod agent;
+mod calibrated;
 mod catalog;
 mod follow;
 mod market;
@@ -57,6 +58,8 @@ pub(super) fn routes() -> Router<Store> {
         .route("/terminal/overview", get(market::candles))
         .route("/terminal/prices", get(market::prices))
         .route("/terminal/prints", get(market::prints))
+        .route("/calibrated", post(calibrated::upload))
+        .route("/calibrated/{id}", get(calibrated::status))
         .route("/profiles", get(catalog::get))
         .route("/profiles/save", post(catalog::save))
         .route("/profiles/a3/save", post(catalog::save))

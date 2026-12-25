@@ -338,6 +338,7 @@ impl Catalog {
                 .as_u64()
                 .or_else(|| p["custom_position"]["leverage"].as_u64())
                 .or_else(|| m["leverage"].as_u64())
+                .or_else(|| m["context"]["leverage"].as_u64())
                 .unwrap_or(200);
             defaults.insert(
                 id,

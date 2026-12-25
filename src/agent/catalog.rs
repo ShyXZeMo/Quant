@@ -32,7 +32,9 @@ pub(super) fn symbol(p: &Value) -> &str {
 }
 fn brief(p: &Value) -> Value {
     let rules = &p["rules"];
-    let kind = if rules.is_object() {
+    let kind = if crate::workbench::calibrated::selected(p) {
+        "calibrated_replay"
+    } else if rules.is_object() {
         "factor"
     } else if p["execution_modules"].is_object() {
         "staged"
@@ -197,7 +199,15 @@ async fn draft(ctx: &Context<'_>, q: Draft, save: bool) -> Result<Value> {
     let before = c.find(id).map(fingerprint).transpose()?;
     let after = fingerprint(&p)?;
     let will_write = save && before.as_ref() != Some(&after);
-    let (plan, sim) = profile::compile(&p, symbol(&p), &Settings::default())?;
+    let (strategy, sim, warmup) = if crate::workbench::calibrated::selected(&p) {
+        let profile = crate::workbench::calibrated::parse(&p)?;
+        let a = &profile.execution_modules.calibrated;
+        let job = crate::backtest::calibrated::snapshot(&profile, a.start, a.until)?;
+        (job.strategy, job.simulation, 0)
+    } else {
+        let (plan, sim) = profile::compile(&p, symbol(&p), &Settings::default())?;
+        (plan.strategy, sim, plan.warmup_secs)
+    };
     c.put(p.clone(), save && !q.replace && will_write)?;
     let revision = if will_write {
         c.commit(
@@ -215,9 +225,9 @@ async fn draft(ctx: &Context<'_>, q: Draft, save: bool) -> Result<Value> {
     Ok(
         json!({"strategy":brief(&p),"revision":revision,"valid":true,"saved":save,"changed":will_write,
         "fields":q.changes.keys().collect::<Vec<_>>(),"previous_fingerprint":before,"fingerprint":after,
-        "period_seconds":plan.strategy.period_secs,"warmup_seconds":plan.warmup_secs,"capital":sim.capital,
-        "leverage":plan.strategy.leverage,"position_mode":if plan.strategy.hedge{"hedge"}else{"one_way"},
-        "sizing":plan.strategy.sizing,"max_notional_usdt":plan.strategy.risk.max_notional_usdt}),
+        "period_seconds":strategy.period_secs,"warmup_seconds":warmup,"capital":sim.capital,
+        "leverage":strategy.leverage,"position_mode":if strategy.hedge{"hedge"}else{"one_way"},
+        "sizing":strategy.sizing,"max_notional_usdt":strategy.risk.max_notional_usdt}),
     )
 }
 pub(super) async fn check(ctx: &Context<'_>, q: Draft) -> Result<Value> {

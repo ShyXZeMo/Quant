@@ -4,6 +4,11 @@
 
 [下载稳定版](https://github.com/ShyXZeMo/Quant/releases/latest) · [工作台](docs/workbench.md) · [安装与备份](docs/operations.md) · [软件更新](docs/updates.md) · [MCP 服务](docs/mcp-setup.md)
 
+## 0.3.18
+
+- 普通分仓可在「持仓与加仓」设置第二次回踩。两档追加以实际首仓均价为基准，共用仓位计划和风险预算。旧模板保留原有行为。
+- 工作台支持导入自有模型的校准指令和配套行情归档。可以查看信号特征、核对净收益目标和资金费、识别补位成交并下载执行流水。固定指令仅供历史研究。[输入格式与使用方法](docs/calibrated.md)
+
 ## 0.3.17
 
 - 网页启动交易所策略时，单向、双向持仓不一致的账户会标出切换方向。核对后只列出需要切换的账户，所有者确认后按策略要求修改账户。取消保留本次输入，整批不启动。
@@ -87,7 +92,7 @@ cargo run --locked -- --data ./local/data web
 
 - 在 Windows 的开发环境运行 `powershell -File tools/build-windows.ps1`，或在 Linux 运行 `sh tools/build-linux.sh`。
 - 已构建时可执行 `python tools/notices.py` 和 `python tools/package.py windows` 或 `python tools/package.py linux`。运行 `python tools/package.py source` 可单独打包源码。打包工具只拷贝发布清单的资源。
-- 验证解压后的安装包可用 `python tools/smoke.py dist/QuantXZeMo-Windows-x64-v0.3.17`，Linux 换成对应目录。
+- 验证解压后的安装包可用 `python tools/smoke.py dist/QuantXZeMo-Windows-x64-v0.3.18`，Linux 换成对应目录。
 - [代码分层与扩展](docs/architecture.md) 说明从哪里添加函数、行情或新执行能力。依赖信息和随附声明见 `THIRD_PARTY_NOTICES.txt`。
 
 ### 兼容范围

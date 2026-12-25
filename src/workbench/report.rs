@@ -22,6 +22,7 @@ struct Executions {
     net: [f64; 2],
     next: u64,
     truncated: bool,
+    calibrated: Option<super::calibrated::Breakdown>,
 }
 
 impl Executions {
@@ -89,6 +90,13 @@ impl Executions {
                     cash: r.get_double(13)?,
                 },
             );
+        }
+        if job.strategy.calibrated.is_some() {
+            trades.calibrated = Some(super::calibrated::breakdown(
+                dir,
+                &mut trades.rows,
+                trades.truncated,
+            )?);
         }
         Ok(trades)
     }
@@ -313,10 +321,24 @@ impl Projection {
             "public" => "公开行情",
             _ => "导入归档",
         };
-        let mut notes = vec![format!(
-            "{} · {} · 每 {} 秒采样，按可见时点决策，在下一可成交开盘模拟撮合。",
-            run.exchange, source, run.sample_seconds
-        )];
+        let mut notes = if let Some(bound) = &job.strategy.calibrated {
+            let mut lines = vec![format!(
+                "{} · 私有校准归档 · 每 {} 秒采样，按逐笔成交、标记价格和历史资金费结算。",
+                run.exchange, run.sample_seconds
+            )];
+            if let Some(stats) = &self.trades.calibrated {
+                lines.push(format!("逐笔成交 {} 笔，净收益目标成交 {} 笔，保证金保护 {} 笔。整笔净盈亏已扣除手续费及资金费。", stats.prints, stats.limits, stats.maintenance));
+                if bound.policy.costs.allow_open_fallback {
+                    lines.push(format!("逐笔覆盖不足时使用下一可成交首笔价格补位，共 {} 笔。分笔时间和价格见执行流水。",stats.fallback));
+                }
+            }
+            lines
+        } else {
+            vec![format!(
+                "{} · {} · 每 {} 秒采样，按可见时点决策，在下一可成交开盘模拟撮合。",
+                run.exchange, source, run.sample_seconds
+            )]
+        };
         if let Some(basis) = &job.basis {
             notes.push(format!(
                 "凯利样本来自回测 {}。仅计入当前信号之前已经结算的交易。",
@@ -358,7 +380,7 @@ impl Projection {
         if truncated {
             notes.push("页面仅载入前 50,000 条成交，完整明细可下载 Parquet。".into())
         }
-        if s.funding != 0. {
+        if s.funding != 0. && job.strategy.calibrated.is_none() {
             notes.push("整笔净盈亏另需计入资金费，汇总权益已计入。".into());
             for row in &mut rows {
                 if row["pnl_basis"] == "整笔净盈亏" {
@@ -393,7 +415,12 @@ impl Projection {
         out["rules"] = json!(job.strategy.groups);
         out["long_lots"] = json!(s.long_lots);
         out["short_lots"] = json!(s.short_lots);
-        if job.strategy.scores.is_some() {
+        if job.strategy.calibrated.is_some() {
+            out["engine_label"] = json!("校准分仓 · QuantXZeMo");
+            out["calibrated"] = json!(self.trades.calibrated);
+            out["strategy_capital"] =
+                run.profile["execution_modules"]["costs"]["simulation"]["capital"].clone();
+        } else if job.strategy.scores.is_some() {
             out["engine_label"] = json!("评分策略 · QuantXZeMo");
         }
         out["order_fills"] = Value::Array(rows);

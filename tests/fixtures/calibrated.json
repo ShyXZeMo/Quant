@@ -1,0 +1,41 @@
+{
+  "id": "LAB-FLOW",
+  "name": "合成分仓实验",
+  "execution_modules": {
+    "calibrated": {
+      "archive": "0000000000000000000000000000000000000000000000000000000000000000",
+      "start": 1704067200,
+      "until": 1704078000,
+      "inputs": ["edge"]
+    },
+    "context": {
+      "venue": "gate", "contract": "ETH_USDT", "interval": 60,
+      "leverage": 3, "cap": 1200, "tick_size": 0.05, "lot_size": 1
+    },
+    "costs": {
+      "simulation": {
+        "capital": 1000, "fee_bps": 4, "slippage_bps": 0, "spread_bps": 0, "maintenance_bps": 90
+      },
+      "limit_buffer_bps": 2, "fill_window_secs": 6, "allow_open_fallback": true
+    },
+    "allocation": {
+      "pilot": 34, "pilot_risk_share": 0.5, "pullback": 0.02, "deep_pullback": 0.04,
+      "delay_secs": 60, "lookback_secs": 120, "budget": 600, "risk_pct": 60
+    },
+    "risk": {
+      "daily_losses": 2, "price_pad": 0, "room_pad": 0, "stop_atr": 4,
+      "stop_min": 0.03, "stop_max": 0.12, "pilot_buffer": 0, "add_buffer": 0,
+      "min_loss_per_unit": 0.1, "max_basis": 0.05, "min_stop_gap": 0.003, "min_atr_gap": 0
+    },
+    "protection": {
+      "pilot_bps": 100, "add_bps": 90, "deep_bps": 70, "min_net_bps": 5,
+      "pilot_net": 2, "relax_secs": 120, "added_net": 4
+    },
+    "entry_rules": [
+      {"tag":"positive", "when":"edge > 0", "set":{"pilot_lots":4, "add_lots":3, "deep_lots":2}}
+    ],
+    "pullback_rules": [
+      {"tag":"widen", "when":"adverse_bps > 800", "set":{"add_scale":0.2}}
+    ]
+  }
+}

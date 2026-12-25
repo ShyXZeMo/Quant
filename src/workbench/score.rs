@@ -351,6 +351,7 @@ pub fn translate(p: &Value, symbol: &str, leverage: Option<u16>) -> Result<Impor
         }),
         execution: None,
         percentage_budget: false,
+        calibrated: None,
     };
     Ok(Imported {
         strategy,

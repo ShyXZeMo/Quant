@@ -44,7 +44,7 @@ impl Source {
             Self::File { archive, .. } => &archive.id,
         }
     }
-    pub fn network(&self) -> &str {
+    pub fn network(&self) -> &'static str {
         match self {
             Self::Sample => "sample",
             Self::Public => "mainnet",

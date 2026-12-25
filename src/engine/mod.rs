@@ -3,6 +3,7 @@ mod account;
 mod adaptive;
 mod confirmation_frame;
 mod evidence;
+pub(crate) mod layered;
 mod lots;
 mod orders;
 mod performance;

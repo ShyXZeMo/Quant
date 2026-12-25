@@ -1,0 +1,193 @@
+//! Stage decisions are venue-independent. The clock, fill receipts and settled
+//! funding come from the caller. Future reductions are never passed to sizing.
+use crate::strategy::layers::{Choices, Policy, Rules};
+use anyhow::{Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+mod target;
+pub(crate) use target::{NetPosition, Passive};
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Entry {
+    pub id: i64,
+    pub at: f64,
+    pub side: i8,
+    pub quote: f64,
+    pub mark: f64,
+    pub atr: f64,
+    pub features: BTreeMap<String, f64>,
+}
+
+impl Entry {
+    pub fn validate(&self, cfg: &Policy) -> Result<()> {
+        let fields = &cfg.calibrated.inputs;
+        ensure!(
+            matches!(self.side, -1 | 1)
+                && self.at > 0.
+                && [self.quote, self.mark]
+                    .into_iter()
+                    .all(|n| (1e-12..=1e12).contains(&n))
+                && (0.0..=1e12).contains(&self.atr)
+                && fields.len() == self.features.len()
+                && fields.iter().all(|k| self
+                    .features
+                    .get(k)
+                    .is_some_and(|n| n.is_finite() && n.abs() <= 1e12)),
+            "校准指令 {} 的时点、方向、价格或特征无效",
+            self.id
+        );
+        Ok(())
+    }
+}
+
+pub(crate) struct Decisions<'a> {
+    pub cfg: &'a Policy,
+    pub rules: Rules,
+    pub fee: f64,
+    pub margin: f64,
+    pub lot: f64,
+    pub spread: f64,
+    pub slippage: f64,
+}
+
+#[derive(Clone)]
+pub(crate) struct Plan {
+    pub lots: i64,
+    pub first: i64,
+    pub budget: f64,
+    pub choices: Choices,
+}
+
+pub(crate) struct Reserve {
+    pub mark: f64,
+    pub quote: f64,
+    pub stop: f64,
+    pub equity: f64,
+    pub held_lots: i64,
+    pub value: f64,
+    pub pilot_price: f64,
+    pub funding: f64,
+}
+
+pub(crate) fn outward(price: f64, side: f64, tick: f64) -> f64 {
+    let units = price / tick;
+    tick * if side > 0. {
+        (units - 1e-8).ceil()
+    } else {
+        (units + 1e-8).floor()
+    }
+}
+fn lots(v: f64) -> i64 {
+    (v + 1e-9).floor().max(0.) as i64
+}
+
+impl<'a> Decisions<'a> {
+    pub fn new(cfg: &'a Policy) -> Result<Self> {
+        let costs = &cfg.costs.simulation;
+        Ok(Self {
+            cfg,
+            rules: cfg.compile()?,
+            lot: cfg.context.lot_size,
+            fee: costs.fee_bps * 1e-4,
+            margin: 1. / f64::from(cfg.context.leverage),
+            spread: costs.spread_bps * 0.5e-4,
+            slippage: costs.slippage_bps * 1e-4,
+        })
+    }
+    pub fn execution_price(&self, mid: f64, d: f64) -> f64 {
+        outward(
+            mid * (1. + d * self.spread) * (1. + d * self.slippage),
+            d,
+            self.cfg.context.tick_size,
+        )
+    }
+
+    fn capacity(&self, equity: f64, used: f64) -> f64 {
+        let free = equity.min(equity - used).max(0.);
+        self.cfg
+            .context
+            .cap
+            .min(free / self.margin)
+            .min(free / (self.margin + self.fee * (2. + self.margin)))
+    }
+
+    pub fn pilot(&self, e: &Entry, equity: f64, age: f64) -> Result<Option<Plan>> {
+        let choices = self
+            .rules
+            .entry(self.cfg, f64::from(e.side), age, e.atr, &e.features)?;
+        let a = &self.cfg.allocation;
+        let r = &self.cfg.risk;
+        let hi = e.quote.max(e.mark) * (1. + r.price_pad);
+        let available = lots(self.cfg.context.cap / hi / self.lot);
+        ensure!(available <= 1_000_000_000_000, "名义金额超过可表示的手数");
+        let total = ((available as f64 * choices.plan_share + 1e-8).floor() as i64).min(available);
+        let budget = a.budget.min(equity * a.risk_pct * 0.01);
+        // The venue stop is not visible until the independent entry is filled.
+        let distance = (r.stop_atr * e.atr).clamp(hi * r.stop_min, hi * r.stop_max);
+        let exit = (hi + distance) * (1. + self.spread) * (1. + self.slippage)
+            + self.cfg.context.tick_size;
+        let risk = exit - hi + self.fee * (exit + hi) + r.pilot_buffer * hi;
+        let within_budget = lots(budget / (risk * self.lot));
+        if within_budget == 0 || total == 0 {
+            return Ok(None);
+        }
+        let first = lots(total as f64 * (a.pilot * 0.01))
+            .max(1)
+            .min(lots(within_budget as f64 * a.pilot_risk_share).max(1))
+            .min(i64::from(choices.pilot_lots))
+            .min(total);
+        if first as f64 * hi * self.lot > self.capacity(equity, 0.) {
+            return Ok(None);
+        }
+        Ok(Some(Plan {
+            lots: total,
+            first,
+            budget,
+            choices,
+        }))
+    }
+
+    /// Re-budget at the observed price. Never multiply the original allowance by
+    /// the number of stages. The second distance is measured from the first fill.
+    pub fn addition(&self, plan: &Plan, e: &Entry, q: &Reserve, deep: bool) -> i64 {
+        let d = f64::from(e.side);
+        let r = &self.cfg.risk;
+        let market = q.mark;
+        if (market / q.quote - 1.).abs() >= r.max_basis
+            || (d * (market - q.stop)).min(d * (q.quote - q.stop))
+                < (r.min_stop_gap * q.pilot_price).max(r.min_atr_gap * e.atr)
+        {
+            return 0;
+        }
+        let qty = q.held_lots as f64 * self.lot;
+        let equity = q.equity - q.value * self.fee - q.funding + d * (qty * market - q.value);
+        let available = self.capacity(equity, qty * market * (self.margin + self.fee));
+        let hi = q.quote.max(market) * (1. + r.room_pad);
+        let room = lots((available - q.value) / (hi * self.lot));
+        let exit = self.execution_price(q.stop, -d);
+        let spent = d * (q.value - qty * exit)
+            + self.fee * (q.value + qty * exit)
+            + q.funding.max(0.)
+            + q.value * r.add_buffer;
+        let worst = if d > 0. {
+            market.max(q.quote) * (1. + r.price_pad)
+        } else {
+            market.min(q.quote) * (1. - r.price_pad)
+        };
+        let unit_risk = d * (worst - exit) + self.fee * (worst + exit) + hi * r.add_buffer;
+        let risk_lots =
+            lots((plan.budget - spent) / (r.min_loss_per_unit.max(unit_risk) * self.lot));
+        let mut n = (plan.lots - q.held_lots).max(0).min(room).min(risk_lots);
+        let c = &plan.choices;
+        if deep {
+            return n.min(i64::from(c.deep_lots));
+        }
+        n = n.min(i64::from(c.add_lots));
+        if let Some(mult) = c.add_multiple {
+            n = n.min((plan.first as f64 * mult).floor() as i64);
+        }
+        // A scale trims an eligible order. A hard zero cap forbids it entirely.
+        n.min(((n as f64 * c.add_scale).floor() as i64).max(1))
+    }
+}

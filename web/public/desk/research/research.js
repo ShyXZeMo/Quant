@@ -215,10 +215,11 @@ function backtestBody(fresh=false,allHistory=false,align=true){
   if(issue)throw new Error(issue);
   const symbol=contractFor(p)||$("symbol").value.trim().toUpperCase();
   if(!/^[A-Z0-9_]{1,40}$/.test(symbol))throw new Error("请填写有效的合约代码。");
-  const exchange=researchExchange(),archive=QuantDesk.archive();
+  const exchange=researchExchange(),archive=frozenSource(p)?null:QuantDesk.archive();
   if(archive&&archive.instrument.symbol!==symbol)throw Error("所选归档为 "+archive.instrument.symbol+"，请更换策略或行情。");
   const body={symbol,exchange,start,end,prefer_existing:!fresh};
-  if(!$("bt-sampling").disabled)body.sample_seconds=Number($("bt-sampling").value);
+  if(frozenSource(p))body.sample_seconds=p.execution_modules.context.interval;
+  else if(!$("bt-sampling").disabled)body.sample_seconds=Number($("bt-sampling").value);
   const input=researchProfile(p);
   if(input===p&&$("profile").value!==DRAFT){
     if(!Number.isInteger(state.revision))throw new Error("未读取到策略库版本，请刷新后重试。");

@@ -35,6 +35,10 @@ pub struct Position {
     pub budget: i64,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pilot_incomplete: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pilot_price: Option<f64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub add_consumed: bool,
     pub avg: f64,
     pub stop: Option<f64>,
     pub target: Option<f64>,
@@ -79,6 +83,15 @@ impl Position {
         self.avg =
             (self.avg * self.lots as f64 + r.price * r.lots as f64) / (self.lots + r.lots) as f64;
         self.lots += r.lots;
+        if job.strategy.stages.deep_pullback_pct.is_some() {
+            if order.action == Action::Open {
+                self.pilot_price = Some(self.avg);
+            }
+            if order.action == Action::Add && r.lots == order.remaining() && self.adds == 1 {
+                // A partial or canceled add cannot unlock the next stage.
+                self.add_consumed = false;
+            }
+        }
         self.peak = 0.;
         self.armed = false;
         // Bounded ATR exits are anchored to the filled pilot. Subsequent
@@ -102,7 +115,7 @@ impl Position {
                 a.target_distance =
                     Some(pilot.map_or(i.price * d / 100., |(_, take)| self.avg * take / 100.));
             }
-            if order.action == Action::Add {
+            if order.action == Action::Add && self.adds >= job.strategy.stages.max_adds {
                 a.reserve = false;
             }
         }
@@ -290,6 +303,9 @@ impl Account {
         } else {
             let pos = leg.position.as_mut().context("无持仓可减")?;
             ensure!(r.lots <= pos.lots, "平仓回执超过持仓量");
+            if job.strategy.stages.deep_pullback_pct.is_some() {
+                pos.add_consumed = true;
+            }
             if leg.parts.is_empty() {
                 pos.lots -= r.lots;
                 money((r.price - pos.avg) * side.sign() * units)

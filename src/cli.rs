@@ -85,6 +85,14 @@ pub enum Command {
         spec: PathBuf,
         #[arg(long)]
         offline: bool,
+        /// 私有逐笔归档目录。指定时 spec 为工作台校准策略 JSON
+        #[arg(long)]
+        input: Option<PathBuf>,
+        /// UTC 秒，默认使用归档完整范围
+        #[arg(long, requires = "input")]
+        from: Option<i64>,
+        #[arg(long, requires = "input")]
+        until: Option<i64>,
         #[arg(long)]
         output: PathBuf,
         #[arg(long)]

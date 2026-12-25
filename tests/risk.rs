@@ -304,3 +304,62 @@ fn flagged_wicks_do_not_activate_a_trail_and_confirmation_skips_warmup() {
     assert!(s[..3].iter().all(|t| t.signal.is_none()));
     assert!(s[3].signal.is_some());
 }
+
+fn two_stage_job() -> Job {
+    let mut j = source();
+    j.data.bars.truncate(6);
+    j.strategy.sizing = Sizing::Lots { lots: 8 };
+    j.strategy.stages = serde_json::from_value(json!({
+        "pilot_pct":50,"max_adds":2,"pullback_pct":1.,"deep_pullback_pct":3.,
+        "reserve_risk_usdt":300.,"add_delay_secs":60
+    }))
+    .unwrap();
+    for (b, (open, close)) in j.data.bars[1..].iter_mut().zip([
+        (100., 98.),
+        (98., 97.),
+        (97., 96.),
+        (96., 96.),
+        (96., 96.),
+    ]) {
+        b.open = open;
+        b.close = close;
+        b.low = 95.;
+        b.high = 100.;
+    }
+    j
+}
+
+#[test]
+fn second_threshold_uses_the_filled_pilot_and_the_shared_plan() {
+    let mut j = two_stage_job();
+    let (engine, s) = replay(&j);
+    let fills: Vec<_> = s.iter().flat_map(|v| &v.fills).collect();
+    assert_eq!(fills.len(), 3);
+    assert_eq!(fills[0].price, 100.);
+    assert_eq!(fills[1].price, 98.);
+    assert_eq!(fills[2].price, 97.);
+    assert!(fills[1..].iter().all(|f| f.reason == Reason::Pullback));
+    assert!(engine.exposure()[0] <= 8);
+    let pos = engine.account.legs[0].position.as_ref().unwrap();
+    assert_eq!(pos.adds, 2);
+    assert_eq!(pos.pilot_price, Some(100.));
+    assert!(pos.avg < 100.);
+    j.strategy.stages.deep_pullback_pct = Some(1.);
+    assert!(j.compile().is_err());
+    j.strategy.stages.deep_pullback_pct = None;
+    assert!(j.compile().is_err());
+}
+
+#[test]
+fn a_cancelled_first_add_and_a_depleted_budget_both_block_the_second() {
+    let mut j = two_stage_job();
+    j.strategy.groups.market = group("price != 97");
+    j.data.bars[2].liquidity_lots = Some(1);
+    let (_, s) = replay(&j);
+    assert_eq!(s[2].cancelled, [2]);
+    assert!(s[2..].iter().all(|step| step.orders.is_empty()));
+    let mut j = two_stage_job();
+    j.strategy.stages.reserve_risk_usdt = Some(1.);
+    let (_, s) = replay(&j);
+    assert!(s[1..].iter().all(|step| step.orders.is_empty()));
+}

@@ -1,4 +1,5 @@
 //! Streaming replay. A failed or cancelled attempt is never published.
+pub mod calibrated;
 pub(crate) mod follow;
 mod history;
 use history::Settlements;
@@ -75,6 +76,16 @@ pub fn run(
     resume: Option<&Path>,
     mut progress: impl FnMut(u64, u64) -> Result<()>,
 ) -> Result<Summary> {
+    if job.strategy.calibrated.is_some() {
+        ensure!(resume.is_none(), "固定校准归档不支持增量续算");
+        calibrated::validate(job)?;
+        return calibrated::run(
+            job,
+            &archives.join(job.data.archive.as_ref().unwrap()),
+            output,
+            progress,
+        );
+    }
     let plan = job.compile()?;
     let (total, rows) = source(job, archives)?;
     let cp = resume.map(|p| Checkpoint::load(p, job)).transpose()?;

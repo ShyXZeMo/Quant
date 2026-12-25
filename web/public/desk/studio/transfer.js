@@ -21,7 +21,7 @@ function initStrategyExchange(){
     const locked=state.readOnly||!state.profiles||!!state.profileBusy||busy;
     $("import-profile").disabled=locked;
     $("profile-history").disabled=!state.profiles||!state.draft||!!state.profileBusy||busy||state.isNew;
-    $("export-profile").disabled=!state.profiles||!!state.profileBusy||busy||!state.draft||!state.draft.a1_full&&!state.draft.rules&&!isBandProfile(state.draft)&&(!state.draft.score_directions||!state.draft.custom_position);
+    $("export-profile").disabled=!state.profiles||!!state.profileBusy||busy||!state.draft||!QuantCalibration.is(state.draft)&&!state.draft.a1_full&&!state.draft.rules&&!isBandProfile(state.draft)&&(!state.draft.score_directions||!state.draft.custom_position);
     $("export-profile").title=state.draft?.rules?"导出策略和因子公式":"包含当前配置与引用的指标公式";
   }
   window.refreshStrategyExchange=render;
@@ -44,7 +44,9 @@ function initStrategyExchange(){
     $("import-source").hidden=true;$("import-preview").hidden=$("import-actions").hidden=false;
     txt("import-heading","核对导入配置");
     const host=$("import-fields");host.replaceChildren();
-    if(executionPlan(p)){
+    if(QuantCalibration.is(p)){
+      QuantCalibration.preview(p,host);
+    }else if(executionPlan(p)){
       txt("import-kind",(p.rules?"纯公式":"因子评分")+" · 分批建仓与动态退出");
       host.append(el("p",positionDescription(positionFor(p)),"form-note"));
       txt("import-note","保存到当前工作区，可逐项编辑。不会启动或替换交易任务。");
@@ -114,7 +116,7 @@ function initStrategyExchange(){
       if(catalogDirty())throw new Error("请先保存或重新载入因子库，避免冲突。");
       if(!confirmSwitch())return;
       const profile={...item.profile,id,name},body={profile,revision:state.profiles.revision,create_only:true};
-      if(new TextEncoder().encode(JSON.stringify(body)).length>65536)throw new Error("策略内容超过 64 KB，请减少不必要的因子或字段。");
+      if(new TextEncoder().encode(JSON.stringify(body)).length>262144)throw new Error("策略内容超过 256 KB，请减少不必要的因子或字段。");
       busy=state.profileBusy=true;formControls();$("import-save").disabled=$("import-back").disabled=true;
       feedback("正在校验并保存策略…");
       const registry=await (item.study&&!state.factorExecution?writeA3("save",body):api("/api/profiles/save",body));

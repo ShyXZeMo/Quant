@@ -79,7 +79,10 @@ impl Store {
             runs.len() == 1 || matches!(purpose, Reservation::Once),
             "该操作只接受单个任务"
         );
-        let entries = runs.iter().map(Entry::new).collect::<Result<Vec<_>>>()?;
+        let entries = runs
+            .iter()
+            .map(|run| Entry::new(run, self, &access.workspace))
+            .collect::<Result<Vec<_>>>()?;
         let _guard = self.write_guard()?;
         let mut tx = self.app.begin_with("BEGIN IMMEDIATE").await?;
         let mut reply = Vec::with_capacity(entries.len());
@@ -100,12 +103,22 @@ struct Entry<'a> {
 }
 
 impl<'a> Entry<'a> {
-    fn new(run: &'a Research) -> Result<Self> {
-        let (plan, _) = run.compile()?;
+    fn new(run: &'a Research, db: &Store, workspace: &str) -> Result<Self> {
+        let name = if let Some(job) = run.calibrated_job()? {
+            let digest = job.data.archive.context("缺少校准归档指纹")?;
+            let folder = crate::workbench::calibrated::root(db, workspace).join(digest);
+            ensure!(
+                backtest::calibrated::bundle_ready(&folder),
+                "当前工作区未导入匹配的校准归档"
+            );
+            job.strategy.name
+        } else {
+            run.compile()?.0.strategy.name
+        };
         let metadata = serde_json::to_string(run)?;
         Ok(Self {
             run,
-            name: plan.strategy.name,
+            name,
             key: run.key()?,
             digest: fingerprint(&metadata)?,
             metadata,
@@ -278,24 +291,35 @@ pub(super) async fn materialize(db: &Store, lease: &Lease) -> Result<Option<Job>
     let progress = Preparation::default();
     progress.phase("checking");
     let prepare = async {
-        let (job, tape_hash) =
-            if let Some(export) = crate::workbench::follow::export::get(db, lease).await? {
-                let (job, digest) = export.freeze(&lease.workspace, &progress).await?;
-                (job, Some(digest))
-            } else {
-                let source = Source::open(db, &access, &run.source)?;
-                (
-                    run.prepare_tracked(db, &access, source, &progress).await?,
-                    None,
-                )
-            };
+        let (job, tape_hash) = if let Some(job) = run.calibrated_job()? {
+            let id = job.data.archive.as_ref().context("未指定校准归档")?;
+            let root = crate::workbench::calibrated::root(db, &lease.workspace);
+            ensure!(
+                root.join(id).join("manifest.json").is_file(),
+                "当前工作区缺少匹配的校准数据，请导入本机归档"
+            );
+            (job, None)
+        } else if let Some(export) = crate::workbench::follow::export::get(db, lease).await? {
+            let (job, digest) = export.freeze(&lease.workspace, &progress).await?;
+            (job, Some(digest))
+        } else {
+            let source = Source::open(db, &access, &run.source)?;
+            (
+                run.prepare_tracked(db, &access, source, &progress).await?,
+                None,
+            )
+        };
         db.check_basis(&access, &job).await?;
         progress.phase("writing");
         let path = lease.path(db);
         let archives = db.archive_root(&lease.workspace, job.data.archive.as_deref())?;
         tokio::task::spawn_blocking(move || -> Result<_> {
-            job.compile()?;
-            let (total, _) = backtest::source(&job, &archives)?;
+            let total = if job.strategy.calibrated.is_some() {
+                backtest::calibrated::validate(&job)?
+            } else {
+                job.compile()?;
+                backtest::source(&job, &archives)?.0
+            };
             ensure!(total > 0, "回测输入缺少行情");
             // A crash after rename but before transaction commit may leave an
             // orphan. Only adopt it if it exactly matches this prepared input.

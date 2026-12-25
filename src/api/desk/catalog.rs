@@ -106,6 +106,10 @@ fn select(c: &mut Catalog, input: Edit) -> Result<String> {
         c.put(p, input.create_only)?;
     }
     c.active = c.find(&id).context("找不到指定策略")?.clone();
+    ensure!(
+        !crate::workbench::calibrated::selected(&c.active),
+        "校准归档仅用于历史回测，请到回测页选择"
+    );
     let instrument = c.active["rules"]["contract"]
         .as_str()
         .or(input.paper_symbol.as_deref())

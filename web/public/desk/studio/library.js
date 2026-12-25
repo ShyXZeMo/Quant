@@ -40,6 +40,16 @@ function editProfile(profile,isNew=false) {
     for(const id of ["strategy-identity","entry-model","market-model","news-control","work-review"])$(id).open=false;
   }
   state.modelSource=profile;state.originalScoreForm=null;
+  if(QuantCalibration.mount(profile)){
+    state.draft=structuredClone(profile);state.isNew=isNew;state.dirty=isNew;state.profileConflict=false;
+    state.sizing=PositionSizing.create(profile);
+    factorEdit=null;decisionEdit=null;
+    $("p-id").value=profile.id;$("p-name").value=profile.name;
+    $("activate-profile").disabled=true;
+    txt("library-feedback","");a3Message("");
+    syncProfiles();formControls();
+    return;
+  }
   if(profile&&!profile.rules&&typeof expandSharedMetrics==="function")profile=expandSharedMetrics(profile);
   state.draft=profile?{...profile}:null;state.isNew=isNew;state.dirty=isNew;state.profileConflict=false;
   state.sizing=PositionSizing.create(profile);
@@ -129,7 +139,7 @@ function syncProfiles(){
     btn.setAttribute("aria-controls","strategy-detail");
     btn.setAttribute("aria-pressed",String(editing));
     const running=selectedAccount()&&state.taskList?.tasks.some(r=>r.running&&r.profile_id===p.id);
-    const status=running?"运行中":p.id==="baseline"?"只读基线":positionFor(p)?"已保存":"待配置仓位";
+    const status=QuantCalibration.is(p)?"校准回测":running?"运行中":p.id==="baseline"?"只读基线":positionFor(p)?"已保存":"待配置仓位";
     const edit=PositionSizing.create(p),method=PositionSizing.resolve(edit,edit.route!=="native");
     btn.dataset.route=edit.route==="native"?edit.family:edit.route;
     btn.dataset.method=method.key;
@@ -188,6 +198,11 @@ $("new-profile").addEventListener("click",()=>{
 function copyStrategyDraft(profile){
   if(!profile||state.readOnly||state.profileBusy)return;
   const row=structuredClone(profile),name=Array.from(row.name.trim()||"策略").slice(0,60).join("")+" 副本";
+  if(QuantCalibration.is(row)){
+    const ids=new Set(libraryProfiles(state.profiles).map(p=>p.id));
+    editProfile({...row,id:availableStrategyId(row.id,ids),name},true);
+    $("cal-name").focus();return;
+  }
   if(!row.rules){
     createDraft({...row,custom_position:row.custom_position||positionFor(row),demo_atr:null},name);
     return;
@@ -206,6 +221,12 @@ $("copy-profile").addEventListener("click",()=>{
   }catch(error){a3Message(error.message,true);}
 });
 $("profile-form").addEventListener("input",e=>{
+  if(QuantCalibration.is(state.draft)){
+    if(!e.target.dataset.calKey||state.profileBusy)return;
+    if(e.target.id==="cal-name")$("p-name").value=e.target.value;
+    if(e.target.id==="cal-id")$("p-id").value=e.target.value;
+    state.dirty=true;a3Message("");formControls();return;
+  }
   if(e.target.id==="signal-method")return;
   if(e.target.hasAttribute("data-news-source"))$("event-sources").dataset.edited="true";
   if(e.target.id==="demo-multiple")$("stage-atr").value=e.target.value;
@@ -316,11 +337,12 @@ $("profile-form").addEventListener("submit",async(e)=>{
   let draft;
   try{draft=state.draft?.rules?validatedFactor():readDraft();}catch(error){a3Message(error.message,true);return;}
   const issue=!draft.rules&&editingIssue(draft);if(issue){showEditingIssue(issue);return;}
-  if(state.isNew&&getLibraryProfile(draft.id)){showEditingIssue({node:$("p-id"),message:"该策略 ID 已存在，请更换 ID。"});return;}
+  if(state.isNew&&getLibraryProfile(draft.id)){showEditingIssue({node:$(QuantCalibration.is(draft)?"cal-id":"p-id"),message:"该策略 ID 已存在，请更换 ID。"});return;}
   if(!confirmExecutionChange())return;
   state.profileBusy=true;formControls();
   try{
     const saved=await saveConfigured(draft);
+    if(QuantCalibration.is(saved)){a3Message("已保存校准回测版本。");return;}
     setStrategyStep(strategySteps.length,true);
     txt("profile-message",saved.id!==draft.id?"分仓副本已保存，原模拟策略及绑定保持不变。":draft.demo_atr?"历史策略已保存，不支持实盘。":"策略与仓位参数已保存。可在此核对合约和回测设置。");
   }catch(error){txt("profile-message",error.message);}
@@ -336,7 +358,7 @@ $("activate-profile").onclick=async()=>{
   const paperSymbol=recognizedSymbol($("paper-symbol"));if(!paperSymbol){txt("profile-message","请选择可用的运行合约。");return;}
   if(modified){
     const issue=!draft.rules&&editingIssue(draft);if(issue){showEditingIssue(issue);return;}
-    if(state.isNew&&getLibraryProfile(draft.id)){showEditingIssue({node:$("p-id"),message:"该策略 ID 已存在，请更换 ID 后再启用。"});return;}
+    if(state.isNew&&getLibraryProfile(draft.id)){showEditingIssue({node:$(QuantCalibration.is(draft)?"cal-id":"p-id"),message:"该策略 ID 已存在，请更换 ID 后再启用。"});return;}
   }
   if(modified&&!confirmExecutionChange())return;
   state.profileBusy=true;formControls();

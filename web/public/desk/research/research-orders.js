@@ -175,7 +175,12 @@ const researchOrders=(()=>{
         amounts.append(node("span","手续费 "+money(f.fee,4)));
         settlement.push("手续费 "+money(f.fee)+" USDT");
       }
-      if(f.reason)amounts.append(node("small",f.reason));
+      if(Number.isFinite(f.funding)&&f.funding!==0){
+        amounts.append(node("span","资金费 "+signed(f.funding,4)));
+        settlement.push("全笔资金费 "+money(f.funding)+" USDT，正数为支出");
+      }
+      if(f.fallback){amounts.append(node("small","首笔价补位"));lines.push("逐笔窗口不足，使用下一可成交首笔价。");}
+      if(f.reason)amounts.append(node("small",QuantEvidence.reason(f.reason)));
       if(settlement.length||f.reason)detail.append(amounts);
       if(settlement.length)lines.push(settlement.join(" · "));
       if(f.pnl_basis==="整笔净盈亏")lines.push("整笔净盈亏已含此前减仓。");

@@ -131,7 +131,8 @@ impl Inputs<'_> {
                 let above = bar.mark().max(price) * 1.0025;
                 let distance = side.sign() * (price - protection);
                 let mark_distance = side.sign() * (bar.mark() - protection);
-                let margin = (0.003 * p.avg).max(p.protection.as_ref().map_or(0., |a| 0.5 * a.atr));
+                let margin = (0.003 * p.pilot_price.unwrap_or(p.avg))
+                    .max(p.protection.as_ref().map_or(0., |a| 0.5 * a.atr));
                 if distance.min(mark_distance) < margin
                     || (bar.mark() / bar.close - 1.).abs() >= 0.01
                 {

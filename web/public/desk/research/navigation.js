@@ -54,12 +54,15 @@ function archiveCutoff(){
   return Date.UTC(now.getUTCFullYear(),now.getUTCMonth(),1)/1000;
 }
 // Chart resolution and strategy sampling are independently selectable.
+const frozenSource=p=>p?.execution_modules?.calibrated;
 const closeStep=()=>Number($("bt-sampling")?.value)||60;
 function lastClose(){
   const archive=QuantDesk.archive(),grid=archive?60:closeStep();
   return Math.floor((archive?.to??(Date.now()/1000-5))/grid)*grid;
 }
 function researchExchange(){
+  const p=profile();
+  if(frozenSource(p))return p.execution_modules.context.venue;
   return QuantDesk.archive()?.instrument.exchange||$("ir-venue").value||"gate";
 }
 function setExchange(value){

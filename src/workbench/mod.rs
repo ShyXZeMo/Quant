@@ -2,6 +2,7 @@
 //! independently validated, immutable strategy snapshot, never editor state.
 pub mod accounts;
 pub mod assignments;
+pub(crate) mod calibrated;
 pub mod catalog;
 pub mod connected;
 pub(crate) mod consent;

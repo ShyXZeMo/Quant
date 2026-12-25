@@ -30,6 +30,7 @@ SHARED = (
     "examples/public/candles.json",
     "examples/public/events.json",
     "docs/api.md",
+    "docs/calibrated.md",
     "docs/architecture.md",
     "docs/icon.md",
     "docs/operations.md",
