@@ -84,3 +84,99 @@ export async function checkTemplateCombinations(page: Page) {
   expect(stats.distinct).toBeGreaterThan(1200)
   expect(stats.blocked).toBeLessThan(stats.mixed / 10)
 }
+
+// The source and draft exist only in the isolated browser. The server still
+// compiles real rules, without requiring a model file or a live data feed.
+declare function readDraft(): Profile
+export async function checkProjectionCopy(page: Page, base: string) {
+  await page.route('**/api/desk/profiles', async (route) => {
+    const response = await route.fetch()
+    const data = await response.json()
+    const draft = structuredClone(data.factor_profiles.find((p: Profile) => p.id === 'A3-1'))
+    draft.id = 'Test-Precision'
+    draft.name = '测试撮合'
+    Object.assign(draft.rules, {
+      hedge: false,
+      first: true,
+      minutes: 15,
+      clean_warmup: 0,
+      max_adds: 0,
+      contract: 'ETH_USDT',
+      timing: 'intrabar',
+      risk: {
+        size: '100',
+        stop_long: '2',
+        stop_short: '2',
+        trailing: false,
+        activation: '2',
+        giveback: '50',
+        wick: '0',
+        tighten: [],
+      },
+    })
+    data.factor_profiles.push(draft)
+    data.component_sources = [
+      {
+        id: 'TestInput',
+        venue: 'gate',
+        symbol: 'ETH_USDT',
+        interval: 60,
+        start: 1751328000,
+        until: 1756684800,
+        tick_size: 0.01,
+        lot_size: 0.01,
+      },
+    ]
+    await route.fulfill({ response, json: data })
+  })
+  await page.goto(base + '/#strategies')
+  await page.reload()
+  await page.locator('#profile-list [data-profile-id="Test-Precision"]').click()
+  await page.locator('[data-strategy-step="1"]').click()
+  await page.locator('#cmp-binding .cmp-switch').click()
+  const snapshot = () => page.evaluate(() => readDraft())
+  const original = await snapshot()
+  const reuse = page.locator('#cmp-reuse')
+  await reuse.locator('.cmp-open').click()
+  await reuse.locator('[data-component-key=from]').selectOption('D2-1')
+  const part = reuse.locator('[data-component-key=stage]')
+  const copy = reuse.getByRole('button', { name: '复制到草稿' })
+  const status = reuse.locator('.cmp-reused')
+  await part.selectOption('part-warmup')
+  await copy.click()
+  await expect(status).toContainText('未复制')
+  await expect(status).toContainText('影线')
+  expect(await snapshot()).toEqual(original)
+
+  // A slow reply must not replace edits made after clicking Copy.
+  await part.selectOption('part-indicators')
+  let release!: () => void
+  const hold = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  await page.route(
+    '**/api/desk/profiles/normalize',
+    async (route) => {
+      await hold
+      await route.continue()
+    },
+    { times: 1 },
+  )
+  try {
+    await copy.click()
+    await expect(reuse.getByRole('button', { name: '核对中…' })).toBeDisabled()
+    if (!(await page.locator('#p-name').isVisible()))
+      await page.locator('#strategy-identity > summary').click()
+    await page.locator('#p-name').fill('核对期间的修改')
+  } finally {
+    release()
+  }
+  await expect(status).toContainText('草稿已修改')
+  const modified = { ...original, name: '核对期间的修改' }
+  expect(await snapshot()).toEqual(modified)
+  await copy.click()
+  await expect(status).toContainText('已复制到草稿')
+  expect(await snapshot()).not.toEqual(modified)
+  await reuse.getByRole('button', { name: '撤销复制' }).click()
+  expect(await snapshot()).toEqual(modified)
+}

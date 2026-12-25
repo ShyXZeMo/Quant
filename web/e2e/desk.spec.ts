@@ -2,7 +2,7 @@ import { expect, test, type Page } from '@playwright/test'
 import { base, fits, password, shot, startWorkspace } from './harness'
 
 import { syntheticTape } from './calibrated'
-import { checkTemplateCombinations } from './composition'
+import { checkProjectionCopy, checkTemplateCombinations } from './composition'
 
 startWorkspace()
 let serial = 0
@@ -2521,6 +2521,12 @@ test('因子策略可以逐阶段添加校准组件，复用原来的复制与�
   expect(result.components.screen).toEqual(find('T-Components').components.screen)
   expect(result.components.recovery).toBeUndefined()
   expect(result.components.price).toBeUndefined()
+  expect(errors).toEqual([])
+})
+
+test('精细撮合在复制前检查采样限制，保留后续输入和撤销记录', async ({ page }) => {
+  const errors = await register(page)
+  await checkProjectionCopy(page, base)
   expect(errors).toEqual([])
 })
 

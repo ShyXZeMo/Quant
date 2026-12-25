@@ -97,6 +97,19 @@ const ComponentLibrary=(()=>{
     control?.focus({preventScroll:true});
     card.scrollIntoView({block:"start"});
   }
+  // Precision sampling adds constraints that depend on compiled indicators,
+  // periods and event inputs. Validate the detached proposal once on copy.
+  async function checkProjection(out,button){
+    button.disabled=true;button.textContent="核对中…";
+    try{
+      const checked=await QuantDesk.read("profiles/normalize",out);
+      if(!RecipeLibrary.same(out,checked))return "核对后的配置有变化，请先检查原草稿。";
+    }catch(e){
+      return e.message||"无法读取策略核对结果，请重试。";
+    }finally{
+      button.disabled=false;button.textContent="复制到草稿";
+    }
+  }
   function render(ui,slot,c,p,adopt){
     if(!state.profiles)return;
     const profiles=profileChoices(state.profiles);
@@ -114,7 +127,7 @@ const ComponentLibrary=(()=>{
     if(!donors.some(d=>idOf(d)===pending.from))pending.from=idOf(donors[0]);
     slot.append(panel("reuse","复用策略组件",donors.length+" 个来源 · 仅修改当前草稿",()=>{
       const source=()=>donors.find(d=>idOf(d)===pending.from);
-      const group=node("div","cmp-reuse"),hint=note(""),apply=button("复制到草稿",()=>{
+      const group=node("div","cmp-reuse"),hint=note(""),apply=button("复制到草稿",async()=>{
         try{
           if(state.profileBusy||state.profileConflict||state.readOnly)return;
           const stage=pending.stage,src=source(),dirty=state.dirty;
@@ -123,6 +136,19 @@ const ComponentLibrary=(()=>{
           if(stage.startsWith("part-")){
             const key=stage.slice(5),before=readDraft(),original=state.modelSource;
             const {out,added}=RecipeLibrary.mix(before,src,key,pending.mode);
+            if(out.projection){
+              const request=JSON.stringify(pending);
+              const problem=await checkProjection(out,apply);
+              if(!apply.isConnected||state.profileBusy||state.profileConflict||state.readOnly||
+                JSON.stringify(pending)!==request)return;
+              if(!RecipeLibrary.same(readDraft(),before))throw Error("核对时草稿已修改，请重新复制。");
+              if(problem){
+                done.dataset.error="true";
+                done.replaceChildren(node("span",null,"未复制 · "+problem),
+                  button("查看撮合设置",()=>showStage(key==="clock"?"costs":"binding")));
+                return;
+              }
+            }
             const reset=(draft,changed)=>{
               editProfile(draft,state.isNew);state.dirty=changed;state.modelSource=original;
               StrategyComponents.reuse(pending);formControls();
