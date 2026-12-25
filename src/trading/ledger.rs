@@ -75,27 +75,24 @@ impl Ledger {
             .truncate(false)
             .open(dir.join(".trader.lock"))?;
         fs2::FileExt::try_lock_exclusive(&file).context("此交易所、环境、账户已有活动执行端")?;
-        let mut tx = store.app.begin_with("BEGIN IMMEDIATE").await?;
-        sqlx::query("INSERT OR IGNORE INTO workspaces(id) VALUES(?)")
-            .bind(&key.workspace)
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query("INSERT OR IGNORE INTO execution_accounts(exchange,environment,account,workspace,symbol)
-            VALUES(?,?,?,?,?)").bind(&key.exchange).bind(&key.environment).bind(&key.account)
-            .bind(&key.workspace).bind(&key.symbol).execute(&mut *tx).await?;
-        let owner: (String, String) = sqlx::query_as(
+        // The per-account file lock serializes opens across processes. Check
+        // ownership before touching the journal, without holding the shared
+        // app database's writer slot during connection and migration.
+        let owner: Option<(String, String)> = sqlx::query_as(
             "SELECT workspace,symbol FROM execution_accounts
             WHERE exchange=? AND environment=? AND account=?",
         )
         .bind(&key.exchange)
         .bind(&key.environment)
         .bind(&key.account)
-        .fetch_one(&mut *tx)
+        .fetch_optional(&store.app)
         .await?;
-        ensure!(
-            owner.0 == key.workspace && owner.1 == key.symbol,
-            "账户已绑定其他工作区或合约"
-        );
+        if let Some((workspace, symbol)) = &owner {
+            ensure!(
+                *workspace == key.workspace && *symbol == key.symbol,
+                "账户已绑定其他工作区或合约"
+            );
+        }
         let db = connect(&dir.join("ledger.sqlite3"), 1).await?;
         sqlx::migrate!("migrations/ledger").run(&db).await?;
         // No journal format change. A partial index avoids scanning a million
@@ -103,7 +100,27 @@ impl Ledger {
         sqlx::query("CREATE INDEX IF NOT EXISTS desk_activity ON decisions(ts DESC)
              WHERE json_extract(step,'$.signal') IS NOT NULL OR json_array_length(step,'$.fills')>0 OR json_array_length(step,'$.orders')>0")
             .execute(&db).await?;
-        tx.commit().await?;
+        // Publish a new account only when readers can open the complete
+        // journal. A competing registration must fail, never replace its owner.
+        if owner.is_none() {
+            let mut tx = store.app.begin_with("BEGIN IMMEDIATE").await?;
+            sqlx::query("INSERT OR IGNORE INTO workspaces(id) VALUES(?)")
+                .bind(&key.workspace)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query(
+                "INSERT INTO execution_accounts(exchange,environment,account,workspace,symbol)
+                 VALUES(?,?,?,?,?)",
+            )
+            .bind(&key.exchange)
+            .bind(&key.environment)
+            .bind(&key.account)
+            .bind(&key.workspace)
+            .bind(&key.symbol)
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+        }
         Ok(Self {
             db,
             _exclusive: file,

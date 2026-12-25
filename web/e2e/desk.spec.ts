@@ -480,7 +480,7 @@ test('四平台五个账户分别补跑回测、批量启动和切换流水', as
   expect(new Set(tasks.map((t: { job_id: string }) => t.job_id)).size).toEqual(5)
   const cards = page.locator('.rail-task-link')
   await expect(cards).toHaveCount(5)
-  await expect(page.locator(".rail-task-link:has-text('已核对')")).toHaveCount(5, { timeout: 45000 })
+  await expect(cards.locator('.task-status')).toHaveText(Array(5).fill('已核对'), { timeout: 45000 })
   const labels = page.locator('.rail-account .rail-account-heading strong')
   const original = Array.from({ length: 5 }, (_, i) => '趋势策略' + (i + 1))
   await expect(labels).toHaveText(original)

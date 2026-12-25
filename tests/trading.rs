@@ -22,6 +22,55 @@ fn access(workspace: &str) -> Access {
 }
 
 #[tokio::test]
+async fn blocked_ledger_migration_keeps_other_account_writes_available() -> Result<()> {
+    use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+    use tokio::time::{Duration, timeout};
+
+    let temp = tempfile::tempdir()?;
+    let store = Store::open(temp.path()).await?;
+    let dir = temp.path().join("execution/offline/paper/slow");
+    std::fs::create_dir_all(&dir)?;
+    let mut ledger = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(dir.join("ledger.sqlite3"))
+            .create_if_missing(true)
+            .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal),
+    )
+    .await?;
+    let held = ledger.begin_with("BEGIN IMMEDIATE").await?;
+    let mut independent = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(temp.path().join("app.sqlite3"))
+            .busy_timeout(Duration::ZERO),
+    )
+    .await?;
+
+    // Keep the first open pending on its own journal. A second account
+    // must still be able to write, without seeing a half-created ledger.
+    let job = sample();
+    let opening = Trader::open(&store, "w", "slow", &job, false, false);
+    tokio::pin!(opening);
+    assert!(
+        timeout(Duration::from_millis(400), &mut opening)
+            .await
+            .is_err()
+    );
+    assert!(dir.join(".trader.lock").is_file());
+    let mut write = independent.begin_with("BEGIN IMMEDIATE").await?;
+    let registered: i64 = sqlx::query_scalar("SELECT count(*) FROM execution_accounts")
+        .fetch_one(&mut *write)
+        .await?;
+    assert_eq!(registered, 0);
+    write.rollback().await?;
+    held.rollback().await?;
+
+    let account = opening.await?;
+    let completed = account.run(&job, None).await?;
+    assert_eq!(store.execution_views(&access("w")).await?, vec![completed]);
+    Ok(())
+}
+
+#[tokio::test]
 async fn persisted_paper_replay_survives_partial_restart_and_rejects_conflict() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let store = Store::open(temp.path()).await?;
