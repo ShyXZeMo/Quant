@@ -8,7 +8,7 @@ const QuantLaunch=(()=>{
   const profile=get("profile"),mode=get("mode"),follow=get("follow");
   const feedback=get("feedback"),ack=get("ack");
   const host=get("targets");
-  let model,initial,detail,targets=[],ready=null,reviewId,adjustments=[],token=0,sending=false;
+  let model,initial,detail,lookupError="",targets=[],ready=null,reviewId,adjustments=[],token=0,sending=false;
   const instant=()=>local()&&(direct()||resume());
   const preferred=()=>model.accounts.find(a=>a.id===initial);
   const plan=()=>get("plan");
@@ -58,8 +58,7 @@ const QuantLaunch=(()=>{
     if(!local()){
       if(!window.isSecureContext)issues.push("交易所任务请在本机或 HTTPS 工作台启动。");
       else if(real()&&model.runnerOnline&&!model.disabled&&!model.ownerConfirmation)issues.push("当前服务禁止实盘授权，请检查部署开关。");
-      const block=detail?.result?.exchange_block||(!r&&QuantBasis.profile()?.rules?.events?strategyHint(QuantBasis.profile()):"");
-      if(block)issues.push(block);
+      if(!r&&QuantBasis.profile()?.rules?.events)issues.push(strategyHint(QuantBasis.profile()));
       if(!direct()&&(r?.source??QuantDesk.selected())!=="public")issues.push("请切换到公开行情，选择或生成公开行情回测。");
     }
     if(detail&&!targets.length)issues.push("请添加"+QuantAccounts.modes[mode.value]+"账户。");
@@ -83,6 +82,7 @@ const QuantLaunch=(()=>{
     return over;
   }
   function validate(){
+    if(!get("block").hidden){send.disabled=true;return;}
     const n=chosen().length,issues=reasons();
     let reading=false,conflict=false,overBudget=false;
     for(const item of targets){
@@ -148,7 +148,7 @@ const QuantLaunch=(()=>{
     const report=record(),r=detail.result;
     const busy=model.tasks.some(t=>t.account_id===a.id&&(t.remote||t.symbol===report.symbol)&&["running","starting","reconcile"].includes(t.state));
     const fresh=QuantAccounts.isFresh(a);
-    const reason=busy?"已有运行中或待对账任务":!local()&&r.exchange_block?"策略不满足交易所执行条件":
+    const reason=busy?"已有运行中或待对账任务":
       !local()&&report.source!=="public"?"需要公开行情回测":
       report.source==="public"&&report.sample_seconds<60&&a.exchange!=="gate"?"该平台请使用 1 分钟或更长采样":
       !local()&&!fresh?"":
@@ -212,6 +212,30 @@ const QuantLaunch=(()=>{
     box.append(item.note);host.append(box);
     return item;
   }
+  // Show a strategy-wide restriction once, before requesting account checks.
+  function blocked(problem){
+    const edit=get("edit");
+    get("block").hidden=!problem;
+    get("description").hidden=!!problem&&direct();
+    get("reload").hidden=!lookupError;
+    edit.hidden=true;
+    if(!problem)return false;
+    // A historical report can reference a research-only strategy excluded
+    // from the current launch picker. Offer an editor only for a saved ID.
+    const id=get("strategy").value;
+    const saved=state.profiles&&libraryProfiles(state.profiles).find(p=>p.id===id);
+    const snapshot=detail?.profile;
+    const history=snapshot?.projection||snapshot?.execution_modules?.calibrated;
+    get("block-title").textContent=history?"当前配置仅支持历史回测":
+      lookupError?"无法读取本次启动参数":"当前策略不能提交交易所";
+    get("block-reason").textContent=problem;
+    if(saved){edit.href="#strategies/"+encodeURIComponent(id);edit.hidden=false;}
+    get("accounts-heading").parentElement.hidden=true;
+    get("risk").hidden=true;
+    get("links").hidden=false;
+    send.disabled=true;
+    return true;
+  }
   function render(){
     clear();host.replaceChildren();targets=[];
     modal.dataset.mode=mode.value;
@@ -225,6 +249,7 @@ const QuantLaunch=(()=>{
     get("description").textContent=r&&!direct()&&!resume()?[r.symbol,QuantDesk.platform(r.exchange),r.start+" 至 "+r.end+" UTC",r.sample_seconds+" 秒"].join(" · "):"请先选择一份已完成的回测。";
     get("risk").textContent=local()?"":(modeName(p?.position_mode)||"")+" · 需空仓且无挂单"+(real()?" · 实盘使用真实资金":" · 交易所模拟盘");
     QuantBasis.describe(r,detail);
+    if(blocked(lookupError||(!local()&&p?.exchange_block)))return;
     if(!local()&&!r&&!direct()&&QuantBasis.profile())get("description").textContent+=strategyHint(QuantBasis.profile());
     if(p){
       targets=model.accounts.filter(a=>a.environment===mode.value&&(!resume()||a.id===r.account_id)).map(row);
@@ -242,13 +267,13 @@ const QuantLaunch=(()=>{
   }
   async function lookup(){
     const id=++token;
-    detail=null;render();
+    lookupError="";detail=null;render();
     if(!record()&&!direct())return;
     try{
       const selected=direct()?await QuantDesk.read("runner/preview",QuantBasis.direct()):model.job?.id===profile.value?model.job:await QuantDesk.read("job?id="+profile.value);
       if(id!==token){return;}
       detail=selected;render();
-    }catch(e){if(id===token)feedback.textContent=e.message;}
+    }catch(e){if(id===token){lookupError=e.message||"启动参数读取失败";render();}}
   }
   async function open(id,jobId){
     if(state.readOnly||sending||modal.open)return;
@@ -502,6 +527,7 @@ const QuantLaunch=(()=>{
   get("close").onclick=()=>modal.close();
   modal.addEventListener("cancel",e=>{if(sending&&ready)e.preventDefault();});
   modal.addEventListener("close",()=>{++token;QuantPosition.cancel();clear();lock(false);void QuantRun.refresh();});
+  get("reload").onclick=lookup;
   get("create").onclick=createReport;mode.onchange=()=>direct()?lookup():render();
   form.oninput=e=>{
     if(e.target!==ack)clear();

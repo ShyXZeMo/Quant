@@ -170,7 +170,10 @@
 .batch-refresh{position:absolute;right:9px;top:calc(50% - 16px);width:32px;padding:0}
 #batch-risk{display:flex;gap:7px;margin:13px 0 0;border-left:0;border-radius:6px;padding:8px 10px;background:#b6d99e0d;font-size:12px;line-height:1.65;color:#b1c6ab}
 #batch-risk:empty{display:none}
-#batch-links{margin-top:9px}
+#batch-links{margin-top:9px;flex-wrap:wrap}
+#batch-block{margin:15px 0 0;padding:12px 14px;border:1px solid #e7b46642;border-radius:10px;background:#dea54e0d;overflow-wrap:anywhere}
+#batch-block strong{color:var(--amber);font-size:14px}
+#batch-block p{color:#e6ddcd;font-size:13px;line-height:1.6;margin:4px 0 0}
 #batch-confirm{display:grid;gap:12px;margin-top:12px;border:1px solid #a9cf713d;border-radius:10px;padding:14px;background:#97bc5210}
 #batch-plan{display:grid;gap:6px;font-size:13px;color:#e8eddc;overflow-wrap:anywhere}
 #batch-plan>span{color:#bec6ba}

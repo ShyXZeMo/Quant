@@ -656,6 +656,111 @@ test('所有内置策略可以选择实盘环境，切换不授权也不发单',
   expect(errors).toEqual([])
 })
 
+test('策略需要历史数据或保护止损时只说明一次原因，切换后恢复账户核对', async ({ page }) => {
+  const errors = await register(page)
+  const eligibility = '交易所执行要求多、空两个方向都设置保护止损。'
+  const history = '历史校准指令仅限回测，不能启动交易账户。'
+  const report = {
+    id: 'frozen-test',
+    profile_id: 'History-only',
+    name: '旧回测',
+    symbol: 'ETH_USDT',
+    exchange: 'gate',
+    start: '2026-01-01',
+    end: '2026-01-02',
+    source: 'calibrated',
+    sample_seconds: 60,
+  }
+  const calls: string[] = []
+  let failed = false
+  const sample = {
+    id: 'demo-review',
+    label: '离线账户',
+    environment: 'demo',
+    revision: 1,
+    exchange: 'gate',
+    snapshot: {
+      mode: 'single',
+      checked_at: Math.floor(Date.now() / 1000),
+      equity: 1000,
+      available: 1000,
+      positions: [],
+    },
+  }
+  await page.route('**/api/desk/runners**', async (route) => {
+    const response = await route.fetch()
+    await route.fulfill({
+      response,
+      json: { ...(await response.json()), accounts: [sample], reports: [report] },
+    })
+  })
+  await page.route('**/api/desk/job?id=frozen-test', (route) =>
+    route.fulfill({
+      json: {
+        ...report,
+        profile: { id: report.profile_id, projection: {} },
+        result: { position_mode: 'single', exchange_block: history },
+      },
+    }),
+  )
+  await page.route('**/api/desk/runner/preview', async (route) => {
+    const key = route.request().postDataJSON().strategy_id
+    if (key === 'ETH-A1' && !failed) {
+      failed = true
+      return route.fulfill({ status: 422, json: { error: '读取暂时失败' } })
+    }
+    const response = await route.fetch()
+    const data = await response.json()
+    if (key === 'D2-1') data.result.exchange_block = eligibility
+    await route.fulfill({ response, json: data })
+  })
+  await page.route(
+    /\/api\/desk\/(?:accounts\/verify|runner\/(?:prepare|review|batch|limits))\b/,
+    async (route) => {
+      calls.push(route.request().url())
+      await route.abort()
+    },
+  )
+  await page.goto(base + '/#overview')
+  await page.locator('.account-status .wallet-play').first().click()
+  const pick = page.locator('#batch-strategy')
+  const block = page.locator('#batch-block')
+  const send = page.locator('#batch-submit')
+  await pick.selectOption('D2-1')
+  await expect(block).toContainText(eligibility)
+  await expect(page.getByText(eligibility)).toHaveCount(1)
+  await expect(page.locator('#batch-edit')).toHaveAttribute('href', '#strategies/D2-1')
+  await expect(page.locator('#batch-reload')).toBeHidden()
+  await expect(page.locator('#batch-targets .batch-target')).toHaveCount(0)
+  await expect(page.locator('#batch-add-account')).toBeHidden()
+  await expect(send).toBeDisabled()
+  await page.setViewportSize({ width: 375, height: 760 })
+  await pick.selectOption(report.profile_id)
+  await expect(block).toContainText(history)
+  await expect(page.locator('#batch-block-title')).toContainText('历史回测')
+  await expect(page.locator('#batch-edit')).toBeHidden()
+  await expect(page.locator('#batch-study')).toHaveAttribute('href', /job=frozen-test/)
+  await expect(send).toBeDisabled()
+  await fits(page)
+  await pick.selectOption('ETH-A1')
+  await expect(block).toContainText('读取暂时失败')
+  await expect(page.locator('#batch-study')).toHaveAttribute('href', /profile=ETH-A1/)
+  await page.locator('#batch-reload').click()
+  await expect(block).toBeHidden()
+  const budget = page.locator('#batch-targets .batch-target input[type=number]').first()
+  await expect(budget).toHaveAttribute('aria-invalid', 'true')
+  await expect(send).toBeDisabled()
+  await budget.fill('10')
+  await expect(send).toBeEnabled()
+  await pick.selectOption('A3-1')
+  await expect(block).toBeHidden()
+  await expect(page.locator('#batch-targets .batch-target')).toHaveCount(1)
+  await expect(page.locator('#batch-edit')).toBeHidden()
+  await expect(send).toBeEnabled()
+  expect(calls).toEqual([])
+  expect(errors).toEqual([])
+})
+
 test('双向实盘按报告匹配账户，界面不改策略或开启执行', async ({ page }) => {
   const errors = await register(page)
   await replay(page, 'D2-1', '2026-10-01T00:00', '2026-10-02T00:00', 60)

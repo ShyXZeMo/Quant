@@ -337,7 +337,15 @@
               <button type="button" id="batch-add-account" class="text-link">＋ 添加账户</button>
             </div>
             <div id="batch-targets"></div>
+            <div id="batch-block" hidden role="alert">
+              <strong id="batch-block-title"></strong>
+              <p id="batch-block-reason"></p>
+            </div>
             <div id="batch-links" class="qx-actions">
+              <a id="batch-edit" hidden class="text-link" target="_blank" rel="noopener">
+                编辑当前策略 ↗
+              </a>
+              <button id="batch-reload" hidden type="button" class="text-link">重新读取</button>
               <a id="batch-study" class="text-link" href="/research/" target="_blank" rel="noopener">
                 策略回测 ↗
               </a>
