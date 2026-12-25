@@ -9,8 +9,8 @@ async function writeA3(operation,body){
 function openFactorBacktest(){
   try{
     if(!state.draft?.rules||!state.user?.id||state.readOnly)return;
-    if(!state.isNew&&!state.dirty)return openSavedResearch(state.draft,true);
-    openResearchDraft(validatedFactor(),true);
+    if(!state.isNew&&!state.dirty)return openSavedResearch(state.draft);
+    openResearchDraft(validatedFactor());
   }catch(error){a3Message(error.message,true);}
 }
 function initStrategyExchange(){
@@ -47,7 +47,7 @@ function initStrategyExchange(){
     if(QuantCalibration.is(p)){
       QuantCalibration.preview(p,host);
     }else if(executionPlan(p)){
-      txt("import-kind",(p.rules?"纯公式":"因子评分")+" · 分批建仓与动态退出");
+      txt("import-kind","联动分仓 · 分批建仓与动态退出");
       host.append(el("p",positionDescription(positionFor(p)),"form-note"));
       txt("import-note","保存到当前工作区，可逐项编辑。不会启动或替换交易任务。");
     }else if(study){
@@ -66,10 +66,14 @@ function initStrategyExchange(){
     const details=el("details");details.append(el("summary","检查完整配置"),el("pre",JSON.stringify(strategyFile(p).profile,null,2),"studio-formula"));host.append(details);
     feedback(id!==p.id?"原 ID 已占用或不可用，已建议新 ID "+id+"。":"");dialog.scrollTop=0;
   }
-  function parse(text){
+  async function parse(text){
+    const turn=++reading;
     try{
       if(new TextEncoder().encode(text).length>512*1024)throw new Error("导入文件不能大于 512 KB。");
-      preview(parseStrategyFile(text));
+      const result=parseStrategyFile(text);
+      result.profile=await editableProfile(result.profile);
+      result.study=!!result.profile.rules;
+      if(turn===reading&&dialog.open&&current())preview(result);
     }catch(e){feedback(e.message);}
   }
   async function fileChosen(file){

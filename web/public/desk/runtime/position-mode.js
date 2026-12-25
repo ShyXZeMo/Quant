@@ -48,10 +48,15 @@ const QuantPosition=(()=>{
     if(!current.length||current.some(l=>l.margin!==margin))add("保证金",values(l=>label(l.margin)),label(margin));
     const levels=current.map(l=>l.leverage?l.leverage+"×":"交易所上限");
     if(levels.length===2&&levels[0]!==levels[1]){
-      ["多单杠杆","空单杠杆"].forEach((key,i)=>add(key,levels[i],leverage+"×"));
+      // Bitget may return an unlabelled array. Never guess its side order.
+      if(a.exchange==="bitget")add("双向杠杆",levels.join(" / "),leverage+"×");
+      else ["多单杠杆","空单杠杆"].forEach((key,i)=>{
+        if(current[i].leverage!==leverage)add(key,levels[i],leverage+"×");
+      });
     }else if(!levels.length||current[0].leverage!==leverage)add("杠杆",levels[0]||"未设置",leverage+"×");
     if(from!==to)card.append(el("small","切换后复核 "+label(margin)+" · "+leverage+"×，如有变化一并调整","mode-restore"));
-    if(margin==="crossed")card.append(el("small","全仓会共享账户保证金，风险可能超过本次预算。","mode-risk"));
+    if(margin==="crossed"&&a.exchange==="okx")
+      card.append(el("small","杠杆调整可能影响 OKX 同一标的的其他全仓合约。","mode-risk"));
     return card;
   }
   function cancel(){
@@ -63,6 +68,7 @@ const QuantPosition=(()=>{
     get("env").textContent=env;
     get("summary").textContent=strategy+" · 启动 "+total+" 户，调整 "+changes.length+" 户";
     get("list").replaceChildren(...changes.map(row));
+    get("shared").hidden=!changes.some(p=>p.margin==="crossed");
     get("batch").hidden=total===1;
     accept.textContent="修改并启动"+env;
     return new Promise(resolve=>{

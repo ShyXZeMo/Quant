@@ -5,7 +5,7 @@
 const ComponentLibrary=(()=>{
   const steps=[
     ["reference","行情 · 参照合约","reference-market"],
-    ["basis","行情 · 基差分位与参照合约","basis"],
+    ["basis","行情 · 基差分位","basis"],
     ["direction","入场 · 方向校准","direction"],
     ["rules","入场 · 信号调整与回踩","routing"],
     ["confirmation","入场 · 异常波动确认","confirmation"],
@@ -16,105 +16,221 @@ const ComponentLibrary=(()=>{
     ["protection","退出 · 保护、变量与所需档位","protection"]
   ];
   const screenKeys=new Set(["reference","basis","direction","rules"]);
-  const owner=(c,key)=>screenKeys.has(key)?c.screen:c;
+  const owner=(c,key)=>screenKeys.has(key)?c?.screen:c;
   function configured(c,key){
     const value=owner(c,key)?.[key];
     return Array.isArray(value)?value.length>0:!!value;
+  }
+  const caption=key=>steps.find(([k])=>k===key)?.[1]||"精细撮合";
+  const uses=(rows,pattern)=>(rows||[]).some(r=>[r.when,...Object.values(r.set)].some(v=>pattern.test(String(v))));
+  // The same input catalogue powers the copy preview, dependency traversal
+  // and local validation. Never read names or descriptions as expressions.
+  function requires(key,c,p){
+    const keys=[];
+    const screen=rows=>{
+      if(uses(rows,/\brank\b/i))keys.push("direction");
+      if(uses(rows,/\bpercentile\b/i))keys.push("basis");
+      if(uses(rows,/\b(reference_return|relative_return)\b/i))keys.push("reference");
+    };
+    const sizing=rows=>{
+      screen(rows);
+      if(uses(rows,/\bscore\b/i))keys.push("price");
+    };
+    if(key==="basis")keys.push("reference");
+    if(key==="rules")screen(c.screen?.rules);
+    if(key==="sizing")sizing(c.sizing);
+    if(key==="protection"){
+      if(c.protection?.some(r=>Object.hasOwn(r.set,"advance")))keys.push("ladder");
+      for(const name of ["checkpoint","failure"]){
+        if(!c.memory?.some(k=>k.toLowerCase()===name)&&uses(c.protection,new RegExp("\\b"+name+"\\b","i")))keys.push("recovery");
+      }
+    }
+    if(key==="recovery"&&p)screen(p.training_rules);
+    if(key==="execution"&&p){
+      if(p.training_rules)keys.push("recovery");
+      screen(p.training_rules);
+      sizing(p.entry_rules);sizing(p.pullback_rules);
+    }
+    return [...new Set(keys)];
+  }
+  function mix(c,p,source,stage){
+    const draft=source.components||{},next=structuredClone(c);
+    const projection=structuredClone(stage==="execution"?source.projection:p);
+    // A copied data source cannot subscribe the workspace to background updates.
+    if(stage==="execution")projection.auto_update=false;
+    const chosen=new Set(stage==="all"?steps.map(([k])=>k).filter(k=>configured(draft,k)):[stage]);
+    const seen=new Set(),added=[];
+    function copy(key){
+      if(seen.has(key))return;
+      seen.add(key);
+      const explicit=chosen.has(key);
+      if(key!=="execution"){
+        if(!configured(draft,key))throw Error("来源缺少"+caption(key)+"。");
+        const value=owner(draft,key)[key];
+        if(!explicit&&configured(next,key)){
+          if(!RecipeLibrary.same(owner(next,key)[key],value))
+            throw Error("当前「"+caption(key)+"」与来源不同。请先单独复用该组件，或保留原配置。");
+          // An existing recovery model retains its own sample selection.
+          if(key==="recovery")return;
+        }else{
+          owner(next,key)[key]=structuredClone(value);
+          if(key==="protection")next.memory=structuredClone(draft.memory||[]);
+          if(key==="recovery"&&projection){
+            if(source.projection?.training_rules)projection.training_rules=structuredClone(source.projection.training_rules);
+            else delete projection.training_rules;
+          }
+          if(!explicit)added.push(caption(key).split(" · ").at(-1));
+        }
+      }
+      for(const dep of requires(key,draft,projection))copy(dep);
+    }
+    chosen.forEach(copy);
+    return {next,projection,added};
   }
   function showStage(id){
     const card=$("cmp-"+id);
     if(!card)return;
     revealWorkField(card);
     setStrategyStep(Number(card.closest(".strategy-step").id.split("-").at(-1)));
-    const control=card.querySelector(".cmp-top .cmp-open");
-    if(control?.getAttribute("aria-expanded")==="false")control.click();
+    const control=card.querySelector(".cmp-top .cmp-open")||card.querySelector(".cmp-switch");
+    if(control?.classList.contains("cmp-open")&&control.getAttribute("aria-expanded")==="false")control.click();
     control?.focus({preventScroll:true});
     card.scrollIntoView({block:"start"});
   }
   function render(ui,slot,c,p,adopt){
     if(!state.profiles)return;
-    const donors=libraryProfiles(state.profiles).filter(v=>v.components&&
-      (state.isNew||v.id!==state.draft?.id)&&steps.some(([k])=>configured(v.components,k)));
+    const profiles=profileChoices(state.profiles);
+    const known=new Map(profiles.map(v=>[v.id,v]));
+    const presets=(state.moduleTemplates||[]).filter(v=>{
+      const local=known.get(v.id);
+      return !local||!sameProfileVersion(local,v);
+    }).map(v=>({...v,sourceKey:"builtin/"+v.id}));
+    const donors=[...profiles.filter(v=>state.isNew||v.id!==state.draft?.id),...presets]
+      .filter(v=>factorEdit&&v.rules||v.components&&steps.some(([k])=>configured(v.components,k)));
+    const idOf=d=>d.sourceKey||d.id;
     if(!donors.length)return;
     const {choice,panel,button,note,node}=ui;
-    const pending=ui.reuse??={from:donors[0].id,stage:""};
-    if(!donors.some(d=>d.id===pending.from))pending.from=donors[0].id;
+    const pending=ui.reuse??={from:idOf(donors[0]),stage:"",mode:"replace"};
+    if(!donors.some(d=>idOf(d)===pending.from))pending.from=idOf(donors[0]);
     slot.append(panel("reuse","复用策略组件",donors.length+" 个来源 · 仅修改当前草稿",()=>{
-      const source=()=>donors.find(d=>d.id===pending.from);
+      const source=()=>donors.find(d=>idOf(d)===pending.from);
       const group=node("div","cmp-reuse"),hint=note(""),apply=button("复制到草稿",()=>{
-        const draft=source().components;
-        const stage=pending.stage;
-        if(stage==="execution"){
-          const copy=structuredClone(source().projection);
-          copy.auto_update=false;
-          adopt(copy);
-        }else{
-          for(const [key,,id] of steps){
-            if(stage!=="all"&&stage!==key||!configured(draft,key))continue;
-            owner(c,key)[key]=structuredClone(owner(draft,key)[key]);
-            if(key==="basis")c.screen.reference=draft.screen.reference;
-            if(key==="protection"){
-              c.memory=structuredClone(draft.memory||[]);
-              if(draft.ladder&&draft.protection.some(row=>Object.hasOwn(row.set,"advance")))c.ladder=structuredClone(draft.ladder);
-            }
-            if(key==="recovery"&&p){
-              if(source().projection?.training_rules)p.training_rules=structuredClone(source().projection.training_rules);
-              else delete p.training_rules;
-            }
-            if(stage!=="all")ui.expanded.add(id);
+        try{
+          if(state.profileBusy||state.profileConflict||state.readOnly)return;
+          const stage=pending.stage,src=source(),dirty=state.dirty;
+          const snapshot=()=>JSON.stringify(readDraft());
+          let undo,view,title,extra="";
+          if(stage.startsWith("part-")){
+            const key=stage.slice(5),before=readDraft(),original=state.modelSource;
+            const {out,added}=RecipeLibrary.mix(before,src,key,pending.mode);
+            const reset=(draft,changed)=>{
+              editProfile(draft,state.isNew);state.dirty=changed;state.modelSource=original;
+              StrategyComponents.reuse(pending);formControls();
+            };
+            reset(out,true);
+            undo=()=>reset(before,dirty);
+            view=()=>RecipeLibrary.show(key);
+            title=RecipeLibrary.names[key];
+            if(added)extra=" · 添加 "+added+" 个指标";
+          }else{
+            const {next,projection,added}=mix(c,p,src,stage);
+            const target=stage==="execution"?"costs":steps.find(([k])=>k===stage)?.[2];
+            if(target)ui.expanded.add(target);
+            adopt(next,projection);ui.refresh("reuse");
+            undo=()=>{adopt(c,p);ui.refresh("reuse");state.dirty=dirty;formControls();};
+            if(target&&$("cmp-"+target))view=()=>showStage(target);
+            title=stage==="all"?"全部已启用组件":caption(stage);
+            if(added.length)extra=" · 同时添加 "+added.join("、");
           }
+          const status=$("cmp-reuse").querySelector(".cmp-reused"),after=snapshot();
+          status.append(node("span",null,"已复制到草稿 · "+src.name+" · "+title+extra));
+          if(view)status.append(button("查看配置",view));
+          status.append(button("撤销复制",()=>{
+            if(snapshot()!==after){
+              status.textContent="复制后草稿已修改，已保留最新修改。";return;
+            }
+            undo();
+          }));
+        }catch(e){
+          const status=$("cmp-reuse").querySelector(".cmp-reused");
+          status.textContent=e.message;status.dataset.error="true";
         }
-        ui.refresh("reuse");
-        const done=$("cmp-reuse").querySelector(".cmp-reused");
-        const item=steps.find(([k])=>k===stage);
-        const title=item?.[1]||(stage==="execution"?"精细撮合":"全部已启用组件");
-        done.append(node("span",null,"已复制到草稿 · "+source().name+" · "+title));
-        const target=stage==="execution"?"costs":item?.[2];
-        if(target&&$("cmp-"+target))done.append(button("查看配置",()=>showStage(target)));
       },"button primary");
       const done=node("div","cmp-reused");done.setAttribute("role","status");
-      const dropdown=choice(pending,"from","来源策略",donors.map(d=>[d.id,d.name+" · "+d.id]),()=>{
-        pending.stage="";build();
+      const dropdown=choice(pending,"from","来源策略",donors.map(d=>[idOf(d),(d.sourceKey?"内置 · ":"")+d.name+" · "+d.id]),()=>{
+        pending.stage="";pending.mode="replace";build();
       });
       dropdown.querySelector("select").dataset.editorOnly="true";
+      const mode=choice(pending,"mode","组合方式",[["replace","替换该阶段"],["all","同时满足 · AND"],["any","任一满足 · OR"]]);
+      mode.querySelector("select").dataset.editorOnly="true";
       const explain=()=>{
+        const key=pending.stage.slice(5);
+        mode.hidden=!pending.stage.startsWith("part-")||!RecipeLibrary.group(key);
+        done.removeAttribute("data-error");
+        if(pending.stage.startsWith("part-")){
+          const from=source().rules;
+          hint.textContent=from.contract+" · "+from.minutes+" 分钟 · "+
+            (key==="linked"?"替换执行、预算与持仓方式。保留当前合约、保证金模式和杠杆。":
+              "保留当前合约和账户设置，自动合并依赖指标。"+(mode.hidden?"":" 原条件组按所选方式组合。"));
+          done.textContent="";return;
+        }
         const precise=pending.stage==="execution";
-        const price=["all","price"].includes(pending.stage)&&source().components.price?.kind==="ensemble";
+        const price=["all","price"].includes(pending.stage)&&source().components?.price?.kind==="ensemble";
         hint.textContent=precise?"将替换数据源、参照仓位、分批执行与费用参数。后台更新默认关闭。":
-          (pending.stage==="all"?"覆盖来源中已启用的组件。保留其他组件、基础指标和撮合设置。":"只替换所选阶段。保留基础指标和其他阶段。")+
+          (pending.stage==="all"?"覆盖来源中已启用的组件。保留其他组件、基础指标和撮合设置。":"复制所选阶段并补齐所需组件。已有依赖配置不同时保留原值并提示。")+
           (price&&!p?" 此价格评分还需要在当前策略启用匹配的精细撮合数据源。":"");
         done.textContent="";
       };
       function build(){
         const src=source();
-        const entries=steps.filter(([k])=>configured(src.components,k)).map(([k,t])=>[k,t]);
+        const entries=steps.filter(([k])=>src.components&&configured(src.components,k)).map(([k,t])=>[k,t]);
         if(entries.length>1)entries.unshift(["all","全部已启用组件"]);
         if(src.projection&&factorEdit&&!modulesOn()&&src.projection.context.contract===factorEdit.contract){
           entries.push(["execution","撮合 · 数据源与执行参数"]);
         }
+        if(factorEdit)entries.push(...RecipeLibrary.entries(src));
         if(!entries.some(([k])=>k===pending.stage))pending.stage=entries[0][0];
-        const select=choice(pending,"stage","复制范围",entries,explain);
+        const select=choice(pending,"stage","复制范围",entries,()=>{pending.mode="replace";mode.querySelector("select").value="replace";explain();});
         select.querySelector("select").dataset.editorOnly="true";
-        group.replaceChildren(dropdown,select,apply);explain();
+        group.replaceChildren(dropdown,select,mode,apply);explain();
       }
       build();
       return [group,hint,done];
     }));
   }
+  function index(slot,c,p){
+    const bar=slot.querySelector(".cmp-top");
+    if(!bar||!factorEdit)return;
+    const field=el("select",undefined,"cmp-jump");
+    field.setAttribute("aria-label","跳转到配置模块");field.dataset.editorOnly="true";
+    field.add(new Option("定位模块…",""));
+    const current=RecipeLibrary.entries({rules:factorEdit,performance_risk:state.draft.performance_risk,
+      projection:p,execution_modules:modulesOn()?{}:null});
+    const group=(label,options)=>{
+      if(!options.length)return;
+      const menu=el("optgroup");menu.label=label;
+      for(const [id,title] of options)menu.append(new Option(title,id));
+      field.append(menu);
+    };
+    const cards=steps.filter(([, ,id])=>$("cmp-"+id));
+    group("当前配置",current);
+    group("已启用的组件",cards.filter(([key])=>configured(c,key)).map(([,title,id])=>[id,title]));
+    group("可选组件",cards.filter(([key])=>!configured(c,key)).map(([,title,id])=>[id,title]));
+    field.onchange=()=>{
+      const key=field.value;field.value="";
+      if(key.startsWith("part-"))RecipeLibrary.show(key.slice(5));
+      else if(key)showStage(key);
+    };
+    bar.insertBefore(field,bar.lastElementChild);
+  }
   function missing(c,p){
-    // Check only fields reserved by this stage. The compiler remains the
-    // authority on valid expressions and stage-specific output names.
-    const signal=[...c.screen.rules,...(p?.training_rules||[])];
-    const sizing=[...c.sizing,...(p?.entry_rules||[]),...(p?.pullback_rules||[])];
-    const uses=(rows,pattern)=>rows.some(r=>[r.when,...Object.values(r.set)].some(v=>pattern.test(String(v))));
-    if(!c.screen.direction&&uses([...signal,...sizing],/\brank\b/i))return "规则使用了 rank，请先在入场阶段添加方向校准。";
-    if(!c.screen.basis&&uses([...signal,...sizing],/\bpercentile\b/i))return "规则使用了 percentile，请先在行情阶段添加跨合约基差。";
-    if(!c.screen.reference&&uses(signal,/\b(reference_return|relative_return)\b/i))return "入场规则使用了参照收益，请先在行情阶段添加参照合约。";
-    if(!c.price&&uses(sizing,/\bscore\b/i))return "仓位规则使用了 score，请先添加价格评分。";
-    if(!c.ladder&&c.protection.some(row=>Object.hasOwn(row.set,"advance")))return "推进保护档需要先在止盈阶段添加分级减仓。";
-    if(!c.recovery&&uses(c.protection,/\b(checkpoint|failure)\b/i)&&
-        !c.memory?.some(v=>/^(checkpoint|failure)$/i.test(v)))return "保护规则需要持仓恢复，请在退出阶段添加。";
+    for(const [key] of steps.concat([["execution"]])){
+      if(key!=="execution"&&!configured(c,key))continue;
+      for(const dep of requires(key,c,p)){
+        if(!configured(c,dep))return "「"+caption(key)+"」需要先添加「"+caption(dep)+"」。";
+      }
+    }
     return null;
   }
-  return {render,missing};
+  return {render,missing,index};
 })();

@@ -5,6 +5,7 @@ mod compiler;
 mod execution;
 pub use execution::{Execution, LotRules, Retest, Setup};
 mod import;
+pub(crate) use import::lower_profile;
 pub use import::{Imported, import_strategy};
 mod conditions;
 pub mod events;

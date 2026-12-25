@@ -74,7 +74,7 @@ pub struct PositionChange {
     pub(crate) to: PositionMode,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Start {
     pub position_change: Option<PositionChange>,

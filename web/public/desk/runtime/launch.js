@@ -250,8 +250,14 @@ const QuantLaunch=(()=>{
       detail=selected;render();
     }catch(e){if(id===token)feedback.textContent=e.message;}
   }
-  function open(id,jobId){
-    if(state.readOnly||sending)return;
+  async function open(id,jobId){
+    if(state.readOnly||sending||modal.open)return;
+    if(!state.profiles){
+      const request=++token,user=state.user?.id;
+      try{await fetchProfiles();}
+      catch(e){if(request===token)notice("读取策略失败 · "+e.message);return;}
+      if(request!==token||sending||leavingWorkspace||state.readOnly||user!==state.user?.id||!state.profiles)return;
+    }
     model=QuantRun.view();
     const account=id||QuantAccounts.current();
     const fallback=model.accounts.length===1?model.accounts[0].id:null;
@@ -264,7 +270,7 @@ const QuantLaunch=(()=>{
   async function configure(profileId,environment,symbol){
     if(state.readOnly||sending)return;
     const latest=await QuantDesk.read("runners");
-    const view=QuantRun.view(),profile=view.profiles.find(p=>p.id===profileId);
+    const view=QuantRun.view(profileId),profile=view.profiles.find(p=>p.id===profileId);
     if(!profile)throw Error("当前策略仅可查阅，不能分配交易账户。");
     model={...view,profile,symbol,accounts:latest.accounts,reports:latest.reports,directRuns:latest.direct_runs||[],tasks:latest.tasks,
       runnerOnline:latest.runner_online,ownerConfirmation:latest.owner_confirmation,disabled:latest.disabled};
@@ -382,6 +388,17 @@ const QuantLaunch=(()=>{
         const challenge=await QuantDesk.read("runner/review",{targets:jobs.map(startTarget),inspect_settings:true});
         if(id!==token)return;
         if(!challenge.review_id||!Array.isArray(challenge.settings_changes))throw Error("启动核对未完成，请刷新窗口。");
+        if(challenge.checked_modes){
+          for(const item of list){
+            const actual=challenge.checked_modes[item.a.id];
+            if(!modeName(actual))throw Error("账户持仓模式核对不完整，请重试。");
+            if(actual===item.a.snapshot.mode)continue;
+            item.a={...item.a,snapshot:{...item.a.snapshot,mode:actual}};
+            model.accounts=model.accounts.map(a=>a.id===item.a.id?item.a:a);
+            jobs.find(j=>j.account_id===item.a.id).position_change=positionChange(item.a);
+            positionInfo(item);
+          }
+        }
         QuantPosition.validate(challenge.settings_changes,list,detail.result.position_mode,get("symbol").value,marginCode);
         adjustments=challenge.settings_changes;
         reviewId=challenge.review_id;
@@ -398,8 +415,9 @@ const QuantLaunch=(()=>{
           el("b",item.capital.value+" USDT · "+item.leverage.value+"×"+(item.cap.value?" · 上限 "+item.cap.value+" USDT":"")+(item.fixed?" · 每笔 "+item.fixed.value+" USDT":"")));
         plan().append(line);
       }
-      if(!local()&&list.some(t=>marginCode(t.a.exchange)==="crossed")){
-        plan().append(el("span","全仓可能使用本次预算之外的账户保证金。","contract-review"));
+      if(!local()&&list.some(t=>marginCode(t.a.exchange)!=="isolated")){
+        const inherit=list.some(t=>!marginCode(t.a.exchange));
+        plan().append(el("span",(inherit?"Gate 沿用合约设置。":"")+"全仓可能使用本次预算之外的账户保证金。","contract-review"));
       }
       get("ack-text").textContent=real()?"已核对 "+jobs.length+" 个实盘账户及本次参数":"已核对 "+jobs.length+" 个账户和运行参数";
       get("ack-row").hidden=false;

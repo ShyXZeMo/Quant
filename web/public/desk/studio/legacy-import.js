@@ -114,6 +114,10 @@ function checkA3(input){
   if(errors.size)throw new Error(errors.values().next().value);
   return input;
 }
+async function editableProfile(profile){
+  if(profile.rules||!profile.score_only||QuantCalibration.is(profile))return profile;
+  return QuantDesk.read("profiles/normalize",profile);
+}
 function strategyFile(profile){
   if(profile.a1_full||profile.rules||QuantCalibration.is(profile))return {format:"gatequant.profile.v1",profile};
   const {id,name,decision_rules,...model}=profile;
@@ -148,7 +152,7 @@ function parseStrategyFile(source){
   }
   if(p?.rules?.format==="gatequant.factors.v1"){
     if(typeof p.id!=="string"||typeof p.name!=="string"||!Array.isArray(p.rules.indicator_library)||!p.rules.groups||!p.rules.risk)throw Error("因子策略字段不完整。");
-    const issues=ruleIssues(p.rules);if(issues.length)throw Error(issues[0]);
+    const issues=ruleIssues(p.rules,p.execution_modules);if(issues.length)throw Error(issues[0]);
     return {study:true,profile:p};
   }
   if(!p||typeof p!=="object"||Array.isArray(p)||typeof p.name!=="string"||typeof p.id!=="string"||
@@ -156,8 +160,8 @@ function parseStrategyFile(source){
     throw new Error("需要完整策略，包含名称、ID、方向评分或布林信号及自定义仓位。只读基线不能直接导入。");
   if(!p.decision_rules)p.decision_rules=defaultDecisions(p);
   if(p.decision_rules){const issues=ruleIssues(p.decision_rules);if(issues.length)throw Error(issues[0]);}
-  if(p.indicator_library!=null&&(!Array.isArray(p.indicator_library)||p.indicator_library.length>24))
-    throw new Error("策略最多可带 24 个因子输出。");
+  if(p.indicator_library!=null&&(!Array.isArray(p.indicator_library)||p.indicator_library.length>128))
+    throw new Error("策略最多可带 128 个因子输出。");
   return {study:false,profile:p};
 }
 function downloadStrategy(filename,obj){

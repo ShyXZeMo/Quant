@@ -4,7 +4,42 @@ function ruleTiming(){return factorEdit?.timing||(isBandProfile(state.draft)?"cl
 function ruleFeedKey(){
   return JSON.stringify([state.user?.id,QuantDesk.selected(),$("paper-symbol").value,ruleModel()?.minutes,ruleTiming()]);
 }
+// Re-price the edited draft without requesting the same charts or event
+// tape again. A stale response must never replace a newer sizing preview.
+let estimateTimer,estimateRequest,estimateError="";
+function resetEstimate(){
+  clearTimeout(estimateTimer);estimateRequest?.abort();estimateRequest=null;
+  ruleSpec=null;estimateError="";
+}
+async function previewBudget(){
+  const profile=readDraft();
+  if(profile?.projection||!profile?.id||!profile?.name||profile.execution_modules&&!profile.execution_modules.context)return;
+  const exchange=QuantDesk.venue(),symbol=$("paper-symbol").value,key=ruleFeedKey();
+  estimateRequest?.abort();
+  const controller=estimateRequest=new AbortController();
+  try{
+    const data=await api("/api/terminal/preview",{exchange,symbol,profile},controller);
+    if(controller===estimateRequest&&data.symbol===symbol&&key===ruleFeedKey()){
+      ruleSpec=data;estimateError="";
+    }
+  }catch(error){
+    if(controller===estimateRequest&&key===ruleFeedKey()){
+      ruleSpec=null;estimateError=error.message;
+    }
+  }finally{
+    if(controller===estimateRequest){
+      estimateRequest=null;renderRuleFacts();
+    }
+  }
+}
+function scheduleEstimate(){
+  if(!factorEdit||StrategyComponents.precise())return;
+  resetEstimate();
+  if($("rule-sizing"))txt("rule-sizing","正在更新开仓试算…");
+  if(!ruleTimer)estimateTimer=setTimeout(previewBudget,420);
+}
 function scheduleRuleFeed(delay=350){
+  resetEstimate();
   ruleRequest?.abort();ruleRequest=null;clearTimeout(ruleTimer);ruleTimer=null;ruleStamp=0;ruleValues={};ruleSeries={};ruleQuotes={};ruleSpec=null;ruleErrors="";
   ruleScope=ruleFeedKey();
   if(!state.draft)return;
@@ -47,6 +82,7 @@ async function fetchRuleFeed(){
       ruleStamp=page.as_of;
     }
     if(unit==="1h")ruleSeries.hour=closed;
+    for(const [minutes,u] of Object.entries(minuteUnits))if(u===unit)ruleSeries["m"+minutes]=closed;
   };
   const quote=read("/api/overview?"+new URLSearchParams({exchange,symbol})).then(({market})=>{
     if(active()&&market?.network===QuantDesk.network()&&market.symbol===symbol&&!market.stale)ruleQuotes={...market.quote,instrument:market.instrument,step:market.interval_secs};
@@ -58,15 +94,18 @@ async function fetchRuleFeed(){
       if(active()&&config===m.events&&key===JSON.stringify(config))eventSnapshot={...r,config,key};
     }));
   }
-  if(m?.indicator_library.length){requests.push(series(interval));if(factorEdit&&interval!=="1h")requests.push(series("1h"));}
-  if(factorEdit||decisionEdit){
-    requests.push((async()=>{
-      const profile=readDraft();
-      if(profile?.projection||!profile?.id||!profile?.name||profile.execution_modules&&!profile.execution_modules.context)return;
-      const data=await read("/api/terminal/preview",{exchange,symbol,profile});
-      if(active()&&data.symbol===symbol)ruleSpec=data;
-    })());
+  if(m?.indicator_library.length){
+    const units=new Set([interval]);
+    if(factorEdit){
+      units.add("1h");
+      for(const clock of Object.keys(ruleClocks(m))){
+        const unit=minuteUnits[clock.slice(1)];
+        if(unit&&units.size<6)units.add(unit);
+      }
+    }
+    for(const unit of units)requests.push(series(unit));
   }
+  if(factorEdit||decisionEdit)requests.push(previewBudget());
   const results=await Promise.allSettled(requests);
   if(!active()){if(ruleRequest===ctrl)ruleRequest=null;return;}
   ruleErrors=results.filter(r=>r.status==="rejected").map(r=>r.reason.message).join(" · ");
@@ -89,6 +128,8 @@ function ruleEvaluate(source,values){
       need(")");v=t==="IF"?Number.isFinite(a)?a?b:c:NaN:t==="ABS"?Math.abs(a):t==="MIN"?Math.min(a,b):Math.max(a,b);
     }else if(numeric(t))v=Number(t);
     else if(Object.hasOwn(values,t))v=numeric(values[t])?Number(values[t]):NaN;
+    else if(typeof t==="string"&&/^m[0-9]+\.\w+$/i.test(t)&&Number(t.split(".")[0].slice(1))>=1&&Number(t.split(".")[0].slice(1))<=10080&&
+      ruleModel()?.indicator_library.some(d=>d.id.toLowerCase()===t.split(".")[1].toLowerCase()))v=NaN;
     else throw Error("未知引用 "+(t||"或缺少参数"));
     while(Object.hasOwn(prec,tokens[pos])&&prec[tokens[pos]]>=min){
       const op=tokens[pos++],b=parse(prec[op]+1);
@@ -137,10 +178,10 @@ function renderRuleFacts(){
       observation.status==="incomplete"?"事件缺少必要数据 · 暂停新增仓位":
       "方向 "+quoteFmt(observation.event_score)+"　风险 "+quoteFmt(observation.event_risk)+"　可信度 "+quoteFmt(observation.event_confidence)+"%　有效 "+observation.event_count+" 条"+(observation.blocked?" · 暂停新增仓位":""));
   }
-  if(decisionEdit){
-    for(const k of Object.keys(scoreVariables))ruleValues[k]=limit?.[k]??null;
+  if(decisionEdit||m.scores){
+    for(const k of Object.keys(scoreVariables))if(decisionEdit||SignalLayers.active(m,k))ruleValues[k]=limit?.[k]??null;
   }
-  for(const clock of Object.keys(clockNames))for(const d of m.indicator_library)
+  for(const clock of Object.keys(ruleClocks(m)))for(const d of m.indicator_library)
     ruleValues[clock+"."+d.id]=ready?ruleSeries[clock]?.[d.id]??null:null;
   for(const meta of all("[data-factor-meta]")){
     const id=meta.dataset.factorMeta;
@@ -149,7 +190,7 @@ function renderRuleFacts(){
   for(const node of all("[data-rule-value]")){
     try{
       const form=node._source(),v=ruleEvaluate(form,ruleValues);
-      const refs=[...new Set(form.match(/\b(?:cur|prev|bar|hour)\.\w+/g)||[])];
+      const refs=[...new Set(form.match(/\b(?:cur|prev|bar|hour|m[0-9]+)\.\w+/g)||[])];
       node.textContent=[...refs.map(id=>id+" "+quoteFmt(ruleValues[id])),v===null?"等待行情或持仓数据":"当前值 "+quoteFmt(v)].join(" · ");
     }catch(e){node.textContent=e.message;}
   }
@@ -169,13 +210,13 @@ function renderRuleFacts(){
     node.textContent=outcome;
     node.dataset.fact=outcome.startsWith("通过")?"pass":outcome.startsWith("未通过")?"fail":"pending";
   }
-  if(factorEdit&&$("rule-sizing"))txt("rule-sizing",openingEstimate(limit,ruleErrors));
+  if(factorEdit&&$("rule-sizing"))txt("rule-sizing",openingEstimate(limit,estimateError||ruleErrors));
 }
 
 function renderFactorSummary(){
   const m=factorEdit;if(!m)return;
-  const r=m.risk,history=m.replay,review=$("strategy-review"),issues=ruleIssues(m);
   const draft=readFactorDraft(),sizing=activeSizing(),staged=!!draft.execution_modules;
+  const r=m.risk,history=m.replay,review=$("strategy-review"),issues=ruleIssues(draft.rules,draft.execution_modules);
   renderPositionWorkspace(draft);
   renderStrategyProgress($("p-name").value.trim()||"未命名策略",[
     m.contract+" · "+m.minutes+" 分钟",m.indicator_library.length+" 个因子 · "+m.groups.market.rows.length+" 项过滤",
@@ -188,12 +229,11 @@ function renderFactorSummary(){
     ["开仓信号",Object.entries(groupNames).slice(1,3).map(([k,name])=>name+" "+groupSummary(m.groups[k])).join(" · ")],
     ["仓位与退出",PositionSizing.routeTitle(state.sizing)+" · "+(sizing.shared?"":sizing.method.title+" · ")+(staged?positionDescription(positionFor(draft)):m.leverage+"× 目标 · "+(m.hedge?"双向":"单向")+" · 加仓上限 "+m.max_adds+" · "+(draft.rules.sizing?PositionSizing.describe(draft.rules.sizing):"可开数量的 "+r.size+"%")+" · "+r.tighten.length+" 个收紧阶段"+
       (r.trailing?" · 净浮盈 "+r.activation+"% 激活，回吐 "+r.giveback+"%":" · 跟踪关闭")+" · 多仓止损 "+r.stop_long+"% · 空仓止损 "+r.stop_short+"% · 平多 "+groupSummary(m.groups.exit_long)+" · 平空 "+groupSummary(m.groups.exit_short))],
-    ["历史假设",(history.start_month??202212)+" – "+(history.end_month??202611)+" UTC · 单边费 "+history.fee_per_side_pct+"% · 单边滑点 "+
+    ["历史假设","单边费 "+history.fee_per_side_pct+"% · 单边滑点 "+
       history.slippage_per_side_pct+"% · 点差 "+history.spread_full_pct+"% · 维持保证金率 "+history.maintenance_pct+"% · 历史资金费"],
     ["版本","策略库 v"+state.profiles.revision+" · "+(state.dirty?"当前修改未保存":"已保存")+" · 运行任务保持原版本"]
   ];
   if(staged){
-    lines.splice(4,1);
     if(draft.execution_modules.context?.scene)lines[1][1]+=" · "+$("formula-scene").value+" · "+sceneDirectionSummary({directions:readScoreDirections()});
   }else if(m.execution)lines.splice(-1,0,["执行选项",Object.keys(m.execution).map(k=>k==="wick_cooldown_bars"?
     "异常影线后额外禁入 "+m.execution[k]+" 根 5 分钟线":executionLabels[k]).join(" · ")]);
@@ -240,9 +280,7 @@ function factorControls(){
   $("save-profile").disabled=locked||!state.dirty||!!state.profileConflict;
   $("strategy-backtest").disabled=locked||!state.researchPortal||!state.user?.id;
   txt("save-profile","保存到策略库");
-  $("factor-history").disabled=locked;
-  const h=factorEdit.replay,custom=h.start_month>202212||h.end_month<202611;
-  txt("strategy-backtest",custom?"按所选区间回测 ↗":state.dirty?"用当前参数回测四年 ↗":"四年回测 ↗");
+  txt("strategy-backtest","回测当前参数 ↗");
   $("new-profile").disabled=$("copy-profile").disabled=locked;
   $("factor-revert").hidden=!state.dirty||state.isNew;$("factor-revert").disabled=locked;
   txt("edit-state",state.profileConflict?"版本已变更":state.isNew?"新策略 · 未保存":state.dirty?"有未保存修改":"已保存");
@@ -261,12 +299,16 @@ function selectFactorEditor(rules){
   $("factor-news-note").hidden=!on;
   eventSnapshot=null;$("event-validation").hidden=true;$("event-validation").open=false;$("event-validation").replaceChildren();
   factorEdit=on?cloneRules(rules):null;
+  if(on&&["ratio","expression"].includes(rules.sizing?.method)){
+    const s=rules.sizing;
+    factorEdit.risk.size=s.method==="expression"?s.expression:String(s.pct);
+    state.sizing[s.method]=factorEdit.risk.size;
+  }
   const p=state.draft;
   decisionEdit=!on&&p&&p.id!=="baseline"&&!p.demo_atr?cloneRules(p.decision_rules||defaultDecisions(p)):null;
   for(const group of all("#strategy-config-panel .standard-fields"))group.disabled=group.hidden=on;
   for(const group of all("[data-factor-step]")){group.hidden=!on;if(!on)group.replaceChildren();}
-  $("factor-history").hidden=$("factor-tools").hidden=$("factor-replay-note").hidden=!on;
-  if(!on)$("factor-history").replaceChildren();
+  $("factor-tools").hidden=$("factor-replay-note").hidden=!on;
   if(!ruleModel())for(const field of all("[data-factor-step]")){field.hidden=true;field.replaceChildren();}
   $("profile-message").removeAttribute("data-error");$("strategy-review").removeAttribute("data-factor-summary");
   if(on){

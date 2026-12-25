@@ -339,15 +339,23 @@ test('新建评分策略能在回测页按保存版本执行', async ({ page }) 
   await page.goto(base + '/#strategies')
   await page.locator('#new-profile').click()
   await page.locator('#p-name').fill('测试评分配置')
-  for (let step = 2; step <= 4; step++) await page.locator('#strategy-next').click()
-  await page.locator('#draft-sizing-request').click()
-  await expect(page.locator('#draft-sizing-result')).toContainText(/期初权益.*多头.*手.*空头.*手/)
+  await expect(page.locator('#signal-method')).toHaveCount(0)
+  await page.locator('[data-strategy-step="3"]').click()
+  const scores = page.locator('#cmp-direction-scores')
+  await scores.getByRole('button', { name: '添加方向评分' }).click()
+  await scores.getByRole('button', { name: '加入多空入场条件' }).click()
+  await page.locator('[data-strategy-step="4"]').click()
+  await expect(page.locator('#rule-sizing')).toContainText(/1 手约.*暂不可开仓/, { timeout: 15000 })
+  await page.locator('#factor-step-4 [data-rule-field="size"]').fill('50')
+  await expect(page.locator('#rule-sizing')).toContainText(/期初权益.*多头.*手.*空头.*手/, {
+    timeout: 15000,
+  })
   const saved = page.waitForResponse((r) => r.url().endsWith('/profiles/save'))
   await page.locator('#save-profile').click()
   expect((await saved).ok()).toBeTruthy()
-  const profile = (await (await page.request.get(base + '/api/desk/profiles')).json()).profiles.find(
-    (p: { name: string }) => p.name === '测试评分配置',
-  )
+  const profile = (
+    await (await page.request.get(base + '/api/desk/profiles')).json()
+  ).factor_profiles.find((p: { name: string }) => p.name === '测试评分配置')
   await replay(page, profile.id, '2026-10-01T00:00', '2026-10-04T00:00', 60)
   await page.locator('[data-report=evidence]').click()
   await expect(page.locator('.qx-inspector')).toContainText('开仓依据')
@@ -549,7 +557,7 @@ test('历史权益预设和手填只进入回测，已保存版本和草稿都�
   await expect(picks.nth(2)).toHaveAttribute('aria-pressed', 'true')
   await shot(page, 'history-capital')
   await budget.fill('0')
-  await page.locator('#strategy-date-replay').click()
+  await page.locator('#strategy-backtest').click()
   await expect(budget).toBeFocused()
   await budget.fill('37.25')
   await expect(page.locator('#history-equity [aria-pressed="true"]')).toHaveCount(0)
@@ -561,7 +569,7 @@ test('历史权益预设和手填只进入回测，已保存版本和草稿都�
     (r) =>
       r.url().endsWith('/desk/backtest') && r.postDataJSON().research_settings?.initial_usdt === 37.25,
   )
-  await page.locator('#strategy-date-replay').click()
+  await page.locator('#strategy-backtest').click()
   await expect(page.locator('#bt-capital')).toHaveValue('37.25')
   expect((await request).postDataJSON().research_settings.initial_usdt).toBe(37.25)
   await open()
@@ -571,7 +579,7 @@ test('历史权益预设和手填只进入回测，已保存版本和草稿都�
   await page.locator('#strategy-next').click()
   await page.locator('#history-equity [data-capital="100"]').click()
   const popup = page.waitForEvent('popup')
-  await page.locator('#strategy-date-replay').click()
+  await page.locator('#strategy-backtest').click()
   const draft = await popup
   await expect(draft.locator('#bt-capital')).toHaveValue('100')
   await draft.close()
@@ -718,7 +726,7 @@ test('ETH A1 无校准版可复制编辑、回测并按同一依据运行', asyn
   await expect(page.locator('#module-field-budget')).toHaveValue('3')
   await expect(page.locator('#stage-margin-pct')).toHaveValue('10')
   await expect(page.locator('#stage-cap')).toHaveValue('7500')
-  await expect(page.locator('#position-leverage')).toHaveValue('200')
+  await expect(page.locator('#stage-leverage')).toHaveValue('200')
   for (let step = 2; step <= 4; step++) await page.locator('#strategy-next').click()
   await page.locator('[data-risk-tab=stop]').click()
   await expect(page.locator('#stage-exit-method')).toHaveValue('bands')
@@ -1040,6 +1048,34 @@ test('启动前只核验所选过期账户，核验失败不提交任何任务',
         },
       })
   })
+  let reviews = 0
+  await page.route('**/api/desk/runner/review', async (route) => {
+    const body = route.request().postDataJSON()
+    expect(body.inspect_settings).toBe(true)
+    expect(body.targets.map((t: { account_id: string }) => t.account_id)).toEqual(['chosen'])
+    ++reviews
+    const latest = reviews === 2 ? 'single' : 'dual'
+    await route.fulfill({
+      json: {
+        review_id: 'checked-' + reviews,
+        checked_modes: { chosen: latest },
+        settings_changes:
+          latest === 'dual'
+            ? []
+            : [
+                {
+                  account_id: 'chosen',
+                  symbol: 'ETH_USDT',
+                  from: 'single',
+                  to: 'dual',
+                  margin: 'isolated',
+                  leverage: 200,
+                  current: [{ margin: 'isolated', leverage: 200 }],
+                },
+              ],
+      },
+    })
+  })
   await page.route('**/api/desk/runner/{prepare,batch}', async (route) => {
     submits++
     expect(route.request().url()).toContain('/runner/prepare')
@@ -1056,6 +1092,7 @@ test('启动前只核验所选过期账户，核验失败不提交任何任务',
   await expect(page.locator('#batch-feedback')).toContainText('核验失败')
   expect(checks).toBe(1)
   expect(submits).toBe(0)
+  expect(reviews).toBe(0)
   await expect(page.locator('#batch-ack')).toBeHidden()
   await page.locator('#batch-submit').click()
   await expect(page.locator('#batch-ack')).toBeVisible()
@@ -1065,6 +1102,17 @@ test('启动前只核验所选过期账户，核验失败不提交任何任务',
   await choice.check()
   await page.locator('#batch-submit').click()
   await expect(page.locator('#batch-ack')).toBeVisible()
+  expect(submits).toBe(2)
+  expect(reviews).toBe(2)
+  expect(checks).toBe(2)
+  await page.locator('#batch-ack').check()
+  await page.locator('#batch-submit').click()
+  const dialog = page.locator('#batch-position-dialog')
+  await expect(dialog).toBeVisible()
+  await expect(dialog).toContainText('单向持仓')
+  await expect(dialog).toContainText('双向持仓')
+  await page.locator('#batch-position-cancel').click()
+  await expect(dialog).toBeHidden()
   expect(submits).toBe(2)
   expect(checks).toBe(2)
   expect(errors).toEqual([])
@@ -1768,6 +1816,11 @@ test('实盘核对账户后无需输入文字，编辑预算使旧启动请求�
   await expect(page.locator('#batch-policy')).toContainText('实盘锁定')
   await expect(page.locator('#batch-submit')).toBeDisabled()
   await page.locator('#batch-close').click()
+  await page.route('**/api/desk/profiles', async (route) => {
+    const response = await route.fetch()
+    await new Promise((resolve) => setTimeout(resolve, 700))
+    await route.fulfill({ response })
+  })
   locked = false
   await page.reload()
   await open.click()
@@ -2231,6 +2284,7 @@ test('分仓副本可以启用第二次回踩并独立保存，不改变原模�
 })
 
 test('因子策略可以逐阶段添加校准组件，复用原来的复制与回测流程', async ({ page }) => {
+  test.setTimeout(95000)
   const errors = await register(page)
   await page.goto(base + '/#strategies')
   await page.locator('#profile-list [data-profile-id="A3-1"]').click()
@@ -2248,7 +2302,7 @@ test('因子策略可以逐阶段添加校准组件，复用原来的复制与�
   await page.locator('#cmp-routing .cmp-open').click()
   await page.locator('#cmp-routing').getByRole('button', { name: '＋ 添加规则' }).click()
   const first = page.locator('#cmp-routing details').first()
-  await first.locator('textarea').fill('rank < 0.4')
+  await first.locator('textarea').fill('(rank < 0.4) * (percentile <= 1)')
   await first.locator('[data-component-key=side]').fill('-raw')
   await page.locator('#cmp-confirmation .cmp-switch').click()
   await page.locator('#cmp-direction').scrollIntoViewIfNeeded()
@@ -2272,7 +2326,7 @@ test('因子策略可以逐阶段添加校准组件，复用原来的复制与�
       reference: 'BTC_USDT',
       basis: { cadence: 'daily' },
       direction: { fit: { window: { cadence: 'latest' } } },
-      rules: [{ when: 'rank < 0.4', set: { side: '-raw' } }],
+      rules: [{ when: '(rank < 0.4) * (percentile <= 1)', set: { side: '-raw' } }],
     },
     confirmation: { timeout: 300 },
     price: { kind: 'rolling' },
@@ -2325,5 +2379,336 @@ test('因子策略可以逐阶段添加校准组件，复用原来的复制与�
   await expect(page.locator('[data-risk-tab="exit"]')).toHaveAttribute('aria-pressed', 'true')
   await expect(page.locator('#cmp-recovery [data-component-key=cadence]')).toBeVisible()
   await fits(page)
+  await page.setViewportSize({ width: 1440, height: 960 })
+  await page.locator('#profile-list [data-profile-id="A3-1"]').click()
+  await page.locator('#copy-profile').click()
+  await page.locator('#p-id').fill('T-With-Dependencies')
+  await reuse.locator('.cmp-open').click()
+  await reuse.locator('[data-component-key=from]').selectOption('T-Components')
+  await reuse.locator('[data-component-key=stage]').selectOption('rules')
+  await copyStage.click()
+  await expect(reuse.locator('.cmp-reused')).toContainText('同时添加')
+  await expect(page.locator('#cmp-direction')).toHaveAttribute('data-enabled', 'true')
+  await expect(page.locator('#cmp-basis')).toHaveAttribute('data-enabled', 'true')
+  await expect(page.locator('#cmp-reference-market')).toContainText('BTC_USDT')
+  await expect(page.locator('#cmp-price')).toHaveAttribute('data-enabled', 'false')
+  await reuse.getByRole('button', { name: '撤销复制' }).click()
+  await expect(page.locator('#cmp-direction')).toHaveAttribute('data-enabled', 'false')
+  await expect(page.locator('#cmp-reference-market')).toHaveAttribute('data-enabled', 'false')
+  await page.locator('[data-strategy-step="3"]').click()
+  await page.locator('#cmp-direction .cmp-switch').click()
+  await copyStage.click()
+  await expect(reuse.locator('.cmp-reused')).toContainText('与来源不同')
+  await expect(page.locator('#cmp-direction [data-component-key=cadence]')).toHaveValue('monthly')
+  await expect(page.locator('#cmp-basis')).toHaveAttribute('data-enabled', 'false')
+  await page.locator('#cmp-direction .cmp-switch').click()
+  await copyStage.click()
+  await page.locator('[data-strategy-step="1"]').click()
+  await page.locator('#p-name').fill('复制后修改')
+  await reuse.getByRole('button', { name: '撤销复制' }).click()
+  await expect(reuse.locator('.cmp-reused')).toContainText('保留最新修改')
+  await expect(page.locator('#p-name')).toHaveValue('复制后修改')
+  await page.locator('#save-profile').click()
+  await expect(page.locator('#profile-message')).toContainText('已保存')
+  const final = await (await page.request.get(base + '/api/desk/profiles')).json()
+  const result = final.factor_profiles.find((p: { id: string }) => p.id === 'T-With-Dependencies')
+  expect(result.components.screen).toEqual(find('T-Components').components.screen)
+  expect(result.components.recovery).toBeUndefined()
+  expect(result.components.price).toBeUndefined()
+  expect(errors).toEqual([])
+})
+
+test('统一组件库能组合不同来源的条件和评分，重名指标自动改引用且可撤销', async ({ page }) => {
+  test.setTimeout(90000)
+  const errors = await register(page)
+  await page.goto(base + '/#strategies')
+  const catalog = async () => (await page.request.get(base + '/api/desk/profiles')).json()
+  const initial = await catalog()
+  const get = (c: typeof initial, id: string) =>
+    [...c.factor_profiles, ...c.managed_profiles, ...c.profiles].find((p) => p.id === id)
+  const a3 = get(initial, 'A3-1'),
+    scored = get(initial, 'ETH-A1')
+  expect(scored.rules.scores.direction.components[0].output).toBe('ut_signal')
+  await page.locator('#profile-list [data-profile-id="A3-1"]').click()
+  await page.locator('#copy-profile').click()
+  await page.locator('#p-name').fill('信号混合测试')
+  await page.locator('#p-id').fill('T-Recipe')
+  const reuse = page.locator('#cmp-reuse')
+  await reuse.locator('.cmp-open').click()
+  const choose = async (part: string, mode?: string) => {
+    await reuse.locator('[data-component-key=from]').selectOption('ETH-A1')
+    await reuse.locator('[data-component-key=stage]').selectOption('part-' + part)
+    if (mode) await reuse.locator('[data-component-key=mode]').selectOption(mode)
+    await reuse.getByRole('button', { name: '复制到草稿' }).click()
+    await expect(reuse.locator('.cmp-reused')).toContainText('已复制到草稿')
+    await expect(page.locator('#p-id')).toHaveValue('T-Recipe')
+  }
+  await choose('entry', 'any')
+  await reuse.getByRole('button', { name: '撤销复制' }).click()
+  await expect(page.locator('#cmp-direction-scores')).toHaveAttribute('data-enabled', 'false')
+  await choose('entry', 'all')
+  await choose('entry', 'all')
+  await choose('market', 'any')
+  await shot(page, 'recipe-combine')
+  await page.setViewportSize({ width: 390, height: 844 })
+  await fits(page)
+  await shot(page, 'recipe-combine-mobile')
+  await reuse.getByRole('button', { name: '查看配置' }).click()
+  await expect(page.locator('#strategy-step-2')).toBeVisible()
+  await page.setViewportSize({ width: 1440, height: 960 })
+  await reuse.locator('.cmp-open').click()
+  await reuse.locator('.cmp-jump').selectOption('part-direction')
+  await expect(page.locator('#cmp-direction-scores > .cmp-top .cmp-open')).toHaveAttribute(
+    'aria-expanded',
+    'true',
+  )
+  await page.locator('#cmp-direction-scores-0 .cmp-open').click()
+  await expect(page.locator('#cmp-direction-scores-0 [data-component-key=output]')).toHaveValue(
+    'ut_signal_2',
+  )
+  await shot(page, 'recipe-signal')
+  await page.locator('[data-strategy-step="4"]').click()
+  await page.locator('[data-risk-tab=allocation]').click()
+  await page.getByRole('button', { name: '添加预留回踩追加' }).click()
+  await page
+    .locator('#cmp-pullback')
+    .getByRole('button', { name: /添加第二档/ })
+    .click()
+  await page.locator('#cmp-pullback [data-component-key=deep_pullback_pct]').fill('3')
+  await shot(page, 'recipe-add')
+  await page.locator('[data-risk-tab=exit]').click()
+  await page.locator('#cmp-reductions .cmp-open').click()
+  await page
+    .locator('#cmp-reductions')
+    .getByRole('button', { name: /添加减仓阶段/ })
+    .click()
+  await page.locator('#save-profile').click()
+  await expect(page.locator('#profile-message')).toContainText('已保存')
+  const after = await catalog()
+  const recipe = get(after, 'T-Recipe')
+  expect(get(after, 'ETH-A1')).toEqual(scored)
+  expect(get(after, 'A3-1')).toEqual(a3)
+  expect(recipe.execution_modules).toBeUndefined()
+  expect(recipe.rules.scores.direction.components[0].output).toBe('ut_signal_2')
+  expect(recipe.rules.indicator_library).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ id: 'ut_signal', expression: 'UTCROSS(ut_trail, 1)' }),
+      expect.objectContaining({ id: 'ut_signal_2', expression: 'UTCROSS(ut_trail_2, 1)' }),
+      expect.objectContaining({ id: 'ut_trail_2', expression: 'UTTRAIL(1, 6)' }),
+    ]),
+  )
+  expect(recipe.rules.indicator_library.length).toBe(a3.rules.indicator_library.length + 4)
+  expect(recipe.rules.groups.long).toMatchObject({
+    mode: 'all',
+    rows: [...a3.rules.groups.long.rows, { formula: 'direction > 0', weight: 1 }],
+  })
+  expect(recipe.rules.groups.market.mode).toBe('any')
+  expect(recipe.rules.allocation.deep_pullback_pct).toBe(3)
+  expect(recipe.rules.max_adds).toBe(2)
+  expect(recipe.rules.reductions).toEqual([{ when: 'gain > 1', pct: 25 }])
+  expect(recipe.rules.leverage).toBe(a3.rules.leverage)
+  expect(recipe.rules.risk).toEqual(a3.rules.risk)
+  await replay(page, recipe.id, '2026-10-01T00:00', '2026-10-04T00:00', 60)
+  expect(errors).toEqual([])
+})
+
+test('相同配置只显示一项，切换原 ID 编辑后按实际执行条件重新分组', async ({ page }) => {
+  const errors = await register(page)
+  await page.goto(base + '/#strategies')
+  const cards = page.locator('#profile-list [data-profile-id]')
+  await expect(page.locator('[data-profile-id="A3-1"]')).toBeVisible()
+  const n = await cards.count()
+  await page.locator('#profile-list [data-profile-id="A3-1"]').click()
+  await page.locator('#copy-profile').click()
+  await page.locator('#p-id').fill('T-Identical')
+  await page.locator('#save-profile').click()
+  await expect(page.locator('#profile-message')).toContainText('已保存')
+  await expect(cards).toHaveCount(n)
+  const copies = page.locator('#profile-variants')
+  await expect(copies).toHaveValue('T-Identical')
+  await copies.selectOption('A3-1')
+  await expect(page.locator('#p-id')).toHaveValue('A3-1')
+  await copies.selectOption('T-Identical')
+  await page.locator('[data-strategy-step="4"]').click()
+  await page.locator('#contract-margin-mode').selectOption('crossed')
+  await page.locator('#save-profile').click()
+  await expect(page.locator('#profile-message')).toContainText('已保存')
+  await expect(cards).toHaveCount(n + 1)
+  await expect(copies).toBeHidden()
+  const c = await (await page.request.get(base + '/api/desk/profiles')).json()
+  expect(c.factor_profiles.find((p: { id: string }) => p.id === 'A3-1').margin_mode).toBeUndefined()
+  expect(c.factor_profiles.find((p: { id: string }) => p.id === 'T-Identical').margin_mode).toBe(
+    'crossed',
+  )
+  expect(errors).toEqual([])
+})
+
+test('旧版评分导出导入后使用统一配置，在同一 ID 切换执行方式并回测', async ({ page }) => {
+  test.setTimeout(95000)
+  const errors = await register(page)
+  await page.goto(base + '/#strategies')
+  const catalog = async (query = '') =>
+    (await page.request.get(base + '/api/desk/profiles' + query)).json()
+  const get = (c: Awaited<ReturnType<typeof catalog>>, id: string) =>
+    [...c.factor_profiles, ...c.managed_profiles, ...c.profiles].find((p) => p.id === id)
+  const historical = get(await catalog('?revision=0'), 'ETH-A1')
+  expect(historical.score_only).toBe(true)
+  const { id, name, decision_rules, ...model } = historical
+  const legacy = {
+    format: 'gatequant.profile.v1',
+    profile: { id, name, rules: { format: 'gatequant.decisions.v1', model, ...decision_rules } },
+  }
+  const source = get(await catalog(), id)
+  await page.locator('#import-profile').click()
+  await page.locator('#import-text').fill(JSON.stringify(legacy))
+  await page.locator('#import-parse').click()
+  await expect(page.locator('#import-kind')).toContainText('联动分仓')
+  await page.locator('#import-id').fill('T-Old-Recipe')
+  await page.locator('#import-name').fill('旧版导出导入测试')
+  await page.locator('#import-save').click()
+  await expect(page.locator('#import-dialog')).toBeHidden()
+  await expect(page.locator('#p-id')).toHaveValue('T-Old-Recipe')
+  const saved = get(await catalog(), 'T-Old-Recipe')
+  expect(saved.rules).toEqual(source.rules)
+  expect(saved.execution_modules).toEqual(source.execution_modules)
+  expect(saved.score_only).toBeUndefined()
+  await expect(page.locator('#profile-variants')).toHaveValue('T-Old-Recipe')
+  const jump = page.locator('#cmp-reuse .cmp-jump')
+  await jump.selectOption('part-warmup')
+  await expect(page.locator('details[data-section=warmup]')).toHaveAttribute('open', '')
+  await jump.selectOption('part-indicators')
+  await expect(page.locator('details[data-section=factors]')).toHaveAttribute('open', '')
+  await jump.selectOption('part-short')
+  await expect(page.locator('[data-rule-group=short][data-depth="0"]')).toBeVisible()
+  await jump.selectOption('part-linked_market')
+  await expect(page.locator('#module-market')).toBeVisible()
+  await jump.selectOption('part-linked')
+  await expect(page.locator('#execution-family')).toHaveValue('stage')
+  await page.locator('#execution-family').selectOption('native')
+  await expect(page.locator('#execution-family')).toHaveValue('native')
+  await page.locator('#save-profile').click()
+  await expect(page.locator('#profile-message')).toContainText('已保存')
+  const current = await catalog(),
+    updated = get(current, 'T-Old-Recipe')
+  expect(updated.execution_modules).toBeUndefined()
+  expect(updated.rules.groups).toEqual(source.rules.groups)
+  expect(updated.rules.scores).toEqual(source.rules.scores)
+  expect(get(current, id)).toEqual(source)
+  expect(get(await catalog('?revision=0'), id)).toEqual(historical)
+  await replay(page, updated.id, '2026-10-01T00:00', '2026-10-04T00:00', 60)
+  expect(errors).toEqual([])
+})
+
+test('持仓已匹配时只确认保证金或杠杆差异，多平台全仓显示实际影响范围', async ({ page }) => {
+  const errors = await register(page)
+  await page.goto(base + '/#strategies')
+  await page.locator('#profile-list [data-profile-id="A3-1"]').click()
+  await page.locator('[data-strategy-step="4"]').click()
+  await page.locator('#contract-margin-mode').selectOption('crossed')
+  await page.locator('#save-profile').click()
+  await expect(page.locator('#profile-message')).toContainText('已保存')
+  const accounts = ['bitget', 'okx', 'gate'].map((exchange, i) => ({
+    exchange,
+    id: 'qa-' + exchange,
+    label: ['双向账户', '标的账户', '无需变更'][i],
+    environment: 'demo',
+    revision: 7,
+    snapshot: {
+      checked_at: Math.floor(Date.now() / 1000),
+      mode: 'dual',
+      equity: 1000,
+      available: 980,
+      unrealized: 0,
+      positions: [],
+    },
+  }))
+  const jobs = accounts.map(({ id, revision, exchange }) => ({
+    account_id: id,
+    revision,
+    job_id: 'direct-' + id,
+    exchange,
+  }))
+  const requests: unknown[] = []
+  let changes: unknown[] = []
+  await page.route('**/api/desk/runners**', async (route) => {
+    const response = await route.fetch()
+    return route.fulfill({ response, json: { ...(await response.json()), accounts } })
+  })
+  await page.route('**/api/desk/runner/prepare', (route) => {
+    const input = route.request().postDataJSON()
+    expect(input.direct.strategy_id).toBe('A3-1')
+    expect(input.review_position_changes).toBeUndefined()
+    expect(input.targets).toHaveLength(3)
+    changes = input.targets
+      .filter((a: { account_id: string }) => a.account_id !== 'qa-gate')
+      .map((a: { account_id: string; leverage: number }) => ({
+        account_id: a.account_id,
+        symbol: input.direct.symbol,
+        from: 'dual',
+        to: 'dual',
+        margin: 'crossed',
+        leverage: a.leverage,
+        current:
+          a.account_id === 'qa-bitget'
+            ? [
+                { margin: 'isolated', leverage: 12 },
+                { margin: 'isolated', leverage: 16 },
+              ]
+            : [{ margin: 'crossed', leverage: 3 }],
+      }))
+    return route.fulfill({ json: jobs })
+  })
+  await page.route('**/api/desk/runner/review', (route) => {
+    const input = route.request().postDataJSON()
+    expect(input.inspect_settings).toBe(true)
+    expect(input.targets.every((t: { position_change?: unknown }) => !t.position_change)).toBe(true)
+    return route.fulfill({
+      json: {
+        review_id: 'owner-settings',
+        checked_modes: Object.fromEntries(accounts.map((a) => [a.id, 'dual'])),
+        settings_changes: changes,
+      },
+    })
+  })
+  await page.route('**/api/desk/runner/batch', (route) => {
+    requests.push(route.request().postDataJSON())
+    return route.fulfill({ status: 422, json: { error: '已截获授权' } })
+  })
+  await page.reload()
+  await page.goto(base + '/#overview')
+  await page.locator('.account-status .wallet-play').first().click()
+  await page.locator('#batch-strategy').selectOption('A3-1')
+  for (const a of accounts)
+    await page.locator('#batch-targets input[data-account="' + a.id + '"]').check()
+  const submit = page.locator('#batch-submit'),
+    ack = page.locator('#batch-ack'),
+    dialog = page.locator('#batch-position-dialog')
+  await submit.click()
+  await expect(page.locator('#batch-plan')).toContainText('全仓')
+  await ack.check()
+  await submit.click()
+  await expect(dialog).toContainText('启动 3 户，调整 2 户')
+  await expect(dialog).not.toContainText('无需变更')
+  await expect(dialog).not.toContainText('双向持仓')
+  await expect(dialog).toContainText('同一标的')
+  await expect(dialog).toContainText('12× / 16×')
+  await expect(dialog).toContainText('逐仓')
+  await expect(dialog).toContainText('全仓')
+  await expect(dialog.getByText('全仓共享账户保证金', { exact: false })).toHaveCount(1)
+  await shot(page, 'crossed-review')
+  await page.setViewportSize({ width: 375, height: 750 })
+  await fits(page)
+  await expect(page.locator('#batch-position-accept')).toBeInViewport()
+  await shot(page, 'crossed-review-mobile')
+  await page.locator('#batch-position-cancel').click()
+  await expect(ack).not.toBeChecked()
+  expect(requests).toEqual([])
+  await ack.check()
+  await submit.click()
+  await page.locator('#batch-position-accept').click()
+  await expect(page.locator('#batch-feedback')).toContainText('已截获授权')
+  expect(requests).toHaveLength(1)
+  expect(requests[0]).toMatchObject({ review_id: 'owner-settings', confirm_settings: changes })
+  expect(requests[0]).not.toHaveProperty('confirm_position_changes')
   expect(errors).toEqual([])
 })

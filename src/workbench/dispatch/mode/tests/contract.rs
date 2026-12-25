@@ -6,6 +6,12 @@ use std::sync::Mutex;
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Scenario {
     Change,
+    MarginOnly,
+    SingleMargin,
+    BadMarginReply,
+    LeverageOnly,
+    Cross,
+    OneLeg,
     Both,
     Ready,
     NoGrant,
@@ -32,8 +38,9 @@ impl Book {
         let lev = self.lever;
         let isolated = self.isolated;
         let dual = self.dual;
+        let cross = case == Scenario::Cross;
         let leg = |i: usize| json!({"contract":name,"mode":if dual {["dual_long","dual_short"][i]}else{"single"},"lever":lev[i].to_string(),"pos_margin_mode":if isolated{"isolated"}else{"cross"}});
-        let okx = |i: usize| json!({"instId":name,"mgnMode":"isolated","posSide":if dual{["long","short"][i]}else{"net"},"lever":lev[i].to_string()});
+        let okx = |i: usize| json!({"instId":name,"mgnMode":if cross{"cross"}else{"isolated"},"posSide":if dual&&!cross{["long","short"][i]}else{"net"},"lever":lev[i].to_string()});
         let data = if req.method() == "POST" {
             self.posts.push(path.into());
             if case == Scenario::Lost {
@@ -51,14 +58,30 @@ impl Book {
                     self.dual = true;
                     return reply(req, venue, true, Case::Switch, &AtomicUsize::new(0));
                 }
-                "/api/v4/futures/usdt/positions/cross_mode" => {
-                    assert_eq!(parsed(), json!({"contract":name,"mode":"ISOLATED"}));
-                    self.isolated = true;
-                    json!({"contract":name})
+                "/api/v4/futures/usdt/positions/cross_mode"
+                | "/api/v4/futures/usdt/dual_comp/positions/cross_mode" => {
+                    assert_eq!(path.contains("/dual_comp/"), dual);
+                    assert_eq!(
+                        parsed(),
+                        json!({"contract":name,"mode":if cross{"CROSS"}else{"ISOLATED"}})
+                    );
+                    self.isolated = !cross;
+                    let row = json!({"contract":name,"pos_margin_mode": if cross{"cross"}else{"isolated"}});
+                    if case == Scenario::BadMarginReply {
+                        json!([row,{"contract":"WRONG_USDT"}])
+                    } else if dual {
+                        json!([row, row])
+                    } else {
+                        row
+                    }
                 }
                 "/api/v4/futures/usdt/positions/ETH_USDT/set_leverage" => {
-                    assert!(self.isolated && bytes.is_empty());
-                    assert!(query.starts_with("leverage=8&margin_mode=isolated"));
+                    assert!(self.isolated != cross && bytes.is_empty());
+                    assert!(query.starts_with(if cross {
+                        "leverage=8&margin_mode=cross"
+                    } else {
+                        "leverage=8&margin_mode=isolated"
+                    }));
                     let side = usize::from(query.ends_with("dual_short"));
                     if dual {
                         assert!(query.contains("dual_side=dual_"));
@@ -72,32 +95,44 @@ impl Book {
                     let body = parsed();
                     let side = usize::from(body["posSide"] == "short");
                     assert_eq!(body["symbol"], name);
-                    assert_eq!(body["marginMode"], "isolated");
+                    assert_eq!(
+                        body["marginMode"],
+                        if cross { "crossed" } else { "isolated" }
+                    );
                     assert_eq!(body["leverage"], "8");
-                    self.isolated = true;
-                    self.lever[side] = 8;
+                    self.isolated = !cross;
+                    if cross {
+                        assert!(body.get("posSide").is_none());
+                        self.lever = [8, 8];
+                    } else {
+                        self.lever[side] = 8;
+                    }
                     json!("success")
                 }
                 "/api/v5/account/set-leverage" => {
                     let body = parsed();
                     let side = usize::from(body["posSide"] == "short");
                     assert_eq!(body["instId"], name);
-                    assert_eq!(body["mgnMode"], "isolated");
+                    assert_eq!(body["mgnMode"], if cross { "cross" } else { "isolated" });
+                    if cross {
+                        assert!(body.get("posSide").is_none());
+                    }
                     assert_eq!(body["lever"], "8");
                     self.lever[side] = 8;
                     json!([body])
                 }
                 "/fapi/v1/marginType" => {
-                    assert!(
-                        std::str::from_utf8(bytes)?
-                            .starts_with("marginType=ISOLATED&symbol=ETHUSDT&")
-                    );
-                    self.isolated = true;
+                    assert!(std::str::from_utf8(bytes)?.starts_with(if cross {
+                        "marginType=CROSSED&symbol=ETHUSDT&"
+                    } else {
+                        "marginType=ISOLATED&symbol=ETHUSDT&"
+                    }));
+                    self.isolated = !cross;
                     json!({"code":200})
                 }
                 "/fapi/v1/leverage" => {
                     assert!(
-                        self.isolated
+                        self.isolated != cross
                             && std::str::from_utf8(bytes)?
                                 .starts_with("leverage=8&symbol=ETHUSDT&")
                     );
@@ -121,7 +156,12 @@ impl Book {
                     json!({"uid":421,"holdMode":if dual{"hedge_mode"}else{"one_way_mode"},"symbolConfigList":[{"symbol":name,"category":"USDT-FUTURES","marginMode":if isolated{"isolated"}else{"crossed"},"leverage":if dual{json!(lev)}else{json!(lev[0])}}]})
                 }
                 "/api/v5/account/leverage-info" => {
-                    if dual {
+                    assert!(query.contains(if cross {
+                        "mgnMode=cross"
+                    } else {
+                        "mgnMode=isolated"
+                    }));
+                    if dual && !cross {
                         json!([okx(1), okx(0)])
                     } else {
                         json!([okx(0)])
@@ -161,15 +201,23 @@ async fn check(venue: Venue, case: Scenario) -> Result<()> {
             },
         },
     )?;
-    api.use_margin(&json!({"margin_mode":"isolated"}))?;
+    api.use_margin(&json!({"margin_mode":if case==Scenario::Cross{"crossed"}else{"isolated"}}))?;
     let both = case == Scenario::Both;
+    let dual = case != Scenario::SingleMargin;
     let book = Arc::new(Mutex::new(Book {
-        dual: !both,
-        isolated: case != Scenario::Change && !both,
-        lever: if case == Scenario::Ready {
-            [8, 8]
-        } else {
-            [3, 5]
+        dual: dual && !both,
+        isolated: !matches!(
+            case,
+            Scenario::Change
+                | Scenario::Both
+                | Scenario::MarginOnly
+                | Scenario::SingleMargin
+                | Scenario::BadMarginReply
+        ),
+        lever: match case {
+            Scenario::Ready | Scenario::MarginOnly | Scenario::SingleMargin => [8, 8],
+            Scenario::OneLeg => [8, 5],
+            _ => [3, 5],
         },
         posts: vec![],
     }));
@@ -201,7 +249,7 @@ async fn check(venue: Venue, case: Scenario) -> Result<()> {
     let task = sqlx::query_as("SELECT * FROM desk_tasks WHERE id='t'")
         .fetch_one(&db.app)
         .await?;
-    let to = PositionMode::Dual;
+    let to = PositionMode::required(dual);
     if both {
         sqlx::query(
             "INSERT INTO desk_mode_switches(task_id,from_mode,to_mode) VALUES('t','single','dual')",
@@ -211,7 +259,13 @@ async fn check(venue: Venue, case: Scenario) -> Result<()> {
     }
     if !matches!(case, Scenario::NoGrant | Scenario::OverLimit) {
         let proposal = api
-            .adjustment("a", "ETH_USDT", PositionMode::required(!both), to, 8)
+            .adjustment(
+                "a",
+                "ETH_USDT",
+                PositionMode::required(dual && !both),
+                to,
+                8,
+            )
             .await?;
         assert_eq!(proposal.is_none(), case == Scenario::Ready);
         if let Some(change) = proposal {
@@ -239,7 +293,17 @@ async fn check(venue: Venue, case: Scenario) -> Result<()> {
     let result = runner.prepare_settings("ETH_USDT", to, 8, 10.).await;
     assert_eq!(
         result.is_ok(),
-        matches!(case, Scenario::Change | Scenario::Both | Scenario::Ready),
+        matches!(
+            case,
+            Scenario::Change
+                | Scenario::Both
+                | Scenario::Ready
+                | Scenario::Cross
+                | Scenario::SingleMargin
+                | Scenario::OneLeg
+                | Scenario::LeverageOnly
+                | Scenario::MarginOnly
+        ),
         "{case:?} {venue:?}: {result:?}"
     );
     if matches!(case, Scenario::Lost | Scenario::Stale) {
@@ -260,6 +324,23 @@ async fn check(venue: Venue, case: Scenario) -> Result<()> {
             );
             runner.api.verify_leverage("ETH_USDT", 8, to).await?;
         }
+        Scenario::LeverageOnly => {
+            assert_eq!(writes.len(), if venue == Venue::Binance { 1 } else { 2 })
+        }
+        Scenario::OneLeg | Scenario::BadMarginReply | Scenario::SingleMargin => {
+            assert_eq!(writes.len(), 1)
+        }
+        Scenario::MarginOnly => {
+            assert_eq!(writes.len(), if venue == Venue::Bitget { 2 } else { 1 })
+        }
+        Scenario::Cross => assert_eq!(
+            writes.len(),
+            match venue {
+                Venue::Gate => 3,
+                Venue::Binance => 2,
+                Venue::Bitget | Venue::Okx => 1,
+            }
+        ),
         Scenario::Stale => assert_eq!(writes.len(), 2),
         Scenario::Lost => assert_eq!(writes.len(), 1),
         _ => assert!(writes.is_empty(), "{case:?} {writes:?}"),
@@ -280,6 +361,8 @@ async fn flat_verified_accounts_require_exact_contract_approval_and_readback() -
         for case in [
             Scenario::Change,
             Scenario::Both,
+            Scenario::LeverageOnly,
+            Scenario::Cross,
             Scenario::Ready,
             Scenario::NoGrant,
             Scenario::Drift,
@@ -287,7 +370,16 @@ async fn flat_verified_accounts_require_exact_contract_approval_and_readback() -
             check(venue, case).await?;
         }
     }
+    // OKX scopes leverage per requested margin mode, with no separate toggle.
+    for venue in [Venue::Gate, Venue::Bitget, Venue::Binance] {
+        check(venue, Scenario::MarginOnly).await?;
+    }
+    for venue in [Venue::Gate, Venue::Okx] {
+        check(venue, Scenario::OneLeg).await?;
+    }
     for case in [
+        Scenario::SingleMargin,
+        Scenario::BadMarginReply,
         Scenario::Expired,
         Scenario::Lost,
         Scenario::Stale,

@@ -23,12 +23,12 @@ const PositionSizing=(()=>{
     kelly:"按预测净胜率、净盈亏比与凯利系数分配预算。仅影响仓位，不改变止盈止损。预期优势非正时跳过。",
     fixed:"按目标合约价值计算数量，仍受可开额度及风控上限约束。",
     margin:"以可用保证金和权益中较小的一项乘以预算比例，再按合约杠杆计算仓位。",
-    expression:"公式返回可开数量百分比。可用 price、entry、side、capacity（币）。",
+    expression:"公式返回可开数量百分比。可用 equity、price、mark、entry、side、capacity、adds 和已配置的因子。",
     settled:"在线使用同账户、同合约、原执行策略的结算记录。回测只用区间内已平仓的参考交易。样本不足时跳过开仓。"
   };
   const families={
     score:{title:"评分策略",native:["kelly","fixed"]},
-    formula:{title:"公式策略",native:["ratio","expression"]},
+    formula:{title:"基础执行",native:["ratio","expression"]},
     stage:{title:"分仓计划",native:["cap","margin"]},
     band:{title:"布林策略",native:["budget","loss","settled"]},
     template:{title:"历史模板",native:["template"]}
@@ -60,7 +60,7 @@ const PositionSizing=(()=>{
     if(!sizing||!Object.hasOwn(detail,sizing.method))return "";
     return methods[sizing.method].title+" · "+detail[sizing.method]();
   }
-  const routes={stage:"通用分仓",calibrated:"历史校准分仓"};
+  const routes={stage:"联动分仓",calibrated:"历史校准分仓"};
   const routeTitle=edit=>routes[edit.route]||families[edit.family].title;
   const literal=value=>typeof value==="string"&&/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(value.trim())&&+value>0&&+value<=100;
   function create(profile){
@@ -853,7 +853,10 @@ function openingEstimate(limit,warning=""){
     return label+budget.lots+" 手 · "+fmt(budget.notional,3)+" USDT"+stop;
   };
   const inputs=QuantDesk.platform(limit.instrument.exchange)+" · "+limit.symbol+" · 期初权益 "+fmt(limit.capital,3)+" USDT · "+limit.leverage+"×";
-  return inputs+"。按期初空仓和已收盘价格试算，未判断入场信号。"+[side("多头 ",limit.long),side("空头 ",limit.short)].join("　/　");
+  const unit=limit.lot_notional??limit.price*limit.instrument.lot_size*limit.instrument.contract_size;
+  const step=numeric(unit)?" · 1 手约 "+fmt(unit,5)+" USDT":"";
+  const hint=!limit.long&&!limit.short?"。请检查可开金额能否覆盖 1 手、所需行情和风控条件。":"";
+  return inputs+step+"。按期初空仓和已收盘价格试算，未判断入场信号。"+[side("多头 ",limit.long),side("空头 ",limit.short)].join("　/　")+hint;
 }
 
 const draftSizingRead={key:null,flight:null};

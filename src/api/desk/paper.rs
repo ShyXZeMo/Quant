@@ -58,8 +58,10 @@ pub(super) async fn review(
         return Err(anyhow::anyhow!("请重新核对启动参数").into());
     }
     if input.inspect_settings {
-        let (id, adjustments) = Review::inspect(&db, &user.access, session, &input.targets).await?;
-        return Ok(Json(json!({"review_id":id,"settings_changes":adjustments})));
+        let review = Review::inspect(&db, &user.access, session, &input.targets).await?;
+        return Ok(Json(
+            serde_json::to_value(review).map_err(anyhow::Error::from)?,
+        ));
     }
     let id = Review::issue(&db, &user.access, session, &input.targets).await?;
     Ok(Json(json!({"review_id":id})))

@@ -345,9 +345,9 @@ pub fn translate(p: &Value, symbol: &str, leverage: Option<u16>) -> Result<Impor
             .map(|v| -> Result<_> { parse::<crate::strategy::events::FactorConfig>(v)?.compile() })
             .transpose()?,
         scores: Some(Scores {
-            direction,
+            direction: Some(direction),
             regime: Some(regime),
-            atr,
+            atr: Some(atr),
         }),
         execution: None,
         percentage_budget: false,

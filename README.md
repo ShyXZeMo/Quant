@@ -4,6 +4,12 @@
 
 [下载稳定版](https://github.com/ShyXZeMo/Quant/releases/latest) · [工作台](docs/workbench.md) · [安装与备份](docs/operations.md) · [软件更新](docs/updates.md) · [MCP 服务](docs/mcp-setup.md)
 
+## 0.3.21
+
+- 策略工作台统一使用五步配置。用「定位模块」直接进入设置，从内置或已保存的策略中复用指标、信号、仓位、追加、退出和风控。相同执行配置合并显示，原 ID 和历史记录保留。[组装与复用](docs/components.md)
+- 从网页启动交易所模拟盘或实盘时，逐户核对持仓模式、合约保证金模式和本次杠杆。存在差异时，弹窗列出变更。点「修改并启动」后，执行器调整并回读，核对通过才运行。[操作与限制](docs/workbench.md#启动时核对交易所设置)
+- 升级需更新服务端、执行端和网页。历史回测使用当时的策略快照，保存和回测不会写入交易所。
+
 ## 0.3.19
 
 - 在工作台的市场、信号、仓位和退出阶段添加可复用的校准组件。可以从另一条策略只复制一个阶段，保留当前策略的指标和基础条件。
@@ -18,7 +24,7 @@
 ## 0.3.17
 
 - 网页启动交易所策略时，单向、双向持仓不一致的账户会标出切换方向。核对后只列出需要切换的账户，所有者确认后按策略要求修改账户。取消保留本次输入，整批不启动。
-- 支持 Gate、Bitget、OKX 和 Binance 已支持的合约账户。切换前检查仓位、挂单和资金，切换后重新核验。不会自动平仓、撤单或修改策略。停止任务后保留变更。[切换范围与限制](docs/workbench.md#启动时切换持仓模式)
+- 支持 Gate、Bitget、OKX 和 Binance 已支持的合约账户。切换前检查仓位、挂单和资金，切换后重新核验。不会自动平仓、撤单或修改策略。停止任务后保留变更。[切换范围与限制](docs/workbench.md#启动时核对交易所设置)
 
 ## 0.3.16
 
@@ -30,7 +36,7 @@
 ## 0.3.15
 
 - 在启动窗口逐户显示 Gate、Bitget、OKX 的合约杠杆范围。只标出已选账户中超限的参数，调整当次杠杆不会改写原策略。
-- 在「策略工作台 → 仓位与风控 → 仓位预算」为 Bitget 选择逐仓或全仓。启动交易所任务时按需同步该合约的保证金模式和本次杠杆，回读一致才开始运行。旧配置默认逐仓。全仓可动用共享保证金，停止后不会恢复原设置。[使用说明](docs/workbench.md#bitget-保证金模式)
+- 在「策略工作台 → 仓位与风控 → 仓位预算」为 Bitget 选择逐仓或全仓。0.3.21 起，网页会先列出需修改的设置，经确认调整并回读一致后再运行。旧配置默认逐仓。全仓可动用共享保证金，停止后不会恢复原设置。[使用说明](docs/workbench.md#bitget-保证金模式)
 - 同一账户、策略和交易对重试后，列表收起旧异常。可移除已暂停或无委托记录的异常任务，保留原始账本。切换策略时账户顺序和列表位置保持稳定。
 - 网页和插件共用服务端检查。整批参数通过后才生成启动记录，执行前还会核对账户的实际设置。Binance 以账户档位为准。
 
@@ -98,7 +104,7 @@ cargo run --locked -- --data ./local/data web
 
 - 在 Windows 的开发环境运行 `powershell -File tools/build-windows.ps1`，或在 Linux 运行 `sh tools/build-linux.sh`。
 - 已构建时可执行 `python tools/notices.py` 和 `python tools/package.py windows` 或 `python tools/package.py linux`。运行 `python tools/package.py source` 可单独打包源码。打包工具只拷贝发布清单的资源。
-- 验证解压后的安装包可用 `python tools/smoke.py dist/QuantXZeMo-Windows-x64-v0.3.19`，Linux 换成对应目录。
+- 验证解压后的安装包可用 `python tools/smoke.py dist/QuantXZeMo-Windows-x64-v0.3.21`，Linux 换成对应目录。
 - [代码分层与扩展](docs/architecture.md) 说明从哪里添加函数、行情或新执行能力。依赖信息和随附声明见 `THIRD_PARTY_NOTICES.txt`。
 
 ### 兼容范围

@@ -34,10 +34,12 @@ fn brief(p: &Value) -> Value {
     let rules = &p["rules"];
     let kind = if crate::workbench::calibrated::selected(p) {
         "calibrated_replay"
-    } else if rules.is_object() {
-        "factor"
+    } else if crate::workbench::calibration::selected(p) {
+        "precision_replay"
     } else if p["execution_modules"].is_object() {
         "staged"
+    } else if rules.is_object() {
+        "factor"
     } else {
         "score"
     };
@@ -47,6 +49,7 @@ pub(super) async fn list(ctx: &Context<'_>, q: Search) -> Result<Value> {
     let c = Catalog::load(ctx.db, ctx.access(), None).await?;
     let query = q.filter.unwrap_or_default().to_lowercase();
     let mut rows = Vec::new();
+    let aliases = c.equivalents();
     for p in c
         .factor_profiles
         .iter()
@@ -54,6 +57,7 @@ pub(super) async fn list(ctx: &Context<'_>, q: Search) -> Result<Value> {
         .chain(&c.profiles)
     {
         if p["id"] == "baseline"
+            || (query.is_empty() && p["id"].as_str().is_some_and(|id| aliases.contains_key(id)))
             || p["a1_full"].is_object()
             || (p["execution_modules"].is_object() && p["execution_modules"]["context"].is_null())
         {
@@ -70,7 +74,7 @@ pub(super) async fn list(ctx: &Context<'_>, q: Search) -> Result<Value> {
     }
     Ok(
         json!({"revision":c.revision,"active":c.active["id"],"total":rows.len(),"offset":q.offset,
-        "strategies":rows.into_iter().skip(q.offset).take(40).collect::<Vec<_>>()}),
+        "equivalent_profiles":aliases,"strategies":rows.into_iter().skip(q.offset).take(40).collect::<Vec<_>>()}),
     )
 }
 
@@ -112,8 +116,95 @@ pub(super) async fn versions(ctx: &Context<'_>, _: super::Empty) -> Result<Value
     Ok(json!({"versions":versions,"factory_revision":0}))
 }
 
-/// Only known fields can be edited. Older saved profiles implicitly
-/// used isolated margin and may not yet have the Bitget field.
+// These optional modules can be introduced or removed via a single edit.
+// No generic path creation: recipients still compile the whole draft before
+// checking, saving, or scheduling it.
+fn optional_module(path: &str) -> bool {
+    matches!(
+        path,
+        "/rules/scores"
+            | "/rules/scores/direction"
+            | "/rules/scores/regime"
+            | "/rules/scores/atr"
+            | "/rules/confirm_samples"
+            | "/rules/allocation"
+            | "/rules/reductions"
+            | "/rules/sizing"
+            | "/rules/percentage_budget"
+            | "/rules/events"
+            | "/rules/execution"
+            | "/rules/execution/lots"
+            | "/rules/execution/confirmation"
+            | "/rules/execution/setup"
+            | "/rules/execution/wick_cooldown_bars"
+            | "/rules/risk/max_notional_usdt"
+            | "/rules/risk/long_share_pct"
+            | "/rules/risk/take_long"
+            | "/rules/risk/take_short"
+            | "/rules/risk/take_roe_pct"
+            | "/rules/risk/breakeven_pct"
+            | "/rules/risk/trailing_points_pct"
+            | "/rules/risk/max_holding_secs"
+            | "/rules/risk/daily_loss_pct"
+            | "/rules/risk/loss_limit"
+            | "/rules/risk/cooldown_secs"
+            | "/rules/risk/exit_on_opposite"
+            | "/execution_modules"
+            | "/execution_modules/allocation/deep_pullback"
+            | "/execution_modules/sizing"
+            | "/components"
+            | "/components/screen"
+            | "/components/screen/direction"
+            | "/components/screen/basis"
+            | "/components/screen/reference"
+            | "/components/screen/rules"
+            | "/components/confirmation"
+            | "/components/price"
+            | "/components/recovery"
+            | "/components/ladder"
+            | "/components/protection"
+            | "/components/sizing"
+            | "/components/memory"
+            | "/performance_risk"
+    )
+}
+
+fn update_module(p: &mut Value, path: &str, value: &Value) -> Result<()> {
+    let (parent, key) = path.rsplit_once('/').context("无效的模块路径")?;
+    if value.is_null() {
+        if let Some(row) = p.pointer_mut(parent).and_then(Value::as_object_mut) {
+            row.remove(key);
+        }
+        for pointer in [
+            "/rules/scores",
+            "/rules/execution",
+            "/components/screen",
+            "/components",
+        ] {
+            if p.pointer(pointer)
+                .and_then(Value::as_object)
+                .is_some_and(|v| v.is_empty())
+            {
+                let (owner, k) = pointer.rsplit_once('/').unwrap();
+                if let Some(d) = p.pointer_mut(owner).and_then(Value::as_object_mut) {
+                    d.remove(k);
+                }
+            }
+        }
+        return Ok(());
+    }
+    let mut node = p;
+    for key in path.split('/').skip(1) {
+        node = node
+            .as_object_mut()
+            .context("模块父级必须是对象")?
+            .entry(key)
+            .or_insert_with(|| json!({}));
+    }
+    *node = value.clone();
+    Ok(())
+}
+
 pub(super) type Changes = BTreeMap<String, Value>;
 pub(super) fn edit(base: &Value, changes: &Changes) -> Result<Value> {
     ensure!(changes.len() <= 64, "一次最多调整 64 个字段");
@@ -144,6 +235,10 @@ pub(super) fn edit(base: &Value, changes: &Changes) -> Result<Value> {
             crate::exchange::private::MarginMode::from_profile(&p)?;
             continue;
         }
+        if base["rules"].is_object() && optional_module(path) {
+            update_module(&mut p, path, value)?;
+            continue;
+        }
         let field = p
             .pointer_mut(path)
             .with_context(|| format!("策略字段不存在 {path}"))?;
@@ -164,7 +259,7 @@ pub(super) struct Draft {
     /// 要保存的新 ID，省略时只可校验。更新原 ID 还需显式指定 replace。
     target_id: Option<String>,
     name: Option<String>,
-    /// 现有 JSON Pointer（如 /rules/leverage）或 /margin_mode（isolated 逐仓、crossed 全仓）。变更交易所设置须在网页确认。
+    /// 策略字段的 JSON Pointer。可增删 /rules/scores/direction、/rules/allocation、/rules/reductions、/components 等可选模块，传 null 移除。/margin_mode 为 isolated 或 crossed。变更交易所设置须在网页确认。
     #[serde(default)]
     changes: Changes,
     #[serde(default)]
@@ -188,6 +283,7 @@ async fn draft(ctx: &Context<'_>, q: Draft, save: bool) -> Result<Value> {
         .find(&q.strategy_id)
         .context("未找到模板策略")?;
     let mut p = edit(base, &q.changes)?;
+    p = c.editable(p)?;
     let id = q.target_id.as_ref().unwrap_or(&q.strategy_id);
     ensure!(
         valid_id(id) && id.len() <= 48 && id != "baseline",
@@ -317,4 +413,35 @@ pub(super) async fn save_indicator(ctx: &Context<'_>, q: Indicator) -> Result<Va
         .await?
         .context("指标库版本冲突")?;
     Ok(json!({"revision":c.revision,"indicator":q.id,"saved":true}))
+}
+
+#[cfg(test)]
+mod composition_tests {
+    use super::*;
+    #[test]
+    fn add_and_remove_optional_modules_without_creating_unrecognized_paths() -> Result<()> {
+        let base = Catalog::default().find("A3-1").unwrap().clone();
+        let edits = Changes::from([
+            ("/rules/confirm_samples".to_owned(), json!(3)),
+            ("/rules/risk/breakeven_pct".to_owned(), json!(1.2)),
+            (
+                "/rules/scores/atr".to_owned(),
+                base["rules"]["indicator_library"][0]["id"].clone(),
+            ),
+        ]);
+        let added = edit(&base, &edits)?;
+        profile::validate(&added)?;
+        let clear = edits.into_keys().map(|k| (k, Value::Null)).collect();
+        assert_eq!(edit(&added, &clear)?, base);
+        for path in [
+            "/rules/mistake",
+            "/rules/scores/unrecognized",
+            "/id",
+            "/workspace",
+            "/components/typo",
+        ] {
+            assert!(edit(&base, &Changes::from([(path.to_owned(), json!(1))])).is_err());
+        }
+        Ok(())
+    }
 }

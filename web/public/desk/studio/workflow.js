@@ -70,6 +70,13 @@ function workDiff(before,after){
     sizing:"仓位算法",method:"算法",fraction:"凯利系数",win_rate_pct:"净胜率 %",reward_risk:"盈亏比",notional_usdt:"名义金额 USDT",
     margin:"保证金预算",initial_usdt:"策略启动资金",pct:"比例 %",max_loss_pct:"单笔亏损预算 %",min_trades:"最少结算笔数",
     size:"可开数量占比 %",trailing:"回吐止盈",activation:"激活门槛 %",giveback:"回吐比例 %",stop_long:"多仓止损",stop_short:"空仓止损",
+    scores:"信号评分",regime:"市场评分",atr:"波动率来源",confirm_samples:"连续确认次数",reductions:"条件减仓",
+    allocation:"回踩追加",pilot_pct:"首仓占比 %",reserve_risk_usdt:"预留风险 USDT",pullback_pct:"首次回踩 %",deep_pullback_pct:"第二次回踩 %",add_delay_secs:"追加间隔（秒）",
+    max_notional_usdt:"名义金额上限 USDT",long_share_pct:"多仓预算 %",take_long:"多仓止盈",take_short:"空仓止盈",take_roe_pct:"保证金止盈 %",
+    trailing_points_pct:"跟踪距离 %",breakeven_pct:"保本触发 %",max_holding_secs:"最长持仓（秒）",exit_on_opposite:"反向退出",
+    daily_loss_pct:"当日亏损暂停 %",cooldown_secs:"冷却时间（秒）",loss_limit:"连续亏损暂停（笔）",
+    when:"条件",set:"动作",memory:"持仓变量",ladder:"分级减仓",reference:"参照合约",levels:"档位",
+    fee_per_side_pct:"单边费率 %",slippage_per_side_pct:"单边滑点 %",spread_full_pct:"点差 %",maintenance_pct:"维持保证金 %",
     events:"事件因子",weight_mode:"权重口径",halt:"风险上限",match:"命中词",exclude:"排除词",score:"方向公式",confidence:"可信度",ttl:"有效分钟",half:"半衰期",delay:"接收延迟",source:"来源",
     event_policy:"新闻过滤",event_sources:"新闻来源",event_max_age_min:"有效期（分钟）",direction_score:"方向评分",regime_score:"市场评分",
     trade_direction:"全局交易权限",score_directions:"场景方向",custom_position:"仓位",replay:"回测",warmup:"预热根数",clean_warmup:"过滤预热根数"};
@@ -86,7 +93,7 @@ function workDiff(before,after){
     if(a===b)return;
     if(a&&b&&typeof a==="object"&&typeof b==="object"){
       for(const key of new Set([...Object.keys(a),...Object.keys(b)])){
-        const label=Array.isArray(b)?"第 "+(Number(key)+1)+" 项":titles[key]||key;
+        const label=Array.isArray(b)?"第 "+(Number(key)+1)+" 项":path.at(-1)===titles.scores&&key==="direction"?"方向评分":titles[key]||key;
         walk(a[key],b[key],[...path,label]);
       }
     }else if([titles.bitget_margin_mode,titles.margin_mode].includes(path.at(-1))){
@@ -228,16 +235,6 @@ function showEditingIssue(issue){
   txt("profile-message",issue.message);
   requestAnimationFrame(()=>{issue.node.focus();if(issue.node.willValidate&&!issue.node.validity.valid)issue.node.reportValidity();});
 }
-$("strategy-date-replay")?.addEventListener("click",()=>{
-  if($("strategy-date-replay").disabled||!state.draft||state.readOnly||state.profileBusy||!state.researchPortal||!state.user?.id)return;
-  if(!state.isNew&&!state.dirty)return openSavedResearch(state.draft);
-  try{
-    const draft=state.draft.rules?validatedFactor():readDraft();
-    const issue=state.draft.rules?null:editingIssue(draft);
-    if(issue){showEditingIssue(issue);return;}
-    openResearchDraft(draft);
-  }catch(error){txt("profile-message",error.message);}
-});
 // This is a research-only override. Keep it outside the editable profile.
 function refreshHistoryCapital(){
   const value=$("history-capital").valueAsNumber;
@@ -255,14 +252,10 @@ $("history-equity").onclick=e=>{
   refreshHistoryCapital();
 };
 function dateReplayControl(locked){
-  const button=$("strategy-date-replay");
-  if(!button)return;
-  button.hidden=!state.researchPortal||!state.user?.id||!(state.draft?.rules||state.draft?.a3||state.draft?.a1_full||modulesOn());
-  button.disabled=locked||!!state.profileConflict;
+  $("strategy-backtest").disabled=locked||!!state.profileConflict||!state.user?.id||!state.researchPortal;
 }
 $("strategy-backtest").onclick=()=>{
   if($("strategy-backtest").disabled||state.readOnly||state.profileBusy)return;
-  if(modulesOn())return $("strategy-date-replay").click();
   if(state.draft?.rules)return openFactorBacktest();
   if(!positionFor(state.draft)&&!state.dirty){
     txt("profile-message",state.draft?.id==="baseline"?"请复制基线并填写仓位参数，再运行回测。":"请在第 4 步填写或保存自定义仓位和止盈，再运行回测。");

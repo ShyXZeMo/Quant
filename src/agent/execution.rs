@@ -228,12 +228,17 @@ async fn launch(ctx: &Context<'_>, q: Launch, environment: &str) -> Result<Reply
     // It is never sent to either the model or the browser.
     let review = if remote {
         let nonce = accounts::uid();
-        let (id, changes) = Review::inspect(ctx.db, ctx.access(), &nonce, &targets).await?;
+        let inspection = Review::inspect(ctx.db, ctx.access(), &nonce, &targets).await?;
         ensure!(
-            changes.is_empty(),
+            inspection.settings_changes.is_empty(),
             "本次运行需要修改交易所设置。请在网页核对变更后启动，未更改账户"
         );
-        Some(Review::from_request(&nonce, &id, ctx.access(), &targets)?)
+        Some(Review::from_request(
+            &nonce,
+            &inspection.review_id,
+            ctx.access(),
+            &targets,
+        )?)
     } else {
         None
     };

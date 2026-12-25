@@ -188,7 +188,6 @@ function formControls(){
   if(QuantCalibration.is(state.draft))return QuantCalibration.sync();
   renderSizingControls();
   refreshPerformance();
-  $("signal-method").disabled=state.readOnly||!!state.profileBusy;
   syncSignalControls();
   if(state.draft?.rules){updateCatalogControls();factorControls();StrategyComponents.sync();return;}
   const base=state.draft?.id==="baseline"&&!state.isNew, selected=!!state.draft, busy=state.profileBusy;
@@ -275,7 +274,7 @@ function formControls(){
   $("copy-profile").disabled=state.readOnly||!selected||!!busy||!state.positionPreset;$("new-profile").disabled=state.readOnly||!!busy;
   renderDeleteControl();
   window.refreshStrategyExchange?.();
-  txt("save-profile",needsSizingCopy()?"保存为分仓副本":stopChanged?"保存止损变更":migration?"保存为多因子版本":needsPosition&&!legacyPosition?"保存自定义仓位及止盈":"保存到策略库");
+  txt("save-profile",stopChanged?"保存止损变更":migration?"保存为多因子版本":needsPosition&&!legacyPosition?"保存自定义仓位及止盈":"保存到策略库");
   let editStatus=!selected?"等待读取":base?"基线只读":state.isNew?"新草稿 · 未保存":state.dirty?"有未保存修改":stopChanged?"止损变更 · 待保存":migration?"多因子草稿 · 待保存":needsPosition?"待设置仓位及止盈":"已保存";
   txt("edit-state",editStatus);
   $("strategy-backtest").disabled=state.readOnly||!selected||!!busy||quote||!!(useEvents&&selected&&tradeTapeScore(evaluatedDraft));
@@ -325,21 +324,12 @@ function strategyLaunchControls(demo,disabled){
   txt("activate-profile",(state.dirty||state.isNew?"保存并":"")+"选择运行账户 ↗");
   if(blocked)txt("launch-mode-note","历史配置仅供查阅。");else explainLaunchMode();
 }
-function needsSizingCopy(){
-  return !state.isNew&&!!state.draft&&!state.draft.execution_modules&&!state.draft.rules&&
-    state.profiles?.active?.id===state.draft.id&&modulesOn();
-}
 function sizingSubmission(profile){
-  const copy=!!profile.execution_modules&&needsSizingCopy();
-  if(copy){
-    const ids=new Set(libraryProfiles(state.profiles).map(p=>p.id));
-    profile={...profile,id:availableStrategyId(profile.id,ids),name:profile.name.slice(0,58)+" 分仓副本"};
-  }
-  return {profile,revision:state.profiles.revision,create_only:state.isNew||copy};
+  return {profile,revision:state.profiles.revision,create_only:state.isNew};
 }
 function confirmExecutionChange(){
   const edit=state.sizing;
-  if(!edit||state.isNew||edit.originalRoute===edit.route||needsSizingCopy())return true;
+  if(!edit||state.isNew||edit.originalRoute===edit.route)return true;
   const change=edit.route==="native"?"原分仓、加仓和分仓保护规则将停用。":
     edit.route==="stage"?"将改用通用分仓的预算、加仓和保护规则。":"将改用 ETH 历史校准模型的执行和保护规则。";
   return confirm(change+"\n确认覆盖「"+state.draft.name+"」的策略设置？如需保留原版本，请取消后复制策略。");

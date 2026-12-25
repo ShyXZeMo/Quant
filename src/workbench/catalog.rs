@@ -15,6 +15,12 @@ static DEFAULTS: LazyLock<Catalog> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../../config/workbench.json")).expect("packaged workbench")
 });
 
+static EDITABLE: LazyLock<Catalog> = LazyLock::new(|| {
+    let mut c = Catalog::default();
+    c.normalize();
+    c
+});
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Catalog {
     pub revision: u64,
@@ -64,6 +70,25 @@ fn preset_revision(p: &Value) -> Option<&str> {
     (crate::domain::fingerprint(p).ok()? == digest).then_some(id)
 }
 
+// Compare the projected view with an old revision only when one side was
+// converted. Keep the original creation time and the original export bytes.
+fn same_version(a: &Value, b: &Value) -> bool {
+    if a == b {
+        return true;
+    }
+    let (old, new) = match (a["rules"].is_object(), b["rules"].is_object()) {
+        (false, true) => (a, b),
+        (true, false) => (b, a),
+        _ => return false,
+    };
+    let fallback = new["rules"]["contract"].as_str().unwrap_or("ETH_USDT");
+    super::recipe::normalize(old, fallback)
+        .ok()
+        .flatten()
+        .as_ref()
+        == Some(new)
+}
+
 impl Catalog {
     pub async fn load(db: &Store, a: &Access, revision: Option<u64>) -> Result<Self> {
         if revision == Some(0) {
@@ -82,6 +107,7 @@ impl Catalog {
                 if revision.is_none() {
                     catalog.upgrade_presets()?;
                     super::calibration::attach(db, &a.workspace, &mut catalog);
+                    catalog.normalize();
                     // Older workspaces stored a copy of the research defaults.
                     // Leave the actual strategy, revision and archived jobs alone.
                     if let Some(Value::Object(defaults)) =
@@ -95,8 +121,9 @@ impl Catalog {
                 Ok(catalog)
             }
             None if revision.is_none() => {
-                let mut catalog = Self::default();
+                let mut catalog = EDITABLE.clone();
                 super::calibration::attach(db, &a.workspace, &mut catalog);
+                catalog.normalize();
                 Ok(catalog)
             }
             _ => anyhow::bail!("找不到该版本"),
@@ -154,6 +181,7 @@ impl Catalog {
             return Ok(None);
         }
         c.revision += 1;
+        c.normalize();
         c.refresh();
         let data = serde_json::to_string(&c)?;
         if data.len() > 4 * 1024 * 1024 {
@@ -191,7 +219,7 @@ impl Catalog {
                 .map(serde_json::from_str::<Value>)
                 .transpose()?;
             if let Some((rev, time, ref data)) = newer
-                && profile.as_ref() != Some(data)
+                && profile.as_ref().is_none_or(|p| !same_version(p, data))
             {
                 entries.push(json!({"revision":rev, "created":time, "name":data["name"]}));
             }
@@ -200,7 +228,7 @@ impl Catalog {
         }
         let factory = DEFAULTS.find(id);
         if let Some((revision, created, data)) = newer
-            && (oldest > 1 || factory != Some(&data))
+            && (oldest > 1 || factory.is_none_or(|p| !same_version(p, &data)))
         {
             entries.push(json!({"revision":revision, "created":created, "name":data["name"], "boundary":oldest > 1}));
         }
@@ -217,7 +245,28 @@ impl Catalog {
             .chain(&self.managed_profiles)
             .find(|p| p["id"] == id)
     }
+    pub(crate) fn templates() -> Vec<Value> {
+        EDITABLE
+            .factor_profiles
+            .iter()
+            .chain(&EDITABLE.managed_profiles)
+            .chain(&EDITABLE.profiles)
+            .filter(|p| p["rules"].is_object() && p["id"] != "baseline")
+            .cloned()
+            .collect()
+    }
+
+    pub(crate) fn editable(&self, p: Value) -> Result<Value> {
+        let fallback = self
+            .options
+            .get("paper_symbol")
+            .and_then(Value::as_str)
+            .unwrap_or("ETH_USDT");
+        Ok(super::recipe::normalize(&p, fallback)?.unwrap_or(p))
+    }
+
     pub fn put(&mut self, p: Value, create_only: bool) -> Result<()> {
+        let p = self.editable(p)?;
         let id = p["id"].as_str().context("缺少策略 ID")?;
         ensure!(
             valid_id(id)
@@ -249,9 +298,7 @@ impl Catalog {
         if let Some(defs) = lib {
             Library::compile(&serde_json::from_value::<Vec<Indicator>>(defs.clone())?)?;
         }
-        let bucket = if module {
-            &mut self.managed_profiles
-        } else if let Some(r) = rules {
+        if let Some(r) = rules {
             ensure!(
                 r["format"] == "gatequant.factors.v1"
                     && r["risk"].is_object()
@@ -259,22 +306,23 @@ impl Catalog {
                     && lib.is_some(),
                 "因子策略配置不完整"
             );
-            &mut self.factor_profiles
         } else {
             ensure!(
-                p.get("direction_score").is_some() || p.get("custom_position").is_some(),
+                module || p.get("direction_score").is_some() || p.get("custom_position").is_some(),
                 "策略配置不完整"
             );
-            &mut self.profiles
-        };
-        let place = bucket.iter().position(|r| r["id"] == id);
-        if let Some(i) = place {
-            bucket[i] = p;
+        }
+        // A stage is optional. Toggling it must never require a new ID.
+        // Keep the storage bucket stable for older API readers and history.
+        if let Some(slot) = self
+            .factor_profiles
+            .iter_mut()
+            .chain(&mut self.profiles)
+            .chain(&mut self.managed_profiles)
+            .find(|r| r["id"] == id)
+        {
+            *slot = p;
         } else {
-            ensure!(
-                self.find(id).is_none(),
-                "不能覆盖不同类型的策略，请复制策略并选择新 ID"
-            );
             ensure!(
                 self.profiles.len() + self.factor_profiles.len() + self.managed_profiles.len()
                     < 256,
@@ -408,8 +456,21 @@ mod tests {
         own["name"] = json!("用户已有策略");
         old.managed_profiles.push(own.clone());
         save(old, 3).await?;
+        let converted = Catalog::load(&db, &a, None).await?;
+        let saved = converted.find("ETH-A1").unwrap();
+        assert_eq!(saved["name"], own["name"]);
+        assert!(saved["rules"]["scores"].is_object());
+        assert!(same_version(saved, &own));
         assert_eq!(
-            Catalog::load(&db, &a, None).await?.find("ETH-A1"),
+            Catalog::load(&db, &a, Some(3)).await?.find("ETH-A1"),
+            Some(&own)
+        );
+        let history = Catalog::profile_versions(&db, &a, "ETH-A1").await?;
+        assert_eq!(history[0]["revision"], 3);
+        save(converted, 4).await?;
+        assert_eq!(Catalog::profile_versions(&db, &a, "ETH-A1").await?, history);
+        assert_eq!(
+            Catalog::load(&db, &a, Some(3)).await?.find("ETH-A1"),
             Some(&own)
         );
         Ok(())

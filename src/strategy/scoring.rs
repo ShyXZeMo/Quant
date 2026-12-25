@@ -10,9 +10,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Scores {
-    pub direction: Layer,
+    pub direction: Option<Layer>,
     pub regime: Option<Layer>,
-    pub atr: String,
+    pub atr: Option<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -47,7 +47,7 @@ struct Item {
 }
 #[derive(Debug)]
 pub struct ScorePlan {
-    atr: (Clock, usize),
+    atr: Option<(Clock, usize)>,
     direction: Vec<Item>,
     regime: Vec<Item>,
 }
@@ -194,10 +194,26 @@ fn interpolate(points: &[(f64, f64)], value: f64) -> f64 {
 }
 impl Scores {
     pub(super) fn compile(&self, b: &mut Binder<'_>) -> Result<ScorePlan> {
-        let slot = b.lib.slot(&self.atr)?;
+        ensure!(
+            self.direction.is_some() || self.regime.is_some() || self.atr.is_some(),
+            "评分组件为空"
+        );
+        let atr = self
+            .atr
+            .as_ref()
+            .map(|id| -> Result<_> {
+                let slot = b.lib.slot(id)?;
+                Ok((sample(b, 300, slot)?, slot))
+            })
+            .transpose()?;
         Ok(ScorePlan {
-            atr: (sample(b, 300, slot)?, slot),
-            direction: self.direction.compile(b)?,
+            atr,
+            direction: self
+                .direction
+                .as_ref()
+                .map(|layer| layer.compile(b))
+                .transpose()?
+                .unwrap_or_default(),
             regime: self
                 .regime
                 .as_ref()
@@ -207,7 +223,9 @@ impl Scores {
         })
     }
     pub fn read(&self, plan: &ScorePlan, frames: &impl Frames, state: &mut State) -> bool {
-        if let Some(v) = frames.value(plan.atr.0, plan.atr.1) {
+        if let Some((clock, slot)) = plan.atr
+            && let Some(v) = frames.value(clock, slot)
+        {
             state.set(Var::AtrPct, v);
         }
         if let Some(layer) = &self.regime {
@@ -217,11 +235,13 @@ impl Scores {
             state.set(Var::RegimeScore, score);
             state.set(Var::Trend, side);
         }
-        let Some((score, side)) = self.direction.evaluate(&plan.direction, frames) else {
-            return false;
-        };
-        state.set(Var::DirectionScore, score);
-        state.set(Var::Direction, side);
+        if let Some(layer) = &self.direction {
+            let Some((score, side)) = layer.evaluate(&plan.direction, frames) else {
+                return false;
+            };
+            state.set(Var::DirectionScore, score);
+            state.set(Var::Direction, side);
+        }
         true
     }
 }

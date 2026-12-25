@@ -154,7 +154,7 @@ registry! {
     "strategy_list",catalog::Search,Read,Shared,false,false,catalog::list,"列出可选策略及当前版本 revision，可按 D2、ETH 等筛选。";
     "strategy_get",catalog::Read,Read,Shared,false,false,catalog::get,"读取已保存的策略公式、指标及风控参数，支持历史版本和 JSON Pointer。";
     "strategy_versions",Empty,Read,Shared,false,false,catalog::versions,"最近 30 个策略库版本，可按 revision 找回历史配置。";
-    "strategy_check",catalog::Draft,Read,Shared,false,false,catalog::check,"编译并检查单个策略或参数草稿，返回实际杠杆、仓位及预热期，不写入。";
+    "strategy_check",catalog::Draft,Read,Shared,false,false,catalog::check,"编译并检查策略草稿，支持添加可选模块，传 null 移除。返回实际杠杆、仓位及预热期，不写入。";
     "strategy_save",catalog::Draft,Research,Owner,true,false,catalog::save,"保存为新策略或显式更新同一 ID。用不同的 target_id 保存副本。保留历史，不启动执行。";
     "indicator_list",catalog::Search,Read,Shared,false,false,catalog::indicators,"查询共享指标库公式。每个因子策略自带的 indicator_library 由 strategy_get 读取。";
     "indicator_save",catalog::Indicator,Research,Owner,true,false,catalog::save_indicator,"校验并保存共享指标，pane 为 price 或 separate。不会覆盖因子策略内部的独立公式。";

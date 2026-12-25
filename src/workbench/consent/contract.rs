@@ -6,7 +6,14 @@ use super::{
 };
 use crate::exchange::private::PositionMode;
 use anyhow::Context;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
+
+#[derive(serde::Serialize)]
+pub(crate) struct Inspection {
+    pub(crate) review_id: String,
+    pub(crate) settings_changes: Vec<Adjustment>,
+    checked_modes: BTreeMap<String, PositionMode>,
+}
 
 impl Review {
     pub(crate) async fn inspect(
@@ -14,7 +21,7 @@ impl Review {
         a: &Access,
         session: &str,
         targets: &[Start],
-    ) -> Result<(String, Vec<Adjustment>)> {
+    ) -> Result<Inspection> {
         ensure!(
             a.can_write() && !session.is_empty() && (1..=16).contains(&targets.len()),
             "请由账户所有者核对本批参数"
@@ -70,30 +77,39 @@ impl Review {
                     );
                     let from = PositionMode::from_snapshot(&fresh.mode)?;
                     let to = PositionMode::required(hedge);
-                    ensure!(
-                        account
-                            .snapshot
-                            .as_ref()
-                            .is_some_and(|s| s.0["mode"] == fresh.mode),
-                        "持仓模式已变化，请刷新核验后再试"
-                    );
                     api.verify_flat_orders().await?;
                     if from != to {
                         api.verify_switch_scope(from).await?;
                     }
-                    api.adjustment(&account.id, &symbol, from, to, leverage)
-                        .await
+                    let adjustment = api
+                        .adjustment(&account.id, &symbol, from, to, leverage)
+                        .await?;
+                    Ok::<_, anyhow::Error>((account.id.clone(), from, to, adjustment))
                 }
                 .await;
                 plan.map_err(|e| anyhow::anyhow!("{} · {e}", account.label))
             },
         ))
-        .await?
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>();
-        let id = Self::record(db, a, session, targets, Some(&changes)).await?;
-        Ok((id, changes))
+        .await?;
+        // The exchange can change between login and review. Bind the nonce to
+        // the newly observed transition, never the cached proposal. Changes
+        // after this point still invalidate the one-use task authorization.
+        let mut inspected = targets.to_vec();
+        let mut checked_modes = BTreeMap::new();
+        let mut settings_changes = Vec::new();
+        for (target, (id, from, to, change)) in inspected.iter_mut().zip(changes) {
+            ensure!(target.account_id.as_ref() == Some(&id), "账户核对顺序错误");
+            target.position_change =
+                (from != to).then_some(assignments::PositionChange { from, to });
+            checked_modes.insert(id, from);
+            settings_changes.extend(change);
+        }
+        let review_id = Self::record(db, a, session, &inspected, Some(&settings_changes)).await?;
+        Ok(Inspection {
+            review_id,
+            settings_changes,
+            checked_modes,
+        })
     }
 }
 

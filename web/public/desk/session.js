@@ -100,5 +100,14 @@ const QuantDesk = (() => {
     return data;
   }
   const matches=(data,archive)=>data.source===(archive||selected());
-  return {request,read,selected,label,network,onTape,matches,venue,venues,preferred,platform,archive:()=>archive,workspace:()=>current};
+  function uniqueProfiles(list,aliases={},preferred){
+    const choices=new Map();
+    for(const p of list){
+      const key=Object.hasOwn(aliases,p.id)?aliases[p.id]:p.id;
+      const prev=choices.get(key);
+      if(!prev||p.id===preferred||p.id===key&&prev.id!==preferred)choices.set(key,p);
+    }
+    return [...choices.values()];
+  }
+  return {uniqueProfiles,request,read,selected,label,network,onTape,matches,venue,venues,preferred,platform,archive:()=>archive,workspace:()=>current};
 })();

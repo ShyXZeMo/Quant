@@ -344,15 +344,17 @@ function renderProfiles(preferred){
   const select=$("profile"),was=select.value;
   select.replaceChildren();
   if(state.draft)option(select,DRAFT,"当前草稿 · "+state.draft.name);
-  for(const p of state.profiles){
+  const desired=was||new URLSearchParams(location.search).get("profile")||preferred;
+  const visible=QuantDesk.uniqueProfiles(state.profiles,state.equivalents,desired);
+  for(const p of visible){
     const type=strategyType(p);
     const archive=state.archiveOnly?.includes(p.id);
     option(select,p.id,type?type+" · "+p.name:p.name+(archive?" · 仅历史":""));
   }
   if([...select.options].some(o=>o.value===was))select.value=was;
   else if(state.draft)select.value=DRAFT;
-  else if(preferred&&state.profiles.some(p=>p.id===preferred))select.value=preferred;
-  else select.value=state.profiles[0]?.id||"";
+  else if(desired&&visible.some(p=>p.id===desired))select.value=desired;
+  else select.value=visible[0]?.id||"";
   if(!state.customDates&&select.value!==was)defaultDates(profile());
   syncContract(profile());syncResearchWinRate();
   syncButtons();

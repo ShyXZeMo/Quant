@@ -19,6 +19,8 @@ pub(super) struct Version {
 }
 fn decorate(db: &Store, a: &Access, mut c: Catalog) -> Catalog {
     let status = crate::workbench::calibration::status(db, &a.workspace, &c);
+    c.options
+        .insert("equivalent_profiles".into(), json!(c.equivalents()));
     c.options.insert("component_status".into(), status);
     c.options.insert(
         "component_sources".into(),
@@ -88,6 +90,21 @@ impl Edit {
             .context("缺少策略 ID")?
             .to_owned())
     }
+}
+
+pub(super) async fn templates(Extension(_a): Extension<Access>) -> Json<Vec<Value>> {
+    Json(Catalog::templates())
+}
+
+pub(super) async fn normalize(
+    State(db): State<Store>,
+    Extension(a): Extension<Access>,
+    Json(p): Json<Value>,
+) -> Api<Json<Value>> {
+    let c = Catalog::load(&db, &a, None).await?;
+    let normalized = c.editable(p)?;
+    crate::workbench::profile::validate(&normalized)?;
+    Ok(Json(normalized))
 }
 
 pub(super) async fn save(

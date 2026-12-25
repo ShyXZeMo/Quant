@@ -124,7 +124,7 @@ function updateStageScope(locked){
     }
   }
   txt("stage-input-hint",on?"分仓使用策略合约与主周期。ATR 按主周期最近 14 根计算。":"主周期用于组合条件，单周期评分会同步更新。");
-  if(formula)$("factor-history").hidden=$("factor-replay-note").hidden=on;
+  if(formula)$("factor-replay-note").hidden=on;
   if(dual){
     $("stage-short-pct").value=Number.isFinite(share)?100-share:"";
     const cap=$("stage-cap").valueAsNumber;
@@ -170,28 +170,6 @@ function legacyScore(old){
   }
   return row;
 }
-$("signal-method").onchange=()=>{
-  if(!state.isNew||state.profileBusy||state.readOnly)return;
-  const id=$("p-id").value.trim(),name=$("p-name").value.trim(),rules=$("signal-method").value==="rules";
-  if(!window.confirm("切换信号方式会重置条件和仓位，保留名称、ID、合约、主周期、采样时点和事件因子。继续？")){
-    $("signal-method").value=state.draft.rules?"rules":"score";return;
-  }
-  const symbol=$("paper-symbol").value,period=ruleModel().minutes,timing=ruleTiming();
-  const next=rules?{id,name,rules:newRules()}:freshScore(id,name);
-  applyProfileSettings(next);
-  const model=next.rules||next.decision_rules;
-  model.minutes=period;
-  if(ruleModel().events)model.events=cloneRules(ruleModel().events);
-  if(rules)Object.assign(model,{contract:symbol,timing});
-  else{
-    if(timing==="close")delete next.score_timing;
-    for(const score of [next.direction_score,next.regime_score])for(const f of score.factors)f.sample_minutes=[period];
-  }
-  state.paperTargetEdited=true;
-  editProfile(next,true);
-  configureContract(symbol);
-  setStrategyStep(3);formControls();
-};
 const executionSections=[
   ["permission","全局交易权限",["direction"],
     "全局方向和场景方向必须同时允许。首仓、追加仓均按最新市场状态复核，平仓不受限制。"],
@@ -209,9 +187,7 @@ const executionSections=[
 function buildModules(p){
   const spec=state.comboEditor,enabled=!!p?.execution_modules;
   $("formula-scene-wrap").hidden=!p?.rules||!spec?.score;
-  $("signal-method").value=p?.rules?"rules":"score";
   $("module-replay").hidden=true;
-  $("signal-kind").hidden=!spec?.score||!state.isNew;
 
   if(!spec?.score)return;
   const fields=Object.fromEntries(spec.fields.map(f=>[f.key,f])),values=executionPlan(p);
@@ -342,6 +318,7 @@ function moduleIssue(row){
   const advanced=!!ctx.atr_exits||c.filter!=="raw"||c.entry!=="direct"||c.confirm>0||c.weighting!=="fixed"||
     ["harvest","recovery","rescue","weak","tail"].some(k=>c[k]==="on");
   if(advanced&&ctx.long_pct)return {id:"stage-hedge",message:"联动入场与分级保护需使用单向持仓。"};
+  if(advanced&&row.rules&&!row.rules.first)return {id:"execution-family",message:"联动入场与分级保护需要在第 3 步选择仅首个方向信号。"};
   if(advanced&&row.rules?.execution)return {id:"execution-family",message:"联动分仓不能叠加逐笔执行或额外确认规则。"};
   if(row.rules){
     if(Math.max(row.rules.warmup,row.rules.clean_warmup)>1900)
@@ -382,7 +359,6 @@ function renderModules(locked){
   if(hint)hint.textContent=enabled?"分仓按信号参考价收紧保护，留空沿用 ATR 保护。":"按开仓成交均价设置逆向止损比例。";
   if(!enabled)txt("draft-fixed-take-hint","按成交均价设置固定止盈比例，留空使用"+(isBandProfile(state.draft)?"保证金收益率":"初始风险倍数")+"止盈。");
   $("module-replay").hidden=!enabled;
-  $("signal-method").disabled=locked;
   const available=moduleEditorAvailable();
   for(const [id] of executionSections)$("module-"+id).hidden=!available||!enabled&&(id!=="permission"||!!factorEdit);
   if(!available)return;
@@ -429,6 +405,5 @@ function setModuleMode(){
     if($("profile-message").dataset.moduleIssue===$("profile-message").textContent)txt("profile-message","");
   }
   state.dirty=true;
-  if(factorEdit&&enabled!==$("factor-history").hidden)renderRules();
   formControls();renderLibraryAccount();
 }

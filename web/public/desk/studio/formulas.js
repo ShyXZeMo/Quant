@@ -1,13 +1,15 @@
 "use strict";
 
 function newRules(){
-  const model=fromA3(a3Preset);
-  Object.assign(model,{contract:state.symbol||"ETH_USDT",leverage:1,hedge:false,timing:"close",warmup:0,clean_warmup:0});
-  model.indicator_library=[{id:"trend",name:"均线方向",expression:"close - EMA(close, 20)",pane:"separate"}];
-  for(const [k,g] of Object.entries(model.groups))g.rows=["long","short"].includes(k)?[{formula:k==="long"?"cur.trend > 0":"cur.trend < 0",weight:1}]:[];
-  Object.assign(model.risk,{stop_long:"2",stop_short:"2",tighten:[],trailing:false});
-  model.replay.capital_usdt=100;
-  return model;
+  const group=(...items)=>({mode:"all",threshold:1,rows:items.map(formula=>({formula,weight:1}))});
+  return {
+    format:"gatequant.factors.v1",contract:state.symbol||"ETH_USDT",minutes:15,timing:"close",first:true,
+    hedge:false,max_adds:0,leverage:1,warmup:0,clean_warmup:0,
+    indicator_library:[{id:"trend",name:"均线方向",expression:"close - EMA(close, 20)",pane:"separate"}],
+    groups:{market:group(),long:group("cur.trend > 0"),short:group("cur.trend < 0"),exit_long:group(),exit_short:group()},
+    risk:{size:"0.5",stop_long:"2",stop_short:"2",tighten:[],trailing:false,activation:"2",giveback:"50",wick:"0"},
+    replay:{capital_usdt:10,fee_per_side_pct:0.075,slippage_per_side_pct:0.02,spread_full_pct:0.02,maintenance_pct:0.3}
+  };
 }
 function normalizedLibrary(registry){
   const current=registry.factor_profiles||[];
@@ -16,6 +18,17 @@ function normalizedLibrary(registry){
 }
 const groupNames={market:"市场过滤",long:"做多入场",short:"做空入场",exit_long:"多仓退出",exit_short:"空仓退出"};
 const clockNames={cur:"信号时点",prev:"上根收盘",bar:"过滤后收盘",hour:"已收盘 1 小时"};
+const minuteUnits={1:"1m",3:"3m",5:"5m",15:"15m",30:"30m",60:"1h",120:"2h",240:"4h",360:"6h",480:"8h",720:"12h",1440:"1d",10080:"1w"};
+function ruleClocks(m){
+  const names={...clockNames};
+  if(!m?.risk)return names;
+  for(const [,formula] of ruleTerms(m)){
+    for(const [,value] of formula.matchAll(/\bm(\d{1,5})\.\w+/gi)){
+      if(Number(value)>0&&Number(value)<=10080)names["m"+value]="已收盘 "+value+" 分钟";
+    }
+  }
+  return names;
+}
 const stateNames={price:"成交价",mark:"标记价",entry:"入场价",gain:"有利价差 %",age:"持仓小时",net:"净浮盈 USDT",peak:"峰值 USDT",
   side:"方向 ±1",equity:"权益 USDT",capacity:"可开数量 · 币",adds:"已加仓次数",deviation:"影线偏离 %"};
 const cloneRules=o=>JSON.parse(JSON.stringify(o));
@@ -24,9 +37,23 @@ function readFactorDraft(){
   const p={id:$("p-id").value.trim(),name:$("p-name").value.trim(),rules:cloneRules(factorEdit)};
   if(state.sizing){
     delete p.rules.sizing;
-    if(!modulesOn()&&activeSizing().shared)p.rules.sizing=readSharedSizing();
+    if(!modulesOn()){
+      const method=activeSizing();
+      if(method.shared)p.rules.sizing=readSharedSizing();
+      else if(factorEdit.sizing?.method===method.key){
+        // Preserve the sizing variant on saved profiles. Ratio and expression
+        // use a single editor even when a file supplies an explicit policy.
+        const size=p.rules.risk.size;
+        p.rules.sizing=method.key==="ratio"?{method:"ratio",pct:Number(size)}:{method:"expression",expression:size};
+        p.rules.risk.size=state.draft.rules.risk.size;
+      }
+    }
   }
-  if(typeof modulesOn==="function"&&modulesOn()){p.rules.leverage=$("stage-leverage").valueAsNumber;p.execution_modules=readModules();}
+  if(modulesOn()){
+    p.rules.leverage=$("stage-leverage").valueAsNumber;
+    p.execution_modules=readModules();
+    p.rules.hedge=p.execution_modules.context?.long_pct!=null;
+  }
   return StrategyComponents.apply(state.performanceForm?applyProfileSettings(p):p);
 }
 function validatedFactor(){
@@ -36,7 +63,7 @@ function validatedFactor(){
   if(!row.name||row.name.length>64||!/^[-A-Za-z0-9_]{1,48}$/.test(row.id)||row.id==="baseline")throw Error("请填写策略名称和有效 ID。");
   if(state.isNew&&getLibraryProfile(row.id))throw Error("策略 ID 已被占用。");
   if(!row.projection&&state.symbols.size&&!state.symbols.has(row.rules.contract))throw Error("第 1 步请选择当前行情源提供的合约。");
-  const issues=ruleIssues(row.rules);
+  const issues=ruleIssues(row.rules,row.execution_modules);
   for(const field of all("[data-factor-step] input,[data-factor-step] select,[data-factor-step] textarea,#performance-panel input,#sizing-settings input,#stage-controls input,#stage-controls select,#stage-reference")){
     if(field.willValidate&&!field.validity.valid){
       const step=Number(field.closest("[data-factor-step]")?.dataset.factorStep||4);setStrategyStep(step,true);
@@ -47,7 +74,7 @@ function validatedFactor(){
   return row;
 }
 const groupModes={all:"全部满足",any:"任一满足",count:"至少 N 项",score:"加权平均 ≥ 门槛"};
-const scoreVariables={direction:"原评分方向 ±1 / 0",direction_score:"方向综合分",trend:"市场方向 ±1 / 0",regime_score:"市场综合分",atr_pct:"5 分钟 ATR 占比 %"};
+const scoreVariables={direction:"评分方向 ±1 / 0",direction_score:"方向综合分",trend:"市场方向 ±1 / 0",regime_score:"市场综合分",atr_pct:"5 分钟 ATR 占比 %"};
 let decisionEdit=null;
 function ruleModel(){return factorEdit||decisionEdit;}
 function isBandProfile(profile){
@@ -105,7 +132,7 @@ function withMoveFilter(model,up,down){
   const defs=next.indicator_library;
   let id=defs.find(d=>d.expression===expression)?.id;
   if(!id){
-    if(defs.length>=24)throw Error("当前策略因子已满，请先移除未引用的因子。");
+    if(defs.length>=128)throw Error("当前策略因子已满，请先移除未引用的因子。");
     id="move_pct";
     for(let n=2;defs.some(d=>d.id.toLowerCase()===id.toLowerCase());n++)id="move_pct_"+n;
     defs.push({id,name:"本周期涨跌幅 %",expression,pane:"separate"});
@@ -141,7 +168,7 @@ function updateEntryPreview(){
   if(node.textContent!==text)node.textContent=text;
   node.dataset.state=text.startsWith("观望")?"hold":text.startsWith("待验证")?"pending":"pass";
 }
-function ruleIssues(m){
+function ruleIssues(m,linked){
   const issues=[],ids=new Set();
   if(Object.hasOwn(m,"execution")){
     if(!m.execution||typeof m.execution!=="object"||Array.isArray(m.execution)||
@@ -170,22 +197,27 @@ function ruleIssues(m){
   if(m.events&&eventIssues(m.events))return [eventIssues(m.events)];
   try{checkRuleGroups(m.groups);}catch(e){return [e.message];}
   if(!m.risk&&![5,15,30,60].includes(m.minutes))issues.push("条件因子周期应为 5、15、30 或 60 分钟。");
-  if(!Array.isArray(m.indicator_library)||m.indicator_library.length>24)return ["请检查因子列表（最多 24 项）。"];
+  if(!Array.isArray(m.indicator_library)||m.indicator_library.length>128)return ["请检查因子列表（最多 128 项）。"];
   if(m.risk&&!m.indicator_library.length)issues.push("第 2 步至少需要一个因子。");
   for(const d of m.indicator_library){
     if(!/^[A-Za-z_][A-Za-z_0-9]*$/.test(d.id)||ids.has(d.id.toLowerCase())||!d.expression.trim()||!d.name.trim())issues.push("请检查因子名称、唯一 ID 和公式。");
     ids.add(d.id.toLowerCase());
   }
+  if(m.risk)issues.push(...SignalLayers.issues(m,linked),...RiskComponents.issues(m,linked));
   if(m.replay?.start_month>m.replay?.end_month)issues.push("第 5 步开始月不能晚于结束月。");
   if(!m.groups.long.rows.length&&!m.groups.short.rows.length)issues.push("第 3 步至少需要一个方向的信号。");
-  for(const [key,formula] of ruleTerms(m)){
+  for(const [key,formula] of ruleTerms(m,linked)){
     if(key!=="wick"&&!formula.trim())issues.push(key+" 需要填写表达式。");
-    for(const [_,id] of formula.matchAll(/\b(?:cur|prev|bar|hour)\.(\w+)/g))if(!m.indicator_library.some(d=>d.id===id))issues.push(key+" 缺少 "+id);
+    for(const [_,id] of formula.matchAll(/\b(?:cur|prev|bar|hour|m[0-9]+)\.(\w+)/g))if(!m.indicator_library.some(d=>d.id.toLowerCase()===id.toLowerCase()))issues.push(key+" 缺少 "+id);
   }
   return issues;
 }
-function ruleTerms(m){
-  return [...Object.entries(m.groups).flatMap(([key,g])=>groupLeaves(g).map(t=>[groupNames[key],t.formula])),
+function ruleTerms(m,linked){
+  const conditions=Object.entries(m.groups).flatMap(([key,g])=>groupLeaves(g).map(t=>[groupNames[key],t.formula]));
+  if(linked)return [...conditions,["wick",m.risk.wick],...(linked.sizing?.expression?[["仓位公式",linked.sizing.expression]]:[])];
+  return [...conditions,
+    ...(m.reductions||[]).map((r,i)=>["减仓 "+(i+1),r.when]),
+    ...(m.sizing?.expression?[["仓位公式",m.sizing.expression]]:[]),
     ...Object.entries(m.risk||{}).filter(([,v])=>typeof v==="string"),...(m.risk?.tighten||[]).flatMap((r,i)=>[["收紧 "+(i+1),r.when],["限制 "+(i+1),r.limit]])];
 }
 function ruleButton(text,fn,cls="text-link"){
@@ -224,13 +256,16 @@ function attachFactor(id){
     if(old&&old.expression!==d.expression)throw Error(d.id+" 与本策略里的公式不同。请先重命名本地因子，再加入共享版本。");
     if(!old)additions.push(cloneRules(d));
   }
-  if(defs.length+additions.length>24)throw Error("每份策略最多 24 个因子。");
+  if(defs.length+additions.length>128)throw Error("每份策略最多 128 个因子。");
   if(additions.length){defs.push(...additions);ruleChanged(true,true);}
 }
 function factorRefs(id){
-  const test=new RegExp("\\b"+id+"\\b","i");
+  const test=new RegExp("\\b"+id+"\\b","i"),token=new RegExp("\\b(?:cur|prev|bar|hour|m[0-9]+)\\."+id+"\\b","i");
   return [...new Set([...ruleModel().indicator_library.filter(d=>d.id!==id&&test.test(d.expression)).map(d=>d.name),
-    ...ruleTerms(ruleModel()).filter(([,f])=>test.test(f)).map(([k])=>k)])];
+    ...SignalLayers.refs(ruleModel()).filter(([d,k])=>d[k]===id).map(([, ,label])=>label),
+    ...ruleTerms(ruleModel(),modulesOn()).filter(([,f])=>token.test(f)).map(([k])=>k),
+    ...(modulesOn()&&$("formula-scene").value===id?["场景方向"]:[]),
+    ...(activeSizing().shared&&activeSizing().key==="expression"&&token.test($("sizing-expression").value)?["仓位公式"]:[])])];
 }
 function renameFactor(d,input){
   const name=input.value.trim(),old=d.id;
@@ -238,22 +273,29 @@ function renameFactor(d,input){
   if(!/^[a-z][a-z0-9_]{0,31}$/.test(name)||ruleModel().indicator_library.some(x=>x!==d&&x.id.toLowerCase()===name)){
     input.value=old;a3Message("因子 ID 使用小写字母开头，限 32 位字母、数字和下划线，且不可重复。",true);return;
   }
-  const replace=v=>v.replace(new RegExp("(\\b(?:cur|prev|bar|hour)\\.)"+old+"\\b","g"),"$1"+name);
+  const replace=v=>v.replace(new RegExp("(\\b(?:cur|prev|bar|hour|m[0-9]+)\\.)"+old+"\\b","g"),"$1"+name);
   for(const other of ruleModel().indicator_library)other.expression=replaceIndicatorNames(other.expression,new Map([[old.toLowerCase(),name]]));
   for(const g of Object.values(ruleModel().groups))for(const t of groupLeaves(g))t.formula=replace(t.formula);
   for(const [k,v] of Object.entries(factorEdit?.risk||{}))if(typeof v==="string")factorEdit.risk[k]=replace(v);
   for(const stage of factorEdit?.risk.tighten||[])for(const k of ["when","limit"])stage[k]=replace(stage[k]);
+  for(const row of factorEdit?.reductions||[])row.when=replace(row.when);
+  if(factorEdit?.sizing?.expression)factorEdit.sizing.expression=replace(factorEdit.sizing.expression);
+  if(activeSizing().shared&&activeSizing().key==="expression")$("sizing-expression").value=replace($("sizing-expression").value);
+  for(const [item,key] of SignalLayers.refs(ruleModel()))if(item[key]===old)item[key]=name;
+  if($("formula-scene").value===old){
+    $("formula-scene").add(new Option(name,name));$("formula-scene").value=name;
+  }
   d.id=name;ruleChanged(true,true);
 }
 function rulePalette(){
   const defs=ruleModel().indicator_library;
-  const box=ruleBox("策略因子 · "+defs.length+" / 24","从因子库加入时一并复制依赖。这里的公式仅影响当前策略，修改 ID 会同步更新引用。");
+  const box=ruleBox("策略因子 · "+defs.length+" / 128","从因子库加入时一并复制依赖。这里的公式仅影响当前策略，修改 ID 会同步更新引用。");
   const bar=el("div",undefined,"rule-toolbar");
   const pick=ruleSelect("从因子库加入",[["","从因子库加入…"],...savedIndicatorCatalog().map(d=>[d.id,d.name+" · "+d.id])],"",id=>{
     try{if(id)attachFactor(id);}catch(e){a3Message(e.message,true);}pick.value="";
   });
   bar.append(pick,ruleButton("＋ 新建因子",()=>{
-    if(defs.length>=24)return a3Message("因子已达上限。",true);
+    if(defs.length>=128)return a3Message("因子已达上限。",true);
     let n=1;while(defs.some(d=>d.id==="factor_"+n))n++;
     defs.push({id:"factor_"+n,name:"新因子 "+n,expression:"close",pane:"separate"});ruleChanged(true,true);
     all(".rule-def input").at(-1)?.select();
@@ -283,10 +325,11 @@ function ruleFormula(obj,key,title,scope){
   input.setAttribute("aria-label",title);input.autocomplete="off";input.spellcheck=false;input.oninput=()=>{input.value=input.value.replace(/[\r\n]+/g," ");obj[key]=input.value;};
   const options=[["","插入因子…"]];
   {
-    for(const [clock,caption] of Object.entries(clockNames))if((factorEdit||scope!=="held"&&["cur","prev"].includes(clock))&&(clock!=="cur"||scope!=="wick"))for(const d of ruleModel().indicator_library)
+    for(const [clock,caption] of Object.entries(ruleClocks(ruleModel())))if((factorEdit||scope!=="held"&&["cur","prev"].includes(clock))&&(clock!=="cur"||scope!=="wick"))for(const d of ruleModel().indicator_library)
       options.push([clock+"."+d.id,caption+" · "+d.name+" ("+d.id+")"]);
   }
-  if(decisionEdit&&scope!=="held")for(const [k,name] of Object.entries(scoreVariables)){
+  if(decisionEdit?scope!=="held":scope!=="wick")for(const [k,name] of Object.entries(scoreVariables)){
+    if(!decisionEdit&&!SignalLayers.active(factorEdit,k))continue;
     if(isBandProfile(state.draft)&&k.endsWith("_score"))continue;
     options.push([k,(isBandProfile(state.draft)&&k==="direction"?"原布林方向 ±1":name)+" · "+k]);
   }
@@ -298,7 +341,7 @@ function ruleFormula(obj,key,title,scope){
     if(!token)return;
     let start=input.selectionStart,end=input.selectionEnd;
     if(start===end){
-      const found=[...input.value.matchAll(/\b(cur|prev|bar|hour)\.\w+\b/g)].find(m=>m.index<=start&&m.index+m[0].length>=start);
+      const found=[...input.value.matchAll(/\b(cur|prev|bar|hour|m[0-9]+)\.\w+\b/g)].find(m=>m.index<=start&&m.index+m[0].length>=start);
       if(found){start=found.index;end=start+found[0].length;}
       else if(numeric(input.value)){start=0;end=input.value.length;}
     }
@@ -322,7 +365,7 @@ const comparisons={">":"大于","<":"小于",">=":"大于等于","<=":"小于等
 function describeSignal(token){
   const [clock,id]=token.split(".");
   const def=ruleModel()?.indicator_library.find(d=>d.id===id);
-  if(def)return [def.name,clockNames[clock]+" · "+def.id];
+  if(def)return [def.name,(ruleClocks(ruleModel())[clock]||clock)+" · "+def.id];
   return [token==="direction"&&isBandProfile(state.draft)?"布林触发方向":scoreVariables[token]||eventLabels[token]||stateNames[token]||token,token];
 }
 function ruleItem(term,scope,score,index,remove){

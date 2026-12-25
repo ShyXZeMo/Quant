@@ -130,7 +130,18 @@ function syncProfiles(){
   const focusedId=list.contains(document.activeElement)?document.activeElement.dataset.profileId:null;
   list.replaceChildren();
   if(!registry){list.append(el("p","正在读取策略…","empty"));return;}
-  const active=registry.active||{},saved=registry.profiles||[],library=libraryProfiles(registry);
+  const selected=state.isNew?null:state.draft?.id;
+  const aliases=registry.equivalent_profiles||{},library=profileChoices(registry,selected);
+  const variants=$("profile-variants"),group=id=>Object.hasOwn(aliases,id)?aliases[id]:id;
+  const allProfiles=libraryProfiles(registry),copies=allProfiles.filter(p=>group(p.id)===group(selected));
+  variants.hidden=copies.length<2;
+  variants.replaceChildren(...copies.map(p=>new Option("相同配置 · "+p.name+" · "+p.id,p.id)));
+  if(selected)variants.value=selected;
+  variants.onchange=()=>{
+    const p=copies.find(v=>v.id===variants.value);
+    if(p&&!state.profileBusy&&confirmSwitch())editProfile(p);
+    else variants.value=selected;
+  };
   const nameCounts=new Map();
   for(const p of library)nameCounts.set(p.name,(nameCounts.get(p.name)||0)+1);
   txt("strategy-count",String(library.length+(state.isNew&&state.draft?1:0)));
@@ -150,6 +161,8 @@ function syncProfiles(){
     const mode=[executionPlan(p)?.contract?.replace("_USDT","")||p.rules?.contract?.replace("_USDT",""),p.projection?"分仓预算":method.method.title].filter(Boolean).join(" · ");
     btn.classList.toggle("running",!!running);
     btn.append(el("span",p.name),el("small",[mode,status].filter(Boolean).join(" · ")));
+    const count=allProfiles.filter(v=>group(v.id)===group(p.id)).length;
+    if(count>1)btn.append(el("small","相同配置 · "+count+" 份"));
     if(nameCounts.get(p.name)>1)btn.append(el("small","ID "+p.id));
     btn.addEventListener("click",()=>{
       if(editing&&!state.profileConflict){showStrategyPicker(false);return;}
@@ -196,7 +209,7 @@ function createDraft(source,name){
 $("new-profile").addEventListener("click",()=>{
   if(!confirmSwitch())return;
   const id="gq-"+Date.now().toString(36);
-  editProfile(state.comboEditor?.score?freshScore(id,"新评分策略"):{id,name:"新因子策略",rules:newRules()},true);
+  editProfile({id,name:"新策略",rules:newRules(),margin_mode:"isolated"},true);
   setStrategyStep(1);$("strategy-identity").open=true;$("p-name").select();
 });
 function copyStrategyDraft(profile){
@@ -231,13 +244,15 @@ $("profile-form").addEventListener("input",e=>{
     if(e.target.id==="cal-id")$("p-id").value=e.target.value;
     state.dirty=true;a3Message("");formControls();return;
   }
-  if(e.target.id==="signal-method")return;
   if(e.target.hasAttribute("data-news-source"))$("event-sources").dataset.edited="true";
   if(e.target.id==="demo-multiple")$("stage-atr").value=e.target.value;
   if(e.target.id==="kelly-reward-risk")$("stage-reward").value=e.target.value;
   if(e.target.id==="execution-family"||e.target.id==="sizing-method"){changeSizing(e.target);return;}
   if(factorEdit&&e.target.id==="stage-leverage"){
-    factorEdit.leverage=e.target.valueAsNumber;scheduleRuleFeed(650);
+    factorEdit.leverage=e.target.valueAsNumber;
+  }
+  if(factorEdit&&e.target.closest('#strategy-step-4,#cmp-stage-cost,#cmp-direction-scores,#cmp-regime-scores,#cmp-score-volatility')){
+    scheduleEstimate();
   }
   if(e.target.matches("[data-module-key],#stage-controls input,#stage-controls select,#formula-scene")){
     setModuleMode();return;
@@ -266,9 +281,24 @@ $("profile-form").addEventListener("input",e=>{
   if(!state.profileConflict&&!state.profileBusy)txt("profile-message","");
   state.dirty=true;formControls();
 });
-async function fetchProfiles(){
+// The account list may arrive before the catalog. Overview launches and
+// workspace initialization share a single read for this signed-in user.
+let catalogFlight;
+function fetchProfiles(){
+  const key=JSON.stringify([QuantDesk.workspace(),state.user?.id]);
+  if(catalogFlight?.key===key)return catalogFlight.promise;
+  const flight={key,promise:loadProfiles(key)};
+  catalogFlight=flight;
+  const release=()=>{if(catalogFlight===flight)catalogFlight=null;};
+  flight.promise.then(release,release);
+  return flight.promise;
+}
+async function loadProfiles(key){
   const previous=state.profiles;
-  const loaded=await api("/api/profiles");
+  const [loaded,templates]=await Promise.all([api("/api/profiles"),
+    state.moduleTemplates||QuantDesk.read("profiles/templates").catch(()=>null)]);
+  if(leavingWorkspace||key!==JSON.stringify([QuantDesk.workspace(),state.user?.id]))return;
+  state.moduleTemplates=templates;
   if(!Array.isArray(loaded.profiles)||!loaded.active)throw new Error("服务端尚未提供策略注册表");
   if(state.profileBusy||(previous!==state.profiles&&loaded.revision<state.profiles.revision))return;
   state.eventFeatures=loaded.event_features;

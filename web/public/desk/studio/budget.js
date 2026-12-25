@@ -99,7 +99,12 @@ function renderSizingInputs(sizing,locked){
     const invalid=active&&field.value!==""&&key!=="win_rate_pct"&&key!=="expression"&&!(field.valueAsNumber>0);
     let issue=invalid?"请输入大于 0 的数值。":"";
     if(active&&key==="expression"&&field.value){
-      try{ruleEvaluate(field.value,{price:null,entry:null,side:null,capacity:null});}
+      try{
+        const inputs={price:null,mark:null,entry:null,side:null,equity:null,capacity:null,adds:null};
+        for(const d of ruleModel()?.indicator_library||[])for(const k of Object.keys(clockNames))inputs[k+"."+d.id]=null;
+        for(const k of Object.keys(scoreVariables))if(decisionEdit||SignalLayers.active(factorEdit,k))inputs[k]=null;
+        ruleEvaluate(field.value,inputs);
+      }
       catch(e){issue="请检查比例公式。"+e.message;}
     }
     field.setCustomValidity(issue);
@@ -125,10 +130,8 @@ function renderSizingControls(){
   const status=$("sizing-constraints");
   const changed=edit.originalRoute!==edit.route;
   const notes=current.note?[current.note]:[];
-  if(needsSizingCopy())notes.push("模拟交易已绑定原策略，保存时会新建分仓副本，原绑定不变。");
-  if(staged)notes.push("联动分仓使用单向持仓。选择基差或跨市场缩量时，需要同步的参照行情。");
+  if(staged)notes.push("选择基差或跨市场缩量时，需要同步的参照行情。");
   if(staged&&current.shared)notes.push("算法先计算整笔计划，再按原有首仓、追加与保护规则执行。");
-  else if(staged&&formula)notes.push("分仓使用独立的仓位、加仓和保护参数。切回公式策略可继续编辑原公式。");
   if(changed&&edit.route==="native")notes.push("已切回"+current.title+"，原分仓与独立保护规则停用。保存前可切回查看原参数。");
   if(changed&&edit.route==="stage"&&!formula)notes.push("通用分仓使用独立的名义上限和退出规则，请核对持仓方向、止损和止盈。");
   if(edit.route==="calibrated"&&!current.shared)notes.push("历史校准使用 ETH 15 分钟盘中信号、单向持仓和模型退出。");
@@ -176,6 +179,11 @@ function changeSizing(input){
   }
   if(input.id==="execution-family"){
     if(factorEdit&&edit.route==="native"){
+      const conflict=RiskComponents.stageConflict(factorEdit);
+      if(conflict||StrategyComponents.precise()){
+        input.value=edit.route;
+        return showEditingIssue({node:input,message:conflict||"请先关闭精细撮合。"});
+      }
       const size=document.querySelector('#factor-step-4 [data-rule-field="size"]');
       if(size&&(!size.validity.valid||!size.value.trim())){
         input.value=edit.route;
@@ -211,7 +219,7 @@ function changeSizing(input){
     }
   }
   loadSizingInputs(edit,activeSizing());
-  state.dirty=true;
+  scheduleEstimate();state.dirty=true;
   txt("profile-message","");
   if(factorEdit)renderRules();
   syncWorkTabs();

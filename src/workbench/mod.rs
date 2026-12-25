@@ -26,6 +26,7 @@ pub mod supervisor;
 pub mod tape;
 mod ticks;
 
+mod recipe;
 mod score;
 mod stages;
 fn sizing(v: &serde_json::Value) -> anyhow::Result<crate::strategy::Sizing> {

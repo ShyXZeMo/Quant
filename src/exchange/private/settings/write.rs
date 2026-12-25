@@ -26,14 +26,30 @@ impl Client {
         anyhow::bail!("交易所回读与目标保证金或杠杆不一致")
     }
 
-    async fn set_margin(&self, name: &str, margin: MarginMode) -> Result<()> {
+    async fn set_margin(&self, name: &str, p: &Adjustment) -> Result<()> {
+        let margin = p.margin;
         let ok = match self.venue {
             Venue::Gate => {
                 let body = json!({"contract":name,"mode":margin.trade_code().to_uppercase()});
-                let r = self
-                    .call("/api/v4/futures/usdt/positions/cross_mode", "", Some(&body))
-                    .await?;
-                r["contract"] == name
+                // Gate uses different routes AND receipt shapes. Use the mode
+                // verified after any position switch, never the preflight mode.
+                let route = match p.to {
+                    PositionMode::Dual => "/api/v4/futures/usdt/dual_comp/positions/cross_mode",
+                    PositionMode::Single => "/api/v4/futures/usdt/positions/cross_mode",
+                };
+                let r = self.call(route, "", Some(&body)).await?;
+                let matches = |row: &Value| {
+                    row["contract"] == name
+                        && row
+                            .get("pos_margin_mode")
+                            .is_none_or(|m| MarginMode::parse(m).ok() == Some(margin))
+                };
+                match p.to {
+                    PositionMode::Single => matches(&r),
+                    PositionMode::Dual => r.as_array().is_some_and(|rows| {
+                        (1..=2).contains(&rows.len()) && rows.iter().all(matches)
+                    }),
+                }
             }
             Venue::Binance => {
                 let body = json!({"symbol":name,"marginType":margin.code().to_uppercase()});
@@ -117,7 +133,7 @@ impl Client {
         } else {
             if levels.iter().any(|l| l.margin != p.margin) {
                 check().await?;
-                self.set_margin(&name, p.margin).await?;
+                self.set_margin(&name, &p).await?;
                 levels = self.read_after(&p, true).await?;
             }
             for (leg, l) in levels.iter().enumerate() {

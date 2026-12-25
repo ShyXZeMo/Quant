@@ -52,7 +52,7 @@
 .cmp-metrics {grid-template-columns:repeat(auto-fit,minmax(min(100%,145px),1fr))}
 .cmp-metric {display:grid;gap:6px;align-content:start;padding:12px;background:var(--panel);border-radius:9px}
 .cmp-metric strong {font:600 17px var(--mono)}
-#strategy-detail.cmp-precision :is(#position-workspace,#factor-step-4,#sizing-settings,#performance-panel,#factor-history,.review-path[aria-labelledby="execution-title"],.task-review,.local-paper-history,#module-permission) {display:none!important}
+#strategy-detail.cmp-precision :is(#position-workspace,#factor-step-4,#sizing-settings,#performance-panel,.review-path[aria-labelledby="execution-title"],.task-review,.local-paper-history,#module-permission) {display:none!important}
 #strategy-detail.cmp-precision .review-paths {grid-template-columns:minmax(0,1fr)}
 @container (width < 540px){
   .cmp-top {gap:5px;padding:12px;flex-wrap:wrap}
@@ -71,3 +71,24 @@
 .cmp-card {scroll-margin-block-start:12px}
 .cmp-reused:empty {display:none}
 @container (width < 600px){.cmp-reuse {grid-template-columns:1fr}}
+
+#profile-variants {max-width:100%;font-size:12px}
+.cmp-reuse [hidden] {display:none!important}
+.cmp-reused[data-error=true] {color:var(--down)}
+#strategy-config-panel #cmp-stage-reuse {margin:0 0 16px}
+#cmp-reuse {background:color-mix(in srgb,var(--lime) 3%,var(--inner))}
+#cmp-reuse>.cmp-top {padding:10px 14px}
+#cmp-reuse .cmp-caption strong:before {width:9px;height:9px;border-radius:2px;transform:rotate(45deg)}
+#cmp-reuse .cmp-caption {align-items:center;display:flex;gap:14px;flex-wrap:wrap}
+#cmp-reuse .cmp-open {background:color-mix(in srgb,var(--lime) 9%,transparent);padding-inline:14px}
+#cmp-reuse select.cmp-jump {width:160px;min-height:32px;height:32px;font-family:inherit;font-size:12px;line-height:1.3;padding-block:4px}
+.cmp-reuse:has(label:nth-child(3):not([hidden])) {grid-template-columns:repeat(3,minmax(0,1fr)) auto}
+@container (width < 700px){
+  #cmp-reuse .cmp-caption small {display:none}
+  .cmp-reuse:has(label:nth-child(3):not([hidden])) {grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@container (width < 470px){
+  #cmp-reuse>.cmp-top {display:grid;grid-template-columns:1fr auto;gap:8px}
+  #cmp-reuse select.cmp-jump {grid-column:1/-1;grid-row:2;width:100%}
+  .cmp-reuse:has(label:nth-child(3):not([hidden])) {grid-template-columns:1fr}
+}

@@ -198,7 +198,13 @@ impl Binder<'_> {
                         | Var::Trend
                 )
             {
-                ensure!(self.config.scores.is_some(), "评分变量缺少对应的评分层");
+                let enabled = self.config.scores.as_ref().is_some_and(|s| match var {
+                    Var::AtrPct => s.atr.is_some(),
+                    Var::Direction | Var::DirectionScore => s.direction.is_some(),
+                    Var::Trend | Var::RegimeScore => s.regime.is_some(),
+                    _ => false,
+                });
+                ensure!(enabled, "{name} 缺少对应的评分层，请添加该组件或修改公式");
             }
             if var == Var::ModelScore {
                 self.uses_model = true;

@@ -49,7 +49,9 @@
 
 | 方法与路径 | 约定 |
 |---|---|
-| GET /profiles | 当前策略库、指标、分组和 revision，可加 revision 查询旧版 |
+| GET /profiles | 当前可编辑配置、指标、分组和 revision，equivalent_profiles 将等价 ID 映射到列表代表。显式指定 revision 时返回该版原始快照 |
+| GET /profiles/templates | 可复用的内置策略模板，不写入当前工作区 |
+| POST /profiles/normalize | 传入单条策略对象，转换并验证旧评分配置，返回可编辑策略。不保存、不启动 |
 | POST /profiles/save | revision、profile，可传 create_only。/profiles/a3/save 为相同入口 |
 | POST /profiles/activate、/profiles/delete | revision、id。/profiles/a3/delete 为删除别名 |
 | GET /profiles/versions | 最近 100 个整库版本及内置版本 0 |
@@ -81,21 +83,21 @@
 | POST /runner/preview | 传 strategy_id、revision、symbol、sample_seconds、source（public 或 sample），可选 evaluation_ms（20 或 200，仅用于公开盘中策略），读取已保存策略的参数，不读取私有账户 |
 | GET /runner/limits | 按 `exchange` 和 `symbol` 查询主网公开的合约杠杆范围。返回 `exchange`、`symbol` 和 `limits`（整数 `min`、`max`）。`limits=null` 表示没有统一公开范围，须按账户档位核验。该接口不读取私有账户 |
 | POST /runner/prepare | 从报告启动传 job_id，直接运行传 direct 对象（字段同 preview），另传 targets。每户传 account_id、revision，可加 initial_usdt、leverage、max_notional_usdt、fixed_notional_usdt。返回每户的 job_id。直接启动的编号以 direct- 开头，绑定账户版本，使用该编号启动时必须传对应账户和 follow=true。按报告准备交易所账户时，缺省预算采用 result.strategy_capital 所指的原策略资金。本地固定回放沿用报告的 result.capital。交易所账户逐户检查可用余额，主网还检查最终杠杆，有一户超限时整批不创建。本步不启动交易 |
-| POST /runner/review | 所有者核对实盘或持仓模式变更时提交 targets，每项为 account_id、revision、job_id、follow。返回 180 秒内一次有效的 review_id，绑定当前登录会话和完整目标列表，此时没有交易任务 |
+| POST /runner/review | 所有者核对交易所任务时提交 inspect_settings=true 和 targets，每项为 account_id、revision、job_id、follow。返回 180 秒内一次有效的 review_id，绑定当前登录会话和完整目标列表，此时没有交易任务 |
 | POST /runner/start、/runner/batch | 单户传 job_id、account_id、revision、follow，批量时包在 targets 数组。未指定账户的单户请求使用本地模拟。外部账户要求核验与确认。主网实盘必须走 batch，携带 review_id，无需输入逐户确认文字，任一项不匹配则整批不启动 |
 | GET /runners | 以 task_id 选中运行任务，也可按 job_id 定位。direct_runs 提供直接任务的策略和账户摘要。reports 中的 matches_current 表示报告策略快照与当前库中的同编号策略是否相同。before 查看更早流水。同一报告可以对应多个任务，推荐使用 task_id。同账户、策略、合约隐藏被后续任务替代的异常记录，运行和待对账仍可见。盘中任务的 feed_state 可为 connecting、aligning、idle、streaming。其他任务可为空。任务异常单独读取 error |
 | POST /runner/stop | 传 task_id、generation，避免过时页面停止重启后的任务。外部账户进入待对账 |
 | POST /runner/remove | 传 task_id、generation。只允许所有者移除当前代次的 stopped 或无委托记录的 failed 任务。历史执行流水不变 |
 | POST /runner/reconcile | 传 task_id、generation 和人工核对确认。服务端重新核对账户身份、空仓和挂单 |
 
-**持仓模式变更** 由网页所有者在启动时单独确认，适用于交易所模拟盘和实盘。平台影响范围见[工作台说明](workbench.md#启动时切换持仓模式)。
+**启动时核对交易所设置** 适用于交易所模拟盘和实盘。变更需当前工作区所有者在网页弹窗确认。[操作步骤与范围](workbench.md#启动时核对交易所设置)
 
-1. 当账户单向或双向模式不符合策略时，向 `/runner/prepare` 额外传入 `"review_position_changes":true`。这只允许准备待核对的参数。省略时要求原模式匹配。
-2. 在 `/runner/review` 的目标项中仅对需要切换的账户附加 `"position_change":{"from":"single","to":"dual"}` 或反向的变更。服务端核对账户快照和已编译策略，将切换方向纳入一次性确认。两个步骤都不修改交易所。
-3. 仅在确认弹窗后向 `/runner/batch` 提交相同目标列表、`review_id` 和 `"confirm_position_changes":true`。模拟盘保留原来的逐户确认字段。若无切换，省略变更字段。`/runner/start` 不能切换。
-4. 执行端只允许对应任务在启动阶段使用一次切换授权。授权绑定账户版本、任务代次和方向，自任务创建起 180 秒内有效。启动接口成功表示任务已登记，具体结果查看 `/runners`。交易所拒绝或回读不一致时不进入交易。
+1. `/runner/prepare` 可传 `"review_position_changes":true` 允许准备一个需要切换持仓模式的批次。若省略，已知持仓模式须匹配。此时没有调整授权。
+2. 向 `/runner/review` 传 `"inspect_settings":true` 和完整 `targets`。服务端按最新的签名查询结果计算差异，返回 `review_id`、按账户 ID 索引的 `checked_modes` 和 `settings_changes`。每项调整包含 `account_id`、`symbol`、`from`、`to`、`margin`、`leverage` 和当前各档 `current`。持仓模式为 `single` 或 `dual`。此请求不修改交易所。
+3. 以 `checked_modes` 为准，仅对持仓模式需要改变的目标附加 `position_change`（含 `from`、`to`）。向所有者展示所有差异和整批账户数。确认后向 `/runner/batch` 传原 `review_id`、完整 `targets`，有差异时把 `settings_changes` 完整原样传作 `confirm_settings`，需要切换单双向时加 `"confirm_position_changes":true`。模拟盘保留逐户确认字段。不得复用过期、其他会话、缺项、改序或参数不同的确认。
+4. 启动成功仅表示任务已登记。执行器在启动阶段对每个受影响的任务凭一次性授权复核并调整。授权绑定任务代次、账户版本、策略快照、合约和具体变更，自任务创建起有效 180 秒。读取 `/runners` 确认实际结果。单户 `/runner/start`、插件启停及仅核对持仓模式的旧请求均不能授权合约保证金和杠杆写入。
 
-**Bitget 执行参数** 在策略对象顶层设置 `bitget_margin_mode`。可用 `isolated`（默认逐仓）或 `crossed`（全仓）。该值随策略快照冻结，杠杆取各账户最终参数。只有 Bitget 交易所任务启动时按需同步并复核。预览、保存、核验和回测均不修改交易所设置。
+策略顶层 `margin_mode` 支持 `isolated` 或 `crossed`，与旧字段 `bitget_margin_mode` 互斥。旧配置未指定统一模式时保留原行为。杠杆取最终账户参数。停止和失败不回滚已生效的更改。
 
 **回测任务** 接受 UTC 日期、分钟或秒，需与所选采样周期对齐。成功后先返回任务编号，轮询 `GET /api/desk/job/status?id=...` 即可，不必保持提交连接。工作区中未完成的同一请求会返回同一编号。`market.phase` 在准备期间为 `waiting`、`checking`、`loading` 或 `writing`，提交完整输入快照后为空。`market.reused` 与 `market.fetched` 分别为复用和新增的主行情根数。计算阶段用 `completed_bars`、`total_bars` 读取进度。旧记录可能没有 `market`。
 

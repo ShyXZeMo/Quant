@@ -126,22 +126,36 @@ function formulaTokens(expression){
 function resolveIndicatorTemplate(template,library){
   const available=new Map(library.map(d=>[d.id.toLowerCase(),d]));
   const additions=[],resolvedIds=new Map();
-  // Templates list dependencies first. Resolve each input to its actual ID before comparing the next formula.
-  for(const def of template){
+  // A custom file may contain forward references. Resolve the whole graph
+  // before choosing names to avoid binding to an unrelated local definition.
+  const byId=new Map(template.map(d=>[d.id.toLowerCase(),d])),ordered=[],visiting=new Set(),done=new Set();
+  function visit(def){
+    const key=def.id.toLowerCase();
+    if(done.has(key))return;
+    if(visiting.has(key))throw Error("指标循环引用 "+def.id);
+    visiting.add(key);
+    for(const k of indicatorInputs(def,byId))visit(byId.get(k));
+    visiting.delete(key);done.add(key);ordered.push(def);
+  }
+  for(const d of template)visit(d);
+  for(const def of ordered){
     const expression=replaceIndicatorNames(def.expression,resolvedIds),key=formulaTokens(expression);
     let selected;
     if(key){
       const sameFormula=d=>formulaTokens(d.expression)===key;
-      const named=available.get(def.id);
+      const named=available.get(def.id.toLowerCase());
       selected=named&&sameFormula(named)?named:Array.from(available.values()).find(sameFormula);
     }
     if(!selected){
       let id=def.id;
-      for(let n=2;available.has(id.toLowerCase());n++)id=def.id+"_"+n;
+      for(let n=2;available.has(id.toLowerCase());n++){
+        const suffix="_"+n;
+        id=def.id.slice(0,32-suffix.length)+suffix;
+      }
       selected={...def,id,expression};
       available.set(id.toLowerCase(),selected);additions.push(selected);
     }
-    resolvedIds.set(def.id,selected.id);
+    resolvedIds.set(def.id.toLowerCase(),selected.id);
   }
   return {additions,resolvedIds};
 }

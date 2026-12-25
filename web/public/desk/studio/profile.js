@@ -6,6 +6,9 @@ const profileFields=["id","name","event_policy",...numberFields];
 const managedProfiles=registry=>registry?.managed_profiles||[];
 const getStored = (id) => managedProfiles(state.profiles).find(p=>p.id===id)||state.profiles?.profiles.find(p=>p.id===id)||state.profiles?.factor_profiles?.find(p=>p.id===id);
 const getLibraryProfile=id=>getStored(id)||normalizedLibrary(state.profiles||{}).find(p=>p.id===id);
+function profileChoices(registry,preferred){
+  return QuantDesk.uniqueProfiles(libraryProfiles(registry),registry.equivalent_profiles,preferred);
+}
 function libraryProfiles(registry){
   const profiles=[...normalizedLibrary(registry),...registry.profiles,...managedProfiles(registry)];
   // The immutable system baseline is only a fallback for an empty workspace.

@@ -1647,7 +1647,7 @@ dependencies = [
 
 [[package]]
 name = "quantxzemo"
-version = "0.3.19"
+version = "0.3.21"
 dependencies = [
  "anyhow",
  "argon2",

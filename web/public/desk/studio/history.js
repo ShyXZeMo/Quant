@@ -32,8 +32,10 @@
         if(!profile)throw Error("这个版本中找不到所选策略。");
         if(copy){
           if(state.readOnly||state.profileBusy)throw Error("当前无法复制，请重新打开版本历史。");
+          const editable=await editableProfile(profile);
+          if(!active()||state.readOnly||state.profileBusy)return;
           dialog.close();
-          copyStrategyDraft(profile);
+          copyStrategyDraft(editable);
         }else{
           downloadStrategy(id+"-v"+revision,strategyFile(profile));
           note("");

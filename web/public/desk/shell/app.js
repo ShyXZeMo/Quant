@@ -52,7 +52,7 @@ if(state.researchPortal){
   for(const link of all('a[href="#backtest"]'))link.href=state.researchPortal+"/";
 }
 
-function researchInputs(profile,months=false){
+function researchInputs(profile){
   const initial_usdt=$("history-capital").valueAsNumber;
   if(profile?.projection){
     const data=state.profiles?.component_sources?.find(m=>m.id===profile.projection.dataset);
@@ -61,29 +61,20 @@ function researchInputs(profile,months=false){
       return {symbol:data.symbol,exchange:data.venue,start:stamp(data.start),end:stamp(data.until),sample:data.interval,initial_usdt};
     }
   }
-  if(months&&profile?.rules){
-    const {start_month=202212,end_month=202611}=profile.rules.replay||{};
-    const instant=(stamp,offset=0)=>new Date(Date.UTC(Math.floor(stamp/100),stamp%100-1+offset,1)).toISOString().slice(0,16);
-    const start=instant(start_month),end=instant(end_month,1);
-    const days=(Date.parse(end+"Z")-Date.parse(start+"Z"))/86400000;
-    const fine=profile.rules.execution?.setup||profile.rules.execution?.confirmation||profile.rules.minutes<=5;
-    const sample=days>640&&!fine?300:QuantDesk.network()==="sample"&&days<=110?10:60;
-    return {symbol:profile.rules.contract,start,end,sample,initial_usdt};
-  }
   return {initial_usdt,symbol:profile.rules?.contract||$("paper-symbol").value.trim().toUpperCase()};
 }
-function openSavedResearch(profile,months=false){
+function openSavedResearch(profile){
   if(!$("history-capital").reportValidity())return;
   const url=new URL(state.researchPortal+"/");
-  url.hash=new URLSearchParams({profile:profile.id,...researchInputs(profile,months)}).toString();
+  url.hash=new URLSearchParams({profile:profile.id,...researchInputs(profile)}).toString();
   location.assign(url.href);
 }
-function openResearchDraft(profile,months=false){
+function openResearchDraft(profile){
   if(!$("history-capital").reportValidity())return;
   const origin=location.origin,userId=state.user?.id;
   const tab=window.open(state.researchPortal+"/#draft","_blank");
   if(!tab){txt("profile-message","请允许交易台打开回测窗口，然后再试一次。");return;}
-  const draft={type:"gatequant.research.draft",profile:JSON.parse(JSON.stringify(profile)),...researchInputs(profile,months)};
+  const draft={type:"gatequant.research.draft",profile:JSON.parse(JSON.stringify(profile)),...researchInputs(profile)};
   function release(){window.removeEventListener("message",ready);clearTimeout(timer);}
   function ready(event){
     if(event.origin!==origin||event.source!==tab||event.data?.type!=="gatequant.research.ready")return;

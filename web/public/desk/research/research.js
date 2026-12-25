@@ -297,7 +297,7 @@ async function refresh(keepPages=false){
       $("bt-origin").textContent=QuantDesk.label()+" · 盘中信号按所选频率采样。每笔订单在下一可成交开盘模拟撮合。";
       sample.onchange=()=>{syncWindow();updateHint();state.toolbar?.schedule({immediate:true});};
     }
-    state.componentSources=catalog.component_sources||[];state.profiles=catalogProfiles(catalog);state.revision=catalog.revision;
+    state.componentSources=catalog.component_sources||[];state.profiles=catalogProfiles(catalog);state.equivalents=catalog.equivalent_profiles;state.revision=catalog.revision;
     state.defaults=catalog.research_defaults||{};state.archiveOnly=catalog.archive_only||[];
     const preferred=preferredResearchProfile(catalog.active?.id);
     renderProfiles(preferred);

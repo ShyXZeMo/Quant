@@ -152,14 +152,14 @@ function renderRules(){
   data.append(fields,el("p","预览使用所选行情平台。保存策略不会更改交易账户的杠杆、保证金或持仓。","form-note"));
   const tip="输入公式或在光标处插入因子。选中文本可替换。支持四则运算、比较、MIN、MAX、ABS 和 IF。";
   const guide=el("details",undefined,"rule-help");
-  guide.append(el("summary","公式与取值时点"),el("p",tip+" cur 为信号采样，prev 为最近已收盘主周期，bar 和 hour 为过滤异常影线后的已收盘主周期和小时线。","field-hint"),
+  guide.append(el("summary","公式与取值时点"),el("p",tip+" cur 为信号采样，prev 为最近已收盘主周期，bar 和 hour 为过滤异常影线后的已收盘主周期和小时线。m15.指标ID 可引用 15 分钟收盘值，m 后可输入 1 至 10080 的分钟数。","field-hint"),
     el("p","例如 bar.atr_pct < 0.3 或 IF(hour.atr_value > 30, 0.25, 0.5)。行情预览按所选平台的 K 线计算，回测按所选采样周期聚合。","field-hint"));
   market.append(workSection("factors","策略因子 · "+m.indicator_library.length+" 个",rulePalette(),guide));
   const clean=ruleBox("行情过滤与预热","影线条件成立时只保留该采样的实体，并跳过本周期内后续入场。填 0 可关闭影线过滤。");
   const warm=el("div",undefined,"field-grid");
   warm.append(numberField(m,"warmup","信号预热 · 主周期根数",0,5000),numberField(m,"clean_warmup","过滤预热 · 主周期根数",0,5000));
   clean.append(ruleFormula(r,"wick","异常影线条件 · 偏离率 %","wick"),warm);
-  if(!modulesOn()&&(m.execution?.setup||m.execution?.confirmation)){
+  if(m.execution?.setup||m.execution?.confirmation){
     const field=el("input"),options=m.execution;
     Object.assign(field,{type:"number",min:0,max:288,step:1,value:options.wick_cooldown_bars??"",placeholder:"沿用历史设置"});
     field.dataset.ruleField="wick_cooldown_bars";
@@ -175,9 +175,9 @@ function renderRules(){
   const policy=el("div",undefined,"field-grid three");
   timing.append(choice("同一周期",m,"first",[[true,"仅首个方向信号"],[false,"允许重复触发"]],bool));
   if(!modulesOn())policy.append(choice("反向有仓",m,"hedge",[[true,"允许双向持有"],[false,"跳过新开仓"]],bool));
-  policy.append(numberField(m,"max_adds","同向加仓上限 · 在线加仓须启用分仓管理",0,20));
-  if(!modulesOn())signals.append(executionControl(m,"setup"),executionControl(m,"confirmation"));
-  if(!modulesOn())signals.append(workSection("timing","触发频率 · "+(m.first?"仅首个信号":"允许重复触发"),timing));
+  if(!m.allocation)policy.append(numberField(m,"max_adds","同向加仓上限",0,20));
+  signals.append(executionControl(m,"setup"),executionControl(m,"confirmation"));
+  signals.append(workSection("timing","触发频率 · "+(m.first?"仅首个信号":"允许重复触发"),timing));
   const lots=m.execution?.lots;
   const plan=ruleBox("开仓参数",lots?"分仓预算会进一步限制每笔数量。":"");
   const sizingFields=el("div",undefined,"field-grid");
@@ -192,7 +192,7 @@ function renderRules(){
   }
   plan.append(sizingFields);
   if(state.sizing.nativeMethod==="expression")plan.append(ruleFormula(r,"size","可开数量占比公式 · %","entry"));
-  const add=ruleBox("同向加仓","在线加仓需要启用分仓管理。");
+  const add=ruleBox("持仓方式",m.allocation?"追加次数由回踩档位决定。":"");
   add.append(policy);
   const stops=ruleBox("初始保护","止损距离以开仓价为基准，支持数值或公式。");
   stops.append(ruleFormula(r,"stop_long","多仓止损距离 · %","entry"),
@@ -212,26 +212,8 @@ function renderRules(){
     if(r.tighten.length===12)return a3Message("最多 12 个阶段。",true);
     r.tighten.push({when:"",limit:"0"});ruleChanged();
   }));
-  if(!modulesOn())risk.append(riskPart("size",plan),riskPart("allocation",add,executionControl(m,"lots")),
-    riskPart("take",trail),riskPart("stop",stops,stages));
+  if(!modulesOn())risk.append(riskPart("size",plan),riskPart("allocation",add,...(m.allocation||m.reductions?.length?[]:[executionControl(m,"lots")])),
+    ...(r.trailing_points_pct==null?[riskPart("take",trail)]:[]),riskPart("stop",stops,stages));
   syncWorkTabs();
-  const history=$("factor-history"),months=[];
-  for(let i=0;i<48;i++){
-    const n=2022*12+11+i,year=Math.floor(n/12),month=n%12+1;
-    months.push([year*100+month,year+"-"+String(month).padStart(2,"0")]);
-  }
-  const options=el("div",undefined,"field-grid two");
-  const dates=m.replay;
-  function historyField(label,key,items,initial){
-    const field=ruleSelect(label,items,dates[key]??initial,value=>{
-      Object.assign(dates,{start_month:dates.start_month??202212,end_month:dates.end_month??202611,
-        [key]:Number(value)});
-      ruleChanged(false);
-    });
-    field.dataset.ruleField=key;
-    return ruleField(label,field);
-  }
-  options.append(historyField("回测开始月 · UTC","start_month",months,202212),historyField("结束月 · 含当月","end_month",months,202611));
-  history.replaceChildren(options);
   renderRuleFacts();
 }

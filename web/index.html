@@ -32,6 +32,9 @@
     <script defer src="/desk/studio/calibrated.js"></script>
     <script defer src="/desk/studio/component-fields.js"></script>
     <script defer src="/desk/studio/component-execution.js"></script>
+    <script defer src="/desk/studio/component-signals.js"></script>
+    <script defer src="/desk/studio/component-risk.js"></script>
+    <script defer src="/desk/studio/recipe-library.js"></script>
     <script defer src="/desk/studio/component-library.js"></script>
     <script defer src="/desk/studio/components.js"></script>
     <script defer src="/desk/studio/profile.js"></script>
@@ -368,13 +371,13 @@
       <p id="batch-position-summary"></p>
       <ul id="batch-position-list" aria-label="待调整的账户"></ul>
       <div id="batch-position-note">
-        <p>持仓模式影响所列合约范围。保证金模式和杠杆按目标合约核对，停止后保留修改。</p>
-        <p>有持仓或挂单时不启动，不自动平仓或撤单。</p>
-        <p id="batch-position-batch" hidden>各账户独立执行，部分失败不撤回已完成的修改。</p>
+        <p id="batch-position-shared" hidden>全仓共享账户保证金，风险可能超过本次预算。</p>
+        <p>有仓位或挂单时不启动。停止任务后保留已修改的设置。</p>
+        <p id="batch-position-batch" hidden>各账户独立执行，某一户失败不会撤回其他账户的修改。</p>
       </div>
       <div class="mode-actions">
         <button type="button" class="button" id="batch-position-cancel" autofocus>取消</button>
-        <button type="button" class="button primary" id="batch-position-accept">切换并启动</button>
+        <button type="button" class="button primary" id="batch-position-accept">修改并启动</button>
       </div>
     </dialog>
     <dialog id="qx-sources" aria-labelledby="qx-sources-title">
@@ -1122,6 +1125,12 @@
               >
                 <option value="">全部策略</option>
               </select>
+              <select
+                id="profile-variants"
+                data-editor-only="true"
+                aria-label="切换相同配置的策略"
+                hidden
+              ></select>
               <div
                 id="profile-list"
                 class="profile-list"
@@ -1565,13 +1574,6 @@
                       </p>
                     </section>
                     <section class="strategy-step" id="strategy-step-3" aria-label="信号与入场" hidden>
-                      <label id="signal-kind" hidden>
-                        信号方式
-                        <select id="signal-method">
-                          <option value="score">因子评分与组合条件</option>
-                          <option value="rules">纯公式条件</option>
-                        </select>
-                      </label>
                       <fieldset
                         class="rule-editor"
                         data-factor-step="3"
@@ -2481,7 +2483,6 @@
                               <strong id="module-replay-title">分仓回测</strong>
                               <p id="module-replay-note" class="form-note"></p>
                             </section>
-                            <fieldset class="rule-editor" id="factor-history" hidden></fieldset>
                             <div class="history-equity" id="history-equity">
                               <label for="history-capital">历史期初权益</label>
                               <div class="history-capital-entry">
@@ -2519,14 +2520,6 @@
                             <div class="review-actions">
                               <button type="button" class="button secondary" id="strategy-backtest">
                                 用当前版本回测 ↗
-                              </button>
-                              <button
-                                type="button"
-                                class="button secondary"
-                                id="strategy-date-replay"
-                                hidden
-                              >
-                                自定义区间回测 ↗
                               </button>
                             </div>
                           </section>

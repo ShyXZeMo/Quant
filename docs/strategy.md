@@ -52,6 +52,25 @@ ts,open,high,low,close,volume,liquidity_lots
 
 事件文件为 `occurred_at`、`visible_at`、`source`、`title`、`score` 组成的对象数组。公共事件通过编辑器第 2 步按区间主动合并。已提交的任务不会因发布新事件而改变。来源为空表示读取所有来源。按首次可见时间维护窗口，支持要求有效事件和发布后冻结新增仓位。缺失事件分数保持未知。平台不自行抓取新闻或估计事件评分。
 
+## 工作台配置
+
+工作台保存 `gatequant.factors.v1` 规则。已有评分配置在打开当前策略库、复制历史或导入时会先比较原版与转换后的执行计划、费用和杠杆覆盖结果。可等价转换时使用下表的统一字段。历史快照、只读基线和离线归档仍可按原始定义读取。下表中的路径均相对于策略的 `rules`。
+
+| 字段 | 用途 |
+| --- | --- |
+| `indicator_library`、`groups` | 每个策略一份指标库，市场、多空入场及多空退出各有条件组 |
+| `scores.direction`、`scores.regime`、`scores.atr` | 分别提供 `direction / direction_score`、`trend / regime_score`、`atr_pct`。可独立启用，引用前须配置 |
+| `confirm_samples` | 入场连续确认次数 |
+| `sizing`、`risk.size` | 仓位算法或基础可开数量占比。名义上限使用 `risk.max_notional_usdt`，双向预算可加 `risk.long_share_pct` |
+| `allocation`、`max_adds` | 首仓占比 `pilot_pct`、预留风险 `reserve_risk_usdt`、回踩比例 `pullback_pct`、最短间隔 `add_delay_secs`。可加更大的 `deep_pullback_pct`。使用时追加次数须与档位数相同 |
+| `reductions` | 按顺序检查 `when` 公式，根据 `pct` 减少剩余仓位。不能与逐笔分仓或联动分仓叠加 |
+| `risk.take_long / take_short` 或 `risk.take_roe_pct` | 方向价格距离和保证金收益率目标互斥。后者随本次杠杆换算 |
+| `risk.breakeven_pct`、`risk.trailing_points_pct` | 保本与固定距离跟踪。固定距离跟踪和峰值回吐互斥 |
+| `risk.max_holding_secs`、`risk.exit_on_opposite` | 持仓时限及反向退出 |
+| `risk.daily_loss_pct`、`risk.loss_limit`、`risk.cooldown_secs` | 日亏、连亏与同向冷却限制 |
+
+策略顶层的 `components` 用于[校准与条件动作](components.md)，`execution_modules` 用于联动分仓，`performance_risk` 用于绩效暂停与预警。变更参数时请核对实际启用的执行方式。精细撮合仍需匹配的数据源，仅用于研究。
+
 ## 组合规则
 
 在「因子库」写时序计算，在条件、仓位和风险中引用结果。名称不区分大小写，指标 ID 以英文字母开始，允许数字及下划线，最长 32 字符，须避开行情字段和函数名。同一快照可以前向引用，循环依赖会报错。每个来源按自己的可见时钟推进。

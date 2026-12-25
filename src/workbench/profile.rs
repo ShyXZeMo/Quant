@@ -8,7 +8,7 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 
-pub(super) fn validate(p: &Value) -> Result<()> {
+pub(crate) fn validate(p: &Value) -> Result<()> {
     if super::calibration::selected(p) {
         return super::calibration::compile(p).map(|_| ());
     }
@@ -51,12 +51,20 @@ pub(crate) fn compile(p: &Value, symbol: &str, settings: &Settings) -> Result<(P
         row.as_object_mut()
             .context("无效的策略对象")?
             .remove("performance_risk");
+        if let Some(override_leverage) = settings.leverage {
+            row["rules"]["leverage"] = json!(override_leverage);
+        }
+        ensure!(
+            !staged
+                || ["allocation", "reductions", "sizing"]
+                    .iter()
+                    .all(|k| row["rules"].get(*k).is_none()),
+            "联动执行与独立追加、减仓或仓位算法重复，请保留一套执行设置"
+        );
         let size = row["rules"]
             .as_object_mut()
             .and_then(|m| m.remove("sizing"));
-        let mut imported = strategy::import_strategy(&serde_json::to_vec(
-            &json!({"format":"gatequant.profile.v1","profile":row}),
-        )?)?;
+        let mut imported = strategy::lower_profile(row)?;
         if let Some(v) = size {
             imported.strategy.sizing = super::sizing(&v)?;
         }

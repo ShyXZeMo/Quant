@@ -269,6 +269,7 @@ pub(crate) fn preview(job: &Job, plan: &Plan) -> anyhow::Result<serde_json::Valu
         json!({"ts":bar.ts,"symbol":job.instrument.symbol,"price":bar.close,"instrument":job.instrument,
         "capital":job.simulation.capital,"fee":job.simulation.fee(),"leverage":job.strategy.leverage,
         "long":side(Side::Long),"short":side(Side::Short),"ready":ready&&engine.market.ready(plan),
+        "atr_pct":state.get(Var::AtrPct),"lot_notional":job.instrument.units()*bar.close,
         "direction":state.get(Var::Direction),"direction_score":state.get(Var::DirectionScore),
         "regime_score":state.get(Var::RegimeScore),"trend":state.get(Var::Trend),
         "needs_basis":matches!(job.strategy.sizing,Sizing::Historical{..}|Sizing::Settled{..})}),
