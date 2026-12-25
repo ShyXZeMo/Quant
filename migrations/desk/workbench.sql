@@ -118,6 +118,16 @@ CREATE TABLE IF NOT EXISTS desk_live_reviews(
 );
 CREATE INDEX IF NOT EXISTS desk_review_expiry ON desk_live_reviews(created) WHERE task_id IS NULL;
 
+-- Separate from trading permission. Never reused for recovery or a later generation.
+CREATE TABLE IF NOT EXISTS desk_mode_switches(
+    task_id TEXT PRIMARY KEY REFERENCES desk_tasks(id) ON DELETE CASCADE,
+    from_mode TEXT NOT NULL CHECK(from_mode IN ('single','dual')),
+    to_mode TEXT NOT NULL CHECK(to_mode IN ('single','dual')),
+    created INTEGER NOT NULL DEFAULT (unixepoch()),
+    consumed INTEGER,
+    CHECK(from_mode <> to_mode)
+);
+
 -- Each venue order is written before dispatch. Uncertain outcomes are never
 -- retried under a fresh client order id.
 CREATE TABLE IF NOT EXISTS desk_dispatch(

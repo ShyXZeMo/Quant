@@ -27,8 +27,15 @@ const QuantLaunch=(()=>{
     for(const item of targets)item.note.textContent="";
     feedback.textContent="";
   }
-  function modeName(value){
-    return value==="dual"?"双向持仓":value==="single"?"单向持仓":"";
+  const modeName=QuantPosition.name;
+  function positionChange(a){
+    return local()?undefined:QuantPosition.change(a.snapshot?.mode,detail.result.position_mode);
+  }
+  function positionInfo(item){
+    const change=positionChange(item.a);
+    item.accountInfo.classList.toggle("batch-mode-change",!!change);
+    item.accountInfo.textContent=QuantDesk.platform(item.a.exchange)+" · "+
+      (change?modeName(change.from)+" → "+modeName(change.to):modeName(item.a.snapshot.mode)||"仅支持查看");
   }
   function bitgetMargin(){
     return detail?.profile?.bitget_margin_mode==="crossed"?"全仓":"逐仓";
@@ -37,7 +44,7 @@ const QuantLaunch=(()=>{
     if(p?.rules?.events)return "当前策略含历史事件因子，只支持本地固定回放。";
     const ctx=p?.execution_modules?.context;
     const dual=ctx?!!ctx.long_pct:!!p?.rules?.hedge;
-    return "策略要求"+modeName(dual?"dual":"single")+"，不会自动切换账户模式。";
+    return "策略要求"+modeName(dual?"dual":"single")+"，如需切换将在启动前确认。";
   }
   function reasons(){
     const issues=[];
@@ -143,7 +150,7 @@ const QuantLaunch=(()=>{
       !local()&&!fresh?"":
       !local()&&!modeName(r.position_mode)?"请重新加载回测，持仓模式未确认":
       !local()&&a.snapshot.mode==="view"?"该账户配置仅支持查看":
-      !local()&&a.snapshot.mode!==r.position_mode?"策略需要"+modeName(r.position_mode)+"账户":
+      !local()&&!modeName(a.snapshot.mode)?"持仓模式未知，请刷新核验":
       !local()&&a.snapshot.positions.length?"请先核对账户现有持仓":
       !["public","sample"].includes(report.source)&&report.exchange!==a.exchange?"归档平台不匹配":"";
     check.type="checkbox";check.disabled=!!reason;check.checked=!reason&&(initial===a.id||resume());
@@ -159,6 +166,7 @@ const QuantLaunch=(()=>{
     const fixed=r.sizing?.method==="fixed"?number(box,"每笔金额 · USDT",r.sizing.notional_usdt,0.01,1e12):null;
     const item={a,check,capital,leverage,cap,fixed,accountInfo,note:el("p",null,"batch-result")};
     if(!local()&&!reason){
+      if(fresh)positionInfo(item);
       const funds=el("span","","batch-funds");
       funds.id="batch-available-"+a.id;
       capital.setAttribute("aria-describedby",funds.id);
@@ -309,11 +317,12 @@ const QuantLaunch=(()=>{
         if(id!==token)return;
         item.a=next;
         model.accounts=model.accounts.map(a=>a.id===next.id?next:a);
-        item.accountInfo.textContent=QuantDesk.platform(next.exchange)+" · "+modeName(next.snapshot.mode);
+        positionInfo(item);
         item.note.textContent="";
       }
       const a=item.a,s=a.snapshot;
-      const reason=!QuantAccounts.isFresh(a)||!Number.isFinite(s.available)?"账户余额未更新，请刷新核验":s.mode!==detail.result.position_mode?"策略需要"+modeName(detail.result.position_mode)+"账户":
+      const reason=!QuantAccounts.isFresh(a)||!Number.isFinite(s.available)?"账户余额未更新，请刷新核验":!modeName(detail.result.position_mode)?"策略持仓模式未知，请重新核对":
+        !modeName(s.mode)?"账户持仓模式未知或仅支持查看":
         s.positions.length?"请先核对账户现有持仓":checkBalance(item)?"资金预算超出可用余额":"";
       if(reason)throw Error(a.label+" · "+reason);
     }
@@ -332,12 +341,14 @@ const QuantLaunch=(()=>{
       }
       await refreshSelected(list,id);
       if(id!==token)return;
+      const changes=new Map(list.map(t=>[t.a.id,positionChange(t.a)]));
+      const switching=list.some(t=>changes.get(t.a.id));
       const input=list.map(t=>({account_id:t.a.id,revision:t.a.revision,initial_usdt:t.capital.valueAsNumber,
         leverage:t.leverage.valueAsNumber,max_notional_usdt:t.cap.value?t.cap.valueAsNumber:null,
         fixed_notional_usdt:t.fixed?.valueAsNumber}));
       const spec=direct()?{direct:QuantBasis.direct()}:{job_id:profile.value};
       const jobs=resume()?list.map(t=>({job_id:profile.value,account_id:t.a.id,exchange:t.a.exchange,revision:t.a.revision})):
-        await QuantDesk.read("runner/prepare",{...spec,targets:input});
+        await QuantDesk.read("runner/prepare",{...spec,targets:input,review_position_changes:switching||undefined});
       if(id!==token)return;
       if(jobs.length!==list.length||!list.every(row=>jobs.some(j=>j.account_id===row.a.id&&j.revision===row.a.revision)))throw Error("账户或版本已变化，请刷新后重试。");
       while(!direct()&&!resume()&&id===token){
@@ -361,10 +372,11 @@ const QuantLaunch=(()=>{
         await new Promise(r=>setTimeout(r,1200));
       }
       if(id!==token)return;
-      if(real()){
+      for(const job of jobs)job.position_change=changes.get(job.account_id);
+      if(real()||switching){
         const challenge=await QuantDesk.read("runner/review",{targets:jobs.map(startTarget)});
         if(id!==token)return;
-        if(!challenge.review_id)throw Error("实盘核对未完成，请刷新窗口。");
+        if(!challenge.review_id)throw Error("启动核对未完成，请刷新窗口。");
         reviewId=challenge.review_id;
       }
       ready=jobs;
@@ -385,26 +397,45 @@ const QuantLaunch=(()=>{
       }
       get("ack-text").textContent=real()?"已核对 "+jobs.length+" 个实盘账户及本次参数":"已核对 "+jobs.length+" 个账户和运行参数";
       get("ack-row").hidden=false;
-      send.textContent=real()?"确认并启动实盘":"启动所选账户";
-      feedback.textContent=real()?"仅授权本次任务":"核对完成，请确认启动。";
+      send.textContent=switching?"核对持仓模式":real()?"确认并启动实盘":"启动所选账户";
+      feedback.textContent=switching?"有 "+jobs.filter(j=>j.position_change).length+" 户需切换持仓模式":real()?"仅授权本次任务":"核对完成，请确认启动。";
       get("scroll").scrollTop=get("scroll").scrollHeight;
       requestAnimationFrame(()=>{if(ready&&modal.open)ack.focus({preventScroll:true});});
     }catch(e){if(id===token)feedback.textContent=e.message;}
     finally{if(id===token)lock(false);}
   }
   function startTarget(t){
-    return {job_id:t.job_id,account_id:t.account_id,revision:t.revision,follow:follow.value==="follow"};
+    return {job_id:t.job_id,account_id:t.account_id,revision:t.revision,follow:follow.value==="follow",position_change:t.position_change};
   }
   async function start(){
     const id=++token;
     lock(true);
     try{
-      await refreshSelected(chosen(),id);
-      if(id!==token)return;
+      const accounts=chosen();
+      await refreshSelected(accounts,id);
+      if(id!==token||!modal.open)return;
+      const changes=[];
+      for(const job of ready){
+        const a=accounts.find(t=>t.a.id===job.account_id)?.a;
+        const current=a&&positionChange(a);
+        if(!a||a.revision!==job.revision||current?.from!==job.position_change?.from||current?.to!==job.position_change?.to)
+          throw Error("账户或持仓模式已变化，请重新核对。");
+        if(current)changes.push({a,...current});
+      }
+      if(changes.length){
+        const accepted=await QuantPosition.confirm(changes,ready.length,real(),detail.name||get("strategy").selectedOptions[0]?.text);
+        if(id!==token||!modal.open)return;
+        if(!accepted){
+          ack.checked=false;
+          feedback.textContent="已取消，本批未启动";
+          requestAnimationFrame(()=>{if(ready&&modal.open)ack.focus({preventScroll:true});});
+          return;
+        }
+      }
       feedback.textContent="正在提交任务…";
       const list=ready.map(t=>({...startTarget(t),
         confirmation:mode.value==="demo"?["确认模拟盘下单",t.account_id,t.job_id].join(":"):undefined}));
-      const tasks=await QuantDesk.read("runner/batch",{targets:list,review_id:reviewId});
+      const tasks=await QuantDesk.read("runner/batch",{targets:list,review_id:reviewId,confirm_position_changes:changes.length?true:undefined});
       modal.close();
       location.hash="run";
       QuantRun.focus(tasks[0]);
@@ -444,7 +475,7 @@ const QuantLaunch=(()=>{
   get("add-account").onclick=()=>QuantAccounts.open("",{mode:mode.value,exchange:record()?.exchange||QuantDesk.venue(),done:accountAdded});
   get("close").onclick=()=>modal.close();
   modal.addEventListener("cancel",e=>{if(sending&&ready)e.preventDefault();});
-  modal.addEventListener("close",()=>{++token;clear();lock(false);void QuantRun.refresh();});
+  modal.addEventListener("close",()=>{++token;QuantPosition.cancel();clear();lock(false);void QuantRun.refresh();});
   get("create").onclick=createReport;mode.onchange=()=>direct()?lookup():render();
   form.oninput=e=>{
     if(e.target!==ack)clear();

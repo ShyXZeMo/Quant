@@ -210,6 +210,7 @@ async fn launch(ctx: &Context<'_>, q: Launch, environment: &str) -> Result<Reply
         ctx.db,
         ctx.access(),
         Prepare {
+            review_position_changes: false,
             job_id: None,
             direct: Some(direct),
             targets: q.targets,
@@ -219,6 +220,7 @@ async fn launch(ctx: &Context<'_>, q: Launch, environment: &str) -> Result<Reply
     let mut targets: Vec<_> = prepared
         .into_iter()
         .map(|row| Start {
+            position_change: None,
             account_id: Some(row.account_id),
             job_id: row.job_id,
             revision: Some(row.revision),

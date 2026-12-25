@@ -1,5 +1,6 @@
 //! Commit the client id before sending. There is deliberately no retry path
 //! for POST. Any ambiguous outcome reserves the account for reconciliation.
+mod mode;
 use super::{
     accounts::Account,
     connected::save_snapshot,
@@ -218,12 +219,6 @@ impl Runner<'_> {
             "合约规格已更新，请重新核对启动依据"
         );
         let mode = PositionMode::required(job.strategy.hedge);
-        self.api.verify_flat_orders().await?;
-        if self.account.exchange != "bitget" {
-            self.api
-                .verify_leverage(&run.symbol, job.strategy.leverage, mode)
-                .await?;
-        }
         let step = i64::from(job.data.interval_secs);
         if !self.task.direct {
             job.data =
@@ -240,7 +235,14 @@ impl Runner<'_> {
         .await?;
         let mut clock = Clock::new(&contract, &run, &job.strategy)?;
         let mut session = Session::arm(trader, job).await?;
-        if self.account.exchange == "bitget" {
+        // Do not touch venue settings until all local warm-up checks pass.
+        self.prepare_mode(mode, session.job().simulation.capital)
+            .await?;
+        if self.account.exchange != "bitget" {
+            self.api
+                .verify_leverage(&run.symbol, session.job().strategy.leverage, mode)
+                .await?;
+        } else {
             let job = session.job();
             let ready = || async {
                 ensure!(

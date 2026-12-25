@@ -148,3 +148,103 @@ async fn only_the_owner_can_confirm_one_exact_live_batch_once() -> Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn only_an_explicit_exact_review_can_bind_a_position_change() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = Store::open(dir.path()).await?;
+    let app = api::router(db.clone(), dir.path().join("web"));
+    let (owner, workspace) = account(&app, "mode-owner").await;
+    let (other_session, _) = super::super::user_session(&app, "mode-owner", "login").await;
+    let revision = read(&app, &owner, "profiles").await["revision"].clone();
+    for (environment, strategy, from, to) in [
+        ("live", "D2-1", "single", "dual"),
+        ("demo", "ETH-A1", "dual", "single"),
+    ] {
+        sqlx::query("INSERT OR REPLACE INTO desk_runner VALUES(1,unixepoch(),?)")
+            .bind(environment == "live")
+            .execute(&db.app)
+            .await?;
+        let mut targets = vec![];
+        for (prefix, mode) in [("change", from), ("keep", to)] {
+            let id = format!("{prefix}-{environment}");
+            sqlx::query("INSERT INTO desk_accounts(id,workspace,exchange,environment,label,verified_id,snapshot)
+                 VALUES(?,?,'binance',?,?,?,json_object('checked_at',unixepoch(),'available',9000,'mode',?,'positions',json_array()))")
+                .bind(&id).bind(&workspace).bind(environment).bind(&id).bind(&id).bind(mode).execute(&db.app).await?;
+            targets.push(json!({"account_id":id,"revision":1,"initial_usdt":150}));
+        }
+        let mut payload = json!({"direct":{"strategy_id":strategy,"revision":revision,"symbol":"ETH_USDT","sample_seconds":60,"source":"public"},"targets":targets});
+        // Unaware clients, including an ordinary MCP launch, remain strict.
+        post(&app, &owner, "runner/prepare", payload.clone(), false).await;
+        payload["review_position_changes"] = json!(true);
+        let frozen = post(&app, &owner, "runner/prepare", payload, true).await;
+        let mut request = json!({"targets":frozen.as_array().unwrap().iter().map(|r|
+           json!({"job_id":r["job_id"],"account_id":r["account_id"],"revision":1,"follow":true})
+        ).collect::<Vec<_>>()});
+        submit(&app, &owner, "review", &request, false).await;
+        request["targets"][0]["position_change"] = json!({"from":to,"to":from});
+        submit(&app, &owner, "review", &request, false).await;
+        request["targets"][0]["position_change"] = json!({"from":from,"to":to});
+        request["confirm_position_changes"] = json!(true);
+        submit(&app, &owner, "review", &request, false).await;
+        request
+            .as_object_mut()
+            .unwrap()
+            .remove("confirm_position_changes");
+        let review = submit(&app, &owner, "review", &request, true).await;
+        assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM desk_mode_switches m JOIN desk_tasks t ON m.task_id=t.id JOIN desk_accounts a ON a.id=t.account_id WHERE a.environment=?")
+            .bind(environment).fetch_one(&db.app).await?,0);
+        let mut batch = request;
+        if environment == "demo" {
+            for target in batch["targets"].as_array_mut().unwrap() {
+                target["confirmation"] = json!(format!(
+                    "确认模拟盘下单:{}:{}",
+                    target["account_id"].as_str().unwrap(),
+                    target["job_id"].as_str().unwrap()
+                ));
+            }
+        }
+        submit(&app, &owner, "start", &batch["targets"][0], false).await;
+        let mut missing = batch.clone();
+        missing["confirm_position_changes"] = json!(true);
+        submit(&app, &owner, "batch", &missing, false).await;
+        batch["review_id"] = review["review_id"].clone();
+        submit(&app, &owner, "batch", &batch, false).await;
+        batch["confirm_position_changes"] = json!(true);
+        submit(&app, &other_session, "batch", &batch, false).await;
+        let mut changed = batch.clone();
+        changed["targets"][1]["position_change"] = json!({"from":from,"to":to});
+        submit(&app, &owner, "batch", &changed, false).await;
+        // Refreshed to an unsupported mode after review. Nothing is started.
+        sqlx::query(
+            "UPDATE desk_accounts SET snapshot=json_set(snapshot,'$.mode','view') WHERE id=?",
+        )
+        .bind(format!("change-{environment}"))
+        .execute(&db.app)
+        .await?;
+        submit(&app, &owner, "batch", &batch, false).await;
+        sqlx::query("UPDATE desk_accounts SET snapshot=json_set(snapshot,'$.mode',?) WHERE id=?")
+            .bind(from)
+            .bind(format!("change-{environment}"))
+            .execute(&db.app)
+            .await?;
+        let tasks = submit(&app, &owner, "batch", &batch, true).await;
+        assert_eq!(tasks.as_array().unwrap().len(), 2);
+        let rows=sqlx::query_as::<_,(String,String,String,Option<i64>)>("SELECT t.account_id,m.from_mode,m.to_mode,m.consumed FROM desk_mode_switches m JOIN desk_tasks t ON t.id=m.task_id JOIN desk_accounts a ON a.id=t.account_id WHERE a.environment=?")
+            .bind(environment).fetch_all(&db.app).await?;
+        assert_eq!(
+            rows,
+            vec![(
+                format!("change-{environment}"),
+                from.into(),
+                to.into(),
+                None
+            )]
+        );
+        sqlx::query("UPDATE desk_tasks SET state='stopped',generation=generation+1")
+            .execute(&db.app)
+            .await?;
+        submit(&app, &owner, "batch", &batch, false).await;
+    }
+    Ok(())
+}

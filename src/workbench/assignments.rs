@@ -9,7 +9,7 @@ use super::{
     report,
     tape::Source,
 };
-use crate::{storage::Store, workspace::Access};
+use crate::{exchange::private::PositionMode, storage::Store, workspace::Access};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sqlx::SqliteConnection;
@@ -21,6 +21,8 @@ pub struct Prepare {
     pub job_id: Option<String>,
     pub direct: Option<Direct>,
     pub targets: Vec<Allocation>,
+    #[serde(default)]
+    pub review_position_changes: bool,
 }
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -65,9 +67,17 @@ pub struct Prepared {
     pub job_id: String,
     pub status: String,
 }
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PositionChange {
+    pub(crate) from: PositionMode,
+    pub(crate) to: PositionMode,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Start {
+    pub position_change: Option<PositionChange>,
     pub job_id: String,
     pub account_id: Option<String>,
     pub revision: Option<i64>,
@@ -80,6 +90,8 @@ pub struct Start {
 pub struct Batch {
     pub targets: Vec<Start>,
     pub review_id: Option<String>,
+    #[serde(default)]
+    pub confirm_position_changes: bool,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -171,7 +183,13 @@ pub async fn prepare(db: &Store, a: &Access, input: Prepare) -> Result<Vec<Prepa
                 .as_ref()
                 .and_then(|s| s.0["mode"].as_str())
                 .context("请先核验交易所账户")?;
-            crate::exchange::private::PositionMode::required(plan.strategy.hedge).check(mode)?;
+            let required = PositionMode::required(plan.strategy.hedge);
+            if input.review_position_changes && required.name() != mode {
+                PositionMode::from_snapshot(mode)?;
+                super::connected::check_flat(&account)?;
+            } else {
+                required.check(mode)?;
+            }
         }
         if report.is_some() && account.environment != "paper" && target.initial_usdt.is_none() {
             variant.research_settings.initial_usdt = None;
@@ -249,6 +267,11 @@ pub(crate) async fn launch_reviewed(
     );
     let _guard = db.write_guard()?;
     let mut tx = db.app.begin_with("BEGIN IMMEDIATE").await?;
+    let switching = targets.iter().any(|t| t.position_change.is_some());
+    ensure!(
+        !switching || review.is_some(),
+        "切换持仓模式需要账户所有者核对并确认"
+    );
     let mut selection = Selection::default();
     let mut base = None;
     let mut out = vec![];
@@ -288,6 +311,10 @@ pub(crate) async fn launch_reviewed(
             target.revision
         };
         selection.add(&account, rev)?;
+        ensure!(
+            !switching || account.environment != "paper",
+            "本地模拟账户无需切换持仓模式"
+        );
         ensure!(
             account.exchange == r.exchange,
             "账户交易所与策略依据不一致，请重新核对账户"
@@ -342,11 +369,11 @@ pub(crate) async fn launch_reviewed(
             .fetch_optional(&mut *tx)
             .await?
             .context("当前任务已有跟随进度，不能退回固定回放")?;
-        if account.environment == "live" {
+        if account.environment == "live" || switching {
             review
                 .as_ref()
                 .context("请由账户所有者核对并确认本次实盘任务")?
-                .bind(&mut tx, &task, account.revision)
+                .bind(&mut tx, &task, account.revision, target.position_change)
                 .await?;
         } else {
             ensure!(review.is_none(), "实盘确认不能用于模拟账户");

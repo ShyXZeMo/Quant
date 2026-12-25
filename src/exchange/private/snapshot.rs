@@ -255,7 +255,7 @@ impl Client {
 }
 use chrono::Utc as UtcTime;
 
-fn bitget_positions(data: &Value, balance: &Value, mode: &str) -> Result<Vec<Holding>> {
+pub(super) fn bitget_positions(data: &Value, balance: &Value, mode: &str) -> Result<Vec<Holding>> {
     ensure!(
         data.as_object().is_some_and(|o| o.contains_key("list"))
             && (data["cursor"].is_null() || data["cursor"] == ""),

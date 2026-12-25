@@ -685,7 +685,9 @@ test('双向实盘按报告匹配账户，界面不改策略或开启执行', as
   const box = (id: string) => page.locator('#batch-targets input[data-account="' + id + '"]')
   await expect(box('dual')).toBeEnabled()
   await box('dual').check()
-  for (const other of ['single', 'view', 'busy']) await expect(box(other)).toBeDisabled()
+  await expect(box('single')).toBeEnabled()
+  await expect(page.locator('.batch-mode-change')).toContainText('单向持仓 → 双向持仓')
+  for (const other of ['view', 'busy']) await expect(box(other)).toBeDisabled()
   await expect(page.locator('#batch-risk')).toContainText('双向持仓')
   await expect(page.locator('#batch-policy')).toContainText('所有者确认')
   await expect(page.locator('#batch-submit')).toBeEnabled()
@@ -1514,6 +1516,136 @@ test('同一策略逐平台检查公开杠杆范围，仅标出冲突账户，�
   await page.unrouteAll({ behavior: 'wait' })
   expect(errors).toEqual([])
 })
+
+for (const environment of ['live', 'demo'] as const) {
+  test('持仓模式不一致只确认受影响的账户，取消不提交 · ' + environment, async ({ page }) => {
+    const errors = await register(page)
+    const live = environment === 'live'
+    const strategy = live ? 'D2-1' : 'ETH-A1'
+    const from = live ? 'single' : 'dual',
+      to = live ? 'dual' : 'single'
+    const accounts = ['bitget', 'gate', 'okx', 'binance'].map((exchange, index) => ({
+      id: 'offline-' + exchange,
+      label: ['主策略账户', '已匹配的账户', '日内账户', '跟随账户'][index],
+      revision: 2,
+      environment,
+      exchange,
+      snapshot: {
+        checked_at: Math.floor(Date.now() / 1000),
+        mode: index === 1 ? to : from,
+        equity: 9000,
+        available: 9000,
+        unrealized: 0,
+        positions: [],
+      },
+    }))
+    const rows = accounts.map((a) => ({
+      account_id: a.id,
+      revision: 2,
+      job_id: 'direct-' + a.id,
+      exchange: a.exchange,
+    }))
+    const submissions: unknown[] = []
+    let reviewed = 0
+    await page.route('**/api/desk/runner/limits**', (route) => {
+      const params = new URL(route.request().url()).searchParams
+      return route.fulfill({
+        json: {
+          exchange: params.get('exchange'),
+          symbol: params.get('symbol'),
+          limits: { min: 1, max: 200 },
+        },
+      })
+    })
+    await page.route('**/api/desk/runners**', async (route) => {
+      const response = await route.fetch()
+      return route.fulfill({
+        response,
+        json: { ...(await response.json()), accounts, owner_confirmation: live },
+      })
+    })
+    await page.route('**/api/desk/runner/prepare', (route) => {
+      const input = route.request().postDataJSON()
+      expect(input.review_position_changes).toBe(true)
+      expect(input.direct.strategy_id).toBe(strategy)
+      expect(input.targets).toHaveLength(4)
+      return route.fulfill({ json: rows })
+    })
+    const reviewedTargets = rows.map(({ account_id, revision, job_id }, i) => ({
+      account_id,
+      revision,
+      job_id,
+      follow: true,
+      ...(i === 1 ? {} : { position_change: { from, to } }),
+    }))
+    await page.route('**/api/desk/runner/review', (route) => {
+      expect(route.request().postDataJSON()).toEqual({ targets: reviewedTargets })
+      return route.fulfill({ json: { review_id: 'owner-' + ++reviewed } })
+    })
+    await page.route('**/api/desk/runner/batch', (route) => {
+      submissions.push(route.request().postDataJSON())
+      return route.fulfill({ status: 422, json: { error: '已截获本次测试提交' } })
+    })
+    await page.goto(base + '/#overview')
+    await page.locator('.account-status .wallet-play').first().click()
+    await expect(page.locator('#batch-mode')).toHaveValue(environment)
+    await page.locator('#batch-strategy').selectOption(strategy)
+    await expect(page.locator('#batch-risk')).toContainText(live ? '双向持仓' : '单向持仓')
+    for (const a of accounts)
+      await page.locator('#batch-targets input[data-account="' + a.id + '"]').check()
+    const submit = page.locator('#batch-submit'),
+      ack = page.locator('#batch-ack')
+    const budget = page.locator('.batch-target input[type=number]').first()
+    await budget.fill('71')
+    await submit.click()
+    const dialog = page.locator('#batch-position-dialog')
+    await expect(ack).toBeVisible()
+    await expect(dialog).toBeHidden()
+    const prompt = async () => {
+      await ack.check()
+      await submit.click()
+      await expect(dialog).toBeVisible()
+      await expect(page.locator('#batch-position-cancel')).toBeFocused()
+      await expect(page.locator('.mode-account')).toHaveCount(3)
+      await expect(dialog).not.toContainText('已匹配的账户')
+      await expect(dialog).toContainText('主策略账户')
+      await expect(dialog).toContainText('U 本位和币本位合约')
+      await expect(page.locator('.mode-path b').first()).toHaveText(live ? '双向持仓' : '单向持仓')
+      await expect(page.locator('#batch-position-accept')).toBeInViewport()
+      expect(await dialog.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+      await fits(page)
+    }
+    await prompt()
+    await shot(page, 'mode-' + environment)
+    await page.keyboard.press('Escape')
+    await expect(dialog).toBeHidden()
+    await expect(ack).not.toBeChecked()
+    await expect(budget).toHaveValue('71')
+    expect(submissions).toEqual([])
+    await page.setViewportSize({ width: 375, height: 756 })
+    await prompt()
+    await shot(page, 'mode-mobile-' + environment)
+    await page.locator('#batch-position-cancel').click()
+    await expect(ack).not.toBeChecked()
+    expect(submissions).toEqual([])
+    await budget.fill('72')
+    await expect(ack).toBeHidden()
+    await submit.click()
+    await prompt()
+    await page.locator('#batch-position-accept').click()
+    await expect(page.locator('#batch-feedback')).toContainText('已截获本次测试提交')
+    expect(submissions).toEqual([
+      {
+        review_id: 'owner-2',
+        confirm_position_changes: true,
+        targets: reviewedTargets.map((t) =>
+          live ? t : { ...t, confirmation: ['确认模拟盘下单', t.account_id, t.job_id].join(':') },
+        ),
+      },
+    ])
+    expect(errors).toEqual([])
+  })
+}
 
 test('实盘核对账户后无需输入文字，编辑预算使旧启动请求失效', async ({ page }) => {
   const errors = await register(page)

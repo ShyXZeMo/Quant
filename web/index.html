@@ -47,6 +47,7 @@
     <script defer src="/desk/runtime/accounts.js"></script>
     <script defer src="/desk/runtime/summary.js"></script>
     <script defer src="/desk/runtime/basis.js"></script>
+    <script defer src="/desk/runtime/position-mode.js"></script>
     <script defer src="/desk/runtime/launch.js"></script>
     <script defer src="/desk/runtime/terminal.js"></script>
     <script defer src="/desk/runtime/panels.js"></script>
@@ -347,6 +348,27 @@
           <button type="submit" class="button primary" id="batch-submit">核对账户与参数</button>
         </div>
       </form>
+    </dialog>
+    <dialog
+      id="batch-position-dialog"
+      aria-labelledby="batch-position-heading"
+      aria-describedby="batch-position-summary batch-position-note"
+    >
+      <div class="mode-heading">
+        <h2 id="batch-position-heading">切换账户持仓模式？</h2>
+        <span id="batch-position-env"></span>
+      </div>
+      <p id="batch-position-summary"></p>
+      <ul id="batch-position-list" aria-label="需要切换的账户"></ul>
+      <div id="batch-position-note">
+        <p>切换影响所列全部合约，停止策略后保留新模式。</p>
+        <p>有持仓或挂单时不启动，不自动平仓或撤单。</p>
+        <p id="batch-position-batch" hidden>各账户独立执行，部分失败不撤回已完成的切换。</p>
+      </div>
+      <div class="mode-actions">
+        <button type="button" class="button" id="batch-position-cancel" autofocus>取消</button>
+        <button type="button" class="button primary" id="batch-position-accept">切换并启动</button>
+      </div>
     </dialog>
     <dialog id="qx-sources" aria-labelledby="qx-sources-title">
       <div class="dialog-head">

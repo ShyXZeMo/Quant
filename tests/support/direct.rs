@@ -294,6 +294,7 @@ async fn direct_remote_restart_needs_fresh_consent_and_a_new_task() -> Result<()
         .execute(&db.app)
         .await?;
     let launch = |consent: bool| assignments::Start {
+        position_change: None,
         account_id: Some("demo".into()),
         revision: Some(1),
         follow: true,
@@ -341,7 +342,8 @@ async fn upgrade_preserves_report_tasks_dispatch_receipts_and_uniqueness() -> Re
     let tmp = tempfile::tempdir()?;
     let db = Store::open(tmp.path()).await?;
     // Build a 0.3.4-shaped workspace in this new temporary database.
-    sqlx::raw_sql("DROP TABLE desk_live_reviews;
+    sqlx::raw_sql("DROP TABLE desk_mode_switches;
+        DROP TABLE desk_live_reviews;
         DROP TABLE desk_dispatch;
         DROP TABLE desk_tasks;
         DROP TABLE desk_direct;
@@ -444,6 +446,7 @@ async fn latest_failed_attempt_is_scoped_and_removing_it_keeps_audit_rows() -> R
             &db,
             &a,
             vec![assignments::Start {
+                position_change: None,
                 account_id: Some(id.into()),
                 revision: Some(1),
                 follow: true,

@@ -255,3 +255,36 @@
 @media(max-width:360px){
  #account-form #account-delete{padding-inline:5px}
 }
+
+/* The launch dialog stays open behind this one-time, account-wide decision. */
+.batch-target .check small.batch-mode-change{color:var(--amber);white-space:normal}
+#batch-position-dialog{width:min(512px,calc(100vw - 24px));max-height:calc(100dvh - 32px);padding:22px;border:1px solid #455441;border-radius:16px;color:var(--ink);background:linear-gradient(150deg,#1c261e,#121813 52%);box-shadow:0 24px 80px #000a}
+#batch-position-dialog::backdrop{background:#040905a8}
+#batch-position-dialog[open]{display:flex;flex-direction:column;gap:14px;overflow:auto}
+.mode-heading,.mode-actions,.mode-identity,.mode-path,.mode-account{display:flex;align-items:center;gap:10px}
+.mode-heading h2{font-size:18px;line-height:1.4;margin:0}
+#batch-position-env{font-size:12px;color:var(--amber);border:1px solid #e6bc7845;background:#e6bc7812;border-radius:6px;padding:2px 7px}
+#batch-position-summary{text-wrap:balance;color:#c5cfc1;font-size:13px;line-height:1.55;overflow-wrap:anywhere;margin:0}
+#batch-position-list{list-style:none;margin:0;padding:0 14px;overflow-y:auto;min-height:92px;max-height:38dvh;border:1px solid #303d31;border-radius:12px;background:#0d140f}
+.mode-account{justify-content:space-between;padding:14px 0;min-height:90px}
+.mode-account+.mode-account{border-top:1px solid #303d31}
+.mode-identity{min-width:0}
+.mode-identity .venue-mark{flex:none;width:30px;height:30px;border-radius:8px}
+.mode-identity strong,.mode-identity small{display:block;overflow-wrap:anywhere}
+.mode-identity strong{font-size:14px}
+.mode-identity small{color:var(--muted);font-size:12px;margin-top:3px}
+.mode-path{flex:none;font-size:13px;gap:8px;color:#c1cbbf}
+.mode-path b{padding:4px 8px;border-radius:6px;background:#c4f75a13;color:var(--lime)}
+#batch-position-note{padding-left:12px;border-left:2px solid #e6bc78a6}
+#batch-position-note p{text-wrap:pretty;font-size:12px;line-height:1.65;margin:0;color:#c4ccc1}
+#batch-position-note p:first-child{color:#ebca91}
+.mode-actions{justify-content:flex-end;margin-top:4px}
+.mode-actions button{min-height:38px;padding:8px 16px}
+.mode-actions button:focus-visible{outline:2px solid var(--lime);outline-offset:3px}
+@media(max-width:520px){
+ #batch-position-dialog{padding:17px}
+ #batch-position-list{min-height:104px}
+ .mode-account{align-items:flex-start;flex-direction:column;padding:12px 0;gap:8px}
+ .mode-path{margin-left:40px}
+ .mode-actions button{flex:auto}
+}

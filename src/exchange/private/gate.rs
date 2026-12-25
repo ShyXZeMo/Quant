@@ -43,7 +43,7 @@ impl User {
     }
 }
 
-fn position_mode(account: &Value) -> &'static str {
+pub(super) fn position_mode(account: &Value) -> &'static str {
     let legacy = &account["in_dual_mode"];
     match &account["position_mode"] {
         v if v == "single" && (legacy.is_null() || legacy == false) => "single",

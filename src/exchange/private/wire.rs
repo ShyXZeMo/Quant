@@ -74,7 +74,9 @@ impl Client {
         };
         let host = self.host();
         let k = &self.keys;
+        // Gate's position-mode POST signs an empty body; its parameter is in the query.
         let mut body = payload
+            .filter(|data| !(self.venue == Venue::Gate && data.is_null()))
             .map(serde_json::to_string)
             .transpose()?
             .unwrap_or_default();
@@ -197,6 +199,13 @@ impl Client {
     async fn send(&self, req: Request) -> Result<Value> {
         let gate =
             (self.venue == Venue::Gate).then(|| RequestInfo::new(req.url().path(), self.demo));
+        #[cfg(test)]
+        if let Some(fixture) = &self.fixture {
+            let body = fixture(&req)?.to_string();
+            return self
+                .decode(gate, axum::http::Response::new(body).into())
+                .await;
+        }
         let res = self
             .http
             .execute(req)
@@ -251,6 +260,10 @@ impl Client {
         Ok(result["data"].take())
     }
     pub(super) async fn get(&self, path: &str, params: &str) -> Result<Value> {
+        #[cfg(test)]
+        if self.fixture.is_some() {
+            return self.call(path, params, None).await;
+        }
         // Retry only a read that failed in transport. Never replay an order,
         // cancellation, HTTP rejection, malformed payload or signed URL.
         let read = || async {

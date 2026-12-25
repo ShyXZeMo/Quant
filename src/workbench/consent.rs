@@ -2,12 +2,14 @@
 //! order. Only a matching, confirmed batch can bind it to the new task IDs.
 use super::{
     accounts::{Account, uid},
-    assignments::{self, Start},
+    assignments::{self, PositionChange, Start},
     connected,
     paper::Task,
     supervisor,
 };
-use crate::{domain::fingerprint, storage::Store, workspace::Access};
+use crate::{
+    domain::fingerprint, exchange::private::PositionMode, storage::Store, workspace::Access,
+};
 use anyhow::{Result, ensure};
 use sqlx::SqliteConnection;
 
@@ -40,7 +42,15 @@ impl Review {
         );
         let items: Vec<_> = targets
             .iter()
-            .map(|t| (&t.account_id, t.revision, &t.job_id, t.follow))
+            .map(|t| {
+                (
+                    &t.account_id,
+                    t.revision,
+                    &t.job_id,
+                    t.follow,
+                    t.position_change,
+                )
+            })
             .collect();
         Ok(Self(fingerprint(&(id, session, &a.workspace, items))?))
     }
@@ -60,7 +70,9 @@ impl Review {
         let _guard = db.write_guard()?;
         let mut tx = db.app.begin_with("BEGIN IMMEDIATE").await?;
         let runner = supervisor::availability(&mut tx).await?;
-        ensure!(runner.owner_confirmation, "当前执行端不接受实盘确认");
+        ensure!(runner.online, "独立执行端离线，无法确认");
+        let switching = targets.iter().any(|t| t.position_change.is_some());
+        let mut environment = None;
         sqlx::query(
             "DELETE FROM desk_live_reviews WHERE task_id IS NULL AND created < unixepoch()-180",
         )
@@ -73,11 +85,17 @@ impl Review {
             let account = Account::find(&mut tx, a, account_id).await?;
             let run = assignments::source(&mut tx, a, target).await?;
             ensure!(
-                account.environment == "live"
+                (account.environment == "live" || (switching && account.environment == "demo"))
+                    && environment.get_or_insert_with(|| account.environment.clone())
+                        == &account.environment
                     && target.revision == Some(account.revision)
                     && account.exchange == run.exchange
                     && target.confirmation.is_none(),
                 "账户、环境或策略版本有变化，请重新核对"
+            );
+            ensure!(
+                account.environment != "live" || runner.owner_confirmation,
+                "当前执行端不接受实盘确认"
             );
             connected::validate(&account, target, &run)?;
             sqlx::query("INSERT INTO desk_live_reviews(review,workspace,account_id,revision,source_id) VALUES(?,?,?,?,?)")
@@ -93,6 +111,7 @@ impl Review {
         c: &mut SqliteConnection,
         task: &Task,
         revision: i64,
+        change: Option<PositionChange>,
     ) -> Result<()> {
         let used = sqlx::query(
             "UPDATE desk_live_reviews SET task_id=?, generation=?
@@ -106,12 +125,20 @@ impl Review {
         .bind(&task.account_id)
         .bind(revision)
         .bind(&task.job_id)
-        .execute(c)
+        .execute(&mut *c)
         .await?;
         ensure!(
             used.rows_affected() == 1,
-            "本次实盘确认已过期、已使用或参数有变化，请重新核对"
+            "本次启动确认已过期、已使用或参数有变化，请重新核对"
         );
+        if let Some(change) = change {
+            sqlx::query("INSERT INTO desk_mode_switches(task_id,from_mode,to_mode) VALUES(?,?,?)")
+                .bind(&task.id)
+                .bind(change.from.name())
+                .bind(change.to.name())
+                .execute(c)
+                .await?;
+        }
         Ok(())
     }
 }
@@ -136,5 +163,80 @@ impl Permit {
             .bind(account.revision).bind(&task.job_id).fetch_one(&db.app).await?;
         ensure!(ok, "任务缺少账户所有者的实盘确认");
         Ok(Self(()))
+    }
+}
+
+/// Consumed by value by the adapter. A trade grant alone can never change mode.
+/// The durable claim precedes the single POST, including ambiguous failures.
+pub(crate) struct ModePermit(PositionMode);
+
+impl ModePermit {
+    pub(crate) fn target(&self) -> PositionMode {
+        self.0
+    }
+
+    pub(super) async fn claim(
+        db: &Store,
+        task: &Task,
+        account: &Account,
+        from: PositionMode,
+        to: PositionMode,
+    ) -> Result<Self> {
+        ensure!(
+            from != to
+                && task.account_id == account.id
+                && task.remote
+                && task.current(db).await?
+                && (account.environment == "demo" || (account.environment == "live" && allowed())),
+            "账户或任务已变化，取消切换持仓模式"
+        );
+        let _guard = db.write_guard()?;
+        let mut tx = db.app.begin_with("BEGIN IMMEDIATE").await?;
+        let used = sqlx::query(
+            "UPDATE desk_mode_switches SET consumed=unixepoch()
+             WHERE task_id=?1 AND from_mode=?2 AND to_mode=?3 AND consumed IS NULL
+             AND unixepoch()-created BETWEEN 0 AND 180 AND EXISTS(
+               SELECT 1 FROM desk_live_reviews r JOIN desk_tasks t ON t.id=r.task_id
+               WHERE r.task_id=?1 AND r.workspace=?4 AND t.workspace=r.workspace
+                 AND r.account_id=?5 AND t.account_id=r.account_id AND r.revision=?6
+                 AND r.source_id=?7 AND t.source_id=r.source_id
+                 AND r.generation=?8 AND t.generation=r.generation
+                 AND t.remote=1 AND t.state='starting')",
+        )
+        .bind(&task.id)
+        .bind(from.name())
+        .bind(to.name())
+        .bind(&task.workspace)
+        .bind(&account.id)
+        .bind(account.revision)
+        .bind(&task.job_id)
+        .bind(task.generation)
+        .execute(&mut *tx)
+        .await?;
+        ensure!(
+            used.rows_affected() == 1,
+            "账户与策略持仓模式不一致，切换未获确认或已过期，请重新核对"
+        );
+        // A failed/ambiguous write must not leave an old ready snapshot.
+        let cleared = sqlx::query(
+            "UPDATE desk_accounts SET snapshot=NULL WHERE id=? AND workspace=? AND revision=?
+             AND verified_id=? AND retired=0 AND environment=? AND exchange=?
+             AND json_extract(snapshot,'$.mode')=?",
+        )
+        .bind(&account.id)
+        .bind(&task.workspace)
+        .bind(account.revision)
+        .bind(&account.verified_id)
+        .bind(&account.environment)
+        .bind(&account.exchange)
+        .bind(from.name())
+        .execute(&mut *tx)
+        .await?;
+        ensure!(
+            cleared.rows_affected() == 1,
+            "账户核验状态已变化，取消切换持仓模式"
+        );
+        tx.commit().await?;
+        Ok(Self(to))
     }
 }

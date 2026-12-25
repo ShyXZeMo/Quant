@@ -21,7 +21,12 @@ use super::{credentials::Credentials, venue::Venue};
 use anyhow::{Result, ensure};
 use serde_json::Value;
 
+#[cfg(test)]
+type ExchangeFixture = Box<dyn Fn(&reqwest::Request) -> Result<Value> + Send + Sync>;
+
 pub struct Client {
+    #[cfg(test)]
+    pub(crate) fixture: Option<ExchangeFixture>,
     http: reqwest::Client,
     venue: Venue,
     keys: Credentials,
@@ -40,6 +45,8 @@ impl Client {
         ensure!(matches!(environment, "demo" | "live"), "请选择交易所环境");
         keys.validate(venue)?;
         Ok(Self {
+            #[cfg(test)]
+            fixture: None,
             http: crate::market::collector::client()?,
             venue,
             keys,

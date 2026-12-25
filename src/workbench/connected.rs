@@ -131,11 +131,24 @@ pub(super) fn validate(account: &Account, target: &Start, run: &Research) -> Res
     );
     let (plan, sim) = run.compile()?;
     check_budget(account, sim.capital)?;
-    PositionMode::required(plan.strategy.hedge)
-        .check(snapshot["mode"].as_str().unwrap_or_default())?;
+    let required = PositionMode::required(plan.strategy.hedge);
+    let actual = snapshot["mode"].as_str().unwrap_or_default();
+    if let Some(change) = target.position_change {
+        ensure!(
+            change.to == required && change.from != change.to && change.from.name() == actual,
+            "账户持仓模式或策略已变化，请重新核对"
+        );
+    } else {
+        required.check(actual)?;
+    }
     if let Some(reason) = strategy_block(&plan.strategy) {
         anyhow::bail!("{reason}");
     }
+    check_flat(account)
+}
+
+pub(super) fn check_flat(account: &Account) -> Result<()> {
+    let snapshot = &account.snapshot.as_ref().context("请先核验交易所账户")?.0;
     ensure!(
         snapshot["positions"]
             .as_array()
@@ -162,17 +175,6 @@ pub(super) async fn run(
             .await?;
         api.authorize(permit);
     }
-    let (id, snapshot) = api.snapshot().await?;
-    ensure!(
-        Some(&id) == account.verified_id.as_ref(),
-        "交易所账户身份已变化"
-    );
-    save_snapshot(db, a, &account, &id, &snapshot).await?;
-    PositionMode::required(job.strategy.hedge).check(&snapshot.mode)?;
-    ensure!(
-        snapshot.positions.is_empty() && snapshot.available >= job.simulation.capital,
-        "账户资金或仓位与启动前不一致"
-    );
     super::dispatch::Runner {
         db,
         task,
@@ -261,7 +263,8 @@ mod tests {
     fn frozen_dual_profiles_pass_account_authorization_only_with_matching_snapshots() -> Result<()>
     {
         let library = Catalog::default();
-        let target = Start {
+        let mut target = Start {
+            position_change: None,
             job_id: "report".into(),
             account_id: Some("account".into()),
             revision: Some(1),
@@ -302,14 +305,26 @@ mod tests {
                 ("dual", 0, false, false),
                 ("view", 0, true, false),
                 ("single", 0, true, false),
+                ("single", 181, true, false),
+                ("single", 0, false, false),
             ] {
                 account.snapshot = Some(sqlx::types::Json(
                     serde_json::json!({"mode":mode,"checked_at":Utc::now().timestamp()-age,
                     "available":1e9,"positions":if flat{vec![]}else{vec![1,-1]}}),
                 ));
+                target.position_change = None;
                 assert_eq!(
                     authorize(&account, &target, &run).is_ok(),
                     allowed,
+                    "{id} {mode} {age} {flat}"
+                );
+                target.position_change = Some(crate::workbench::assignments::PositionChange {
+                    from: PositionMode::Single,
+                    to: PositionMode::Dual,
+                });
+                assert_eq!(
+                    authorize(&account, &target, &run).is_ok(),
+                    mode == "single" && age == 0 && flat,
                     "{id} {mode} {age} {flat}"
                 );
             }

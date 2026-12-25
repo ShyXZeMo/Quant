@@ -51,7 +51,7 @@ pub(super) async fn review(
     Json(input): Json<Batch>,
 ) -> Api<Json<Value>> {
     let session = owner_session(&headers, &user)?;
-    if input.review_id.is_some() {
+    if input.review_id.is_some() || input.confirm_position_changes {
         return Err(anyhow::anyhow!("请重新核对启动参数").into());
     }
     let id = Review::issue(&db, &user.access, session, &input.targets).await?;
@@ -64,6 +64,10 @@ pub(super) async fn batch(
     Json(input): Json<Batch>,
 ) -> Api<Json<Vec<Task>>> {
     let a = &user.access;
+    let switching = input.targets.iter().any(|t| t.position_change.is_some());
+    if switching != input.confirm_position_changes || (switching && input.review_id.is_none()) {
+        return Err(anyhow::anyhow!("请核对并确认本次账户持仓模式变更").into());
+    }
     let review = if let Some(id) = input.review_id {
         let session = owner_session(&headers, &user)?;
         Some(Review::from_request(session, &id, a, &input.targets)?)
