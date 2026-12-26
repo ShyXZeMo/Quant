@@ -180,8 +180,24 @@ pub(super) fn open(
     mut tick: impl FnMut() -> Result<()>,
 ) -> Result<(Tape, Vec<Instruction>)> {
     let s = &cfg.calibrated;
-    let m = &cfg.context;
     let index = manifest(dir, &s.archive)?;
+    let rows = read_instructions(dir, cfg, &index)?;
+    Ok((read_prices(dir, &index, &mut tick)?, rows))
+}
+
+/// Project admissions only. Reading the signal layer on a chart must not
+/// replay the price tape or expose later exits, features, or position sizes.
+pub(crate) fn admissions(dir: &Path, cfg: &Policy) -> Result<Vec<(f64, Entry)>> {
+    let index = manifest(dir, &cfg.calibrated.archive)?;
+    Ok(read_instructions(dir, cfg, &index)?
+        .into_iter()
+        .map(|r| (r.stop_at, r.entry))
+        .collect())
+}
+
+fn read_instructions(dir: &Path, cfg: &Policy, index: &Index) -> Result<Vec<Instruction>> {
+    let s = &cfg.calibrated;
+    let m = &cfg.context;
     ensure!(
         index.venue == m.venue
             && index.symbol == m.contract
@@ -190,9 +206,7 @@ pub(super) fn open(
             && index.interval == m.interval,
         "校准指令的合约、时间、采样周期或清单与策略不匹配"
     );
-    let h = &index.files;
-    let rows = instructions(&dir.join("signals.json"), &h["signals.json"], cfg)?;
-    Ok((read_prices(dir, &index, &mut tick)?, rows))
+    instructions(&dir.join("signals.json"), &index.files["signals.json"], cfg)
 }
 
 /// A tape can also drive a standard strategy, with no precomputed decisions.

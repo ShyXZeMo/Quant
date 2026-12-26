@@ -6,6 +6,7 @@ pub(super) mod feed;
 mod historical;
 mod resample;
 mod update;
+pub(crate) use update::directions;
 pub(crate) use update::online;
 pub use update::synchronize;
 pub(crate) use update::{status, worker};

@@ -622,7 +622,9 @@ async fn ready(s: &mut Session<'_>, live: &mut Clock<'_>, markets: &mut Markets)
         b.push(p, end / 1000)?;
         s.trade(live, p, b.forming(p.ms)?, first, signal, shared)
             .await?;
-    } else {
+    } else if !markets.awaiting_link() {
+        // An interrupted stream can still deliver missing trades. Do not
+        // run timeout or mark-based actions past an unverified gap.
         let mut clock = now_ms().min(end - 1);
         if let Some(next) = std::iter::once(&markets.execution)
             .chain(&markets.signal)

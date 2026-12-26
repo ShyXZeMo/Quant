@@ -58,6 +58,8 @@ body.run-workspace {display:flex;flex-direction:column;align-items:stretch;heigh
     #terminal-chart .tc-indicators {grid-area:2/1/3/-1}
     #terminal-chart .tc-indicators:empty {display:none}
     #terminal-chart .tc-marker-legend {grid-area:1/2;justify-self:end}
+    #terminal-chart .tc-marker-legend[data-archive="true"] {grid-area:2/1/3/-1;justify-self:start}
+    #terminal-chart .tc-readings:has([data-archive="true"]) .tc-indicators {grid-row:3}
     #terminal-chart .tc-readings:has([data-live="true"]) {display:flex}
   }
 }

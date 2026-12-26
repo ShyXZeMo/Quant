@@ -258,7 +258,7 @@ function createIndicatorChartLayers(pricePanel, redraw, requestHistory, bindNavi
       settingsRow.style.setProperty("--series-color",color);
       button.style.setProperty("--series-color",color);value.textContent="—";
       name.textContent=def.name;button.append(name,value);item.append(button);
-      const layer={id:def.id.toLowerCase(),def,color,style,value,shown:true,item,settingsRow,isVolume};
+      const layer={id:def.id.toLowerCase(),def,color,style,value,shown:true,item,settingsRow,isVolume,button,title:button.title};
       button.setAttribute("data-plot",style);
       if(def.pane==="separate"){
         const panel=document.createElement("div"), canvas=isVolume?volumeCanvas:document.createElement("canvas");
@@ -336,8 +336,28 @@ function createIndicatorChartLayers(pricePanel, redraw, requestHistory, bindNavi
     });
   }
   function extendPrices(prices,rows){
-    for(const layer of layers)if(layer.shown&&!layer.canvas)
-      for(const b of rows){const v=at(layer,b.ts);if(Number.isFinite(v))prices.push(v);}
+    // A custom overlay may be in different units (e.g. volatility). Keep its
+    // readout without letting it collapse the candles or move the other lines.
+    const low=Math.min(...prices),high=Math.max(...prices);
+    // Over a multi-month view the visible range can exceed the lowest
+    // price. Do not extend it all the way back to zero in that case.
+    const slack=Math.min(Math.max(high-low,Math.abs(high)*.002),Math.max(0,low)*.25);
+    for(const layer of layers)if(layer.shown&&!layer.canvas){
+      const start=prices.length;
+      let present=false;
+      for(const b of rows){
+        const v=at(layer,b.ts);
+        if(!Number.isFinite(v))continue;
+        present=true;
+        if(v>=low-slack&&v<=high+slack)prices.push(v);
+      }
+      const offScale=present&&prices.length===start;
+      if(layer.offScale!==offScale){
+        layer.offScale=offScale;
+        layer.button.classList.toggle("is-off-scale",offScale);
+        layer.button.title=(offScale?"超出当前价格范围，仅显示读数 · ":"")+layer.title;
+      }
+    }
   }
   function trace(ctx,layer,rows,x,y,frame){
     if(layer.style==="trail")return chartTrail(ctx,rows,ts=>at(layer,ts),x,y,frame);
@@ -396,7 +416,7 @@ function createIndicatorChartLayers(pricePanel, redraw, requestHistory, bindNavi
     priceLeft=pricePanel.getBoundingClientRect().left;
     for(const layer of layers){
       if(!layer.shown)continue;
-      if(!layer.canvas){trace(ctx,layer,rows,x,y,frame);continue;}
+      if(!layer.canvas){if(!layer.offScale)trace(ctx,layer,rows,x,y,frame);continue;}
       const canvas=layer.canvas,box=canvas.getBoundingClientRect(),sub=canvas.getContext("2d");
       const {width,height}=box;
       if(!width||!height)continue;

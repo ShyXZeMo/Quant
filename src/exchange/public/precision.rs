@@ -189,21 +189,58 @@ impl Feed {
 
     // A bounded same-contract REST overlap repairs a disconnected stream.
     // Bitget transaction IDs increase, but are not consecutive integers.
-    pub(crate) fn recovery_url(&self, anchor: Print) -> Result<String> {
+    pub(crate) fn recovery_url(
+        &self,
+        anchor: Print,
+        through: Option<Print>,
+        wide: bool,
+    ) -> Result<String> {
         let id = self.wire_symbol()?;
+        let span = through.map(|p| p.id.saturating_sub(anchor.id).saturating_add(1));
+        let full = wide || (self.venue != Venue::Bitget && span.is_some_and(|n| n > 64));
+        let limit = if !full {
+            64
+        } else if self.venue == Venue::Okx {
+            500
+        } else {
+            1000
+        };
         Ok(match self.venue {
             Venue::Gate => {
-                format!("https://api.gateio.ws/api/v4/futures/usdt/trades?contract={id}&limit=1000")
+                // Ask for the seconds containing both edges, not a moving
+                // 1000-trade tail. A busy second may still require a wide page.
+                let start = anchor.ms / 1000;
+                let end = through
+                    .map(|p| format!("&to={}", p.ms / 1000 + 1))
+                    .unwrap_or_default();
+                format!(
+                    "https://api.gateio.ws/api/v4/futures/usdt/trades?contract={id}&from={start}{end}&limit={limit}"
+                )
             }
             Venue::Bitget => format!(
-                "https://api.bitget.com/api/v2/mix/market/fills-history?productType=USDT-FUTURES&symbol={id}&limit=1000"
+                "https://api.bitget.com/api/v2/mix/market/fills-history?productType=USDT-FUTURES&symbol={id}&limit={limit}"
             ),
             Venue::Okx => {
-                format!("https://openapi.okx.com/api/v5/market/trades?instId={id}&limit=500")
+                // A moving tail may roll past our anchor during publication
+                // lag. A bounded history request can pin both sides by ID.
+                if wide
+                    && let Some(edge) = through
+                    && let Some(after) = edge.id.checked_add(1)
+                    && let Some(count @ 2..=100) = span
+                {
+                    format!(
+                        "https://openapi.okx.com/api/v5/market/history-trades?instId={id}&after={after}&limit={count}"
+                    )
+                } else {
+                    format!(
+                        "https://openapi.okx.com/api/v5/market/trades?instId={id}&limit={limit}"
+                    )
+                }
             }
             Venue::Binance => format!(
-                "https://fapi.binance.com/fapi/v1/aggTrades?symbol={id}&fromId={}&limit=1000",
-                anchor.id
+                "https://fapi.binance.com/fapi/v1/aggTrades?symbol={id}&fromId={}&limit={}",
+                anchor.id,
+                span.unwrap_or(limit).clamp(1, 1000)
             ),
         })
     }
@@ -253,6 +290,11 @@ impl Feed {
                     matched = true;
                 }
                 out.push(row);
+                // A mandatory repair ends at the exact socket print. REST can
+                // already contain records newer than the buffered stream.
+                if required.is_some() && matched {
+                    break;
+                }
             }
         }
         ensure!(last.is_some(), "公开成交未覆盖最后一次逐笔记录");
@@ -342,6 +384,17 @@ mod tests {
                 payload.to_string()
             };
             let bytes = encode(&[10, 11, 12]);
+            if venue == "okx" {
+                assert!(
+                    f.recovery_url(p(10), Some(p(12)), true)?
+                        .ends_with("/history-trades?instId=ETH-USDT-SWAP&after=13&limit=3")
+                );
+                assert!(
+                    f.recovery_url(p(10), Some(p(110)), true)?
+                        .ends_with("/trades?instId=ETH-USDT-SWAP&limit=500")
+                );
+                assert_eq!(f.recover(bytes.as_bytes(), p(10), Some(p(11)))?, [p(11)]);
+            }
             assert_eq!(
                 f.recover(bytes.as_bytes(), p(10), Some(p(12)))?,
                 [p(11), p(12)]

@@ -322,7 +322,10 @@ async fn trade_socket(
     // precision mode renew the deadline only on a fresh mark. This leaves
     // time to reconnect and verify the overlapping trades before a close
     // has to reject a missing mark.
-    let idle = Duration::from_secs(if gate && marks.is_some() { 5 } else { 40 });
+    // An unchanged Gate ticker can legitimately pause for over five
+    // seconds. Keep a reconnect margin inside the independent 15 s
+    // mark freshness check. Trades alone do not refresh this timer.
+    let idle = Duration::from_secs(if gate && marks.is_some() { 10 } else { 40 });
     let mut deadline = Instant::now() + idle;
     loop {
         let wake = pending.publish_due(Utc::now().timestamp_millis(), tx);
@@ -350,7 +353,12 @@ async fn trade_socket(
                     continue;
                 }
                 let batch = feed.trades(text.as_bytes())?;
-                let stream = accumulator.get_or_insert_with(|| Accumulator::new(now));
+                // The first batch of a reconnected stream was sent before we
+                // received its acknowledgement. Retain the fresh overlap for
+                // the sequence verifier. Charts still bootstrap separately.
+                let stream = accumulator.get_or_insert_with(|| {
+                    Accumulator::new(if marks.is_some() { now - 15000 } else { now })
+                });
                 let Some(&first) = batch.first() else {
                     continue;
                 };

@@ -128,7 +128,7 @@ fn intervals(default: i64) -> i64 {
         .ok()
         .and_then(|s| s.parse::<i64>().ok())
         .unwrap_or(default)
-        .clamp(1, 360)
+        .clamp(1, 1800)
 }
 
 #[test]

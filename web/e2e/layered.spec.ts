@@ -803,3 +803,123 @@ test('普通策略在更多设置独立选择逐笔归档、采样、评估和�
   await expect(page.locator('#bt-evaluation')).toHaveValue('20')
   expect(errors).toEqual([])
 })
+
+test('校准策略能定位多年前的历史多空，账本没有下单也能开关图层', async ({ page }) => {
+  const errors: string[] = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  await connect(page)
+  const { workspace } = await (await page.request.get(base + '/api/me')).json()
+  source(learningRoot(workspace))
+  await page.evaluate((id) => localStorage.setItem('qx.tape.' + id, 'public'), workspace)
+  const path = join(learningRoot(workspace), 'profiles', 'Synthetic-Flow.json')
+  const profile = JSON.parse(readFileSync(path, 'utf8'))
+  profile.rules.indicator_library.push({
+    id: 'range',
+    name: '波幅',
+    expression: 'ATR(14)',
+    pane: 'price',
+  })
+  writeFileSync(path, JSON.stringify(profile))
+  // Use a real isolated calibration and its signal API. Only external
+  // price requests are replaced with deterministic chart candles.
+  await page.route('**/api/desk/**', async (route) => {
+    const req = route.request(),
+      url = new URL(req.url())
+    if (req.headers()['x-quant-tape'] !== 'public' || url.pathname.endsWith('/terminal/signals'))
+      return route.continue()
+    if (url.pathname.endsWith('/terminal/candles')) {
+      const interval = url.searchParams.get('interval') || '5m'
+      const step = (
+        { '1m': 60, '5m': 300, '15m': 900, '30m': 1800, '1h': 3600, '4h': 14400, '1d': 86400 } as Record<
+          string,
+          number
+        >
+      )[interval]
+      const end = Number(url.searchParams.get('before')) || Math.floor(Date.now() / 1000 / step) * step
+      const bars = Array.from({ length: 360 }, (_, i) => ({
+        ts: end - (360 - i) * step,
+        open: 100,
+        high: 101,
+        low: 99,
+        close: 100.2,
+        volume: 1,
+      }))
+      return route.fulfill({
+        json: {
+          symbol: 'ETH_USDT',
+          interval,
+          step,
+          source: 'public',
+          network: 'mainnet',
+          exchange: 'gate',
+          bars,
+          has_more: true,
+          forming: false,
+          stale: false,
+        },
+      })
+    }
+    if (url.pathname.includes('/terminal/') || url.pathname.endsWith('/symbols')) {
+      return route.continue({ headers: { ...req.headers(), 'x-quant-tape': 'sample' } })
+    }
+    return route.continue()
+  })
+  await page.goto(
+    base + '/research/#profile=Synthetic-Flow&start=2024-01-01T00:00&end=2024-01-01T03:00&sample=10',
+  )
+  await expect(page.locator('#status')).toHaveText('已完成', { timeout: 25000 })
+  await page.goto(base + '/#run')
+  const chart = page.locator('#terminal-chart')
+  const settings = page.getByRole('button', { name: 'K 线设置', exact: true })
+  await settings.click()
+  const selector = page.locator('#tc-strategy-source')
+  await selector.selectOption('Synthetic-Flow')
+  const jump = page.locator('.tc-history-options .tc-direction-jump')
+  await expect(jump).toBeVisible()
+  await expect(jump).toContainText('2024/')
+  await expect(page.locator('.tc-history-options')).toContainText('此区间无信号归档')
+  const past = page.waitForResponse(
+    (r) =>
+      r.url().endsWith('/terminal/signals') &&
+      r.request().postDataJSON().start <= 1704067200 &&
+      r.request().postDataJSON().end > 1704067200,
+  )
+  await jump.click()
+  const records = await (await past).json()
+  expect(records.projection).toBe(true)
+  expect(records.sample_seconds).toBe(10)
+  expect(records.rows.length).toBeGreaterThan(1)
+  const marker = chart.locator('.tc-trade-marker[aria-label*="历史多"]')
+  await expect(marker.first()).toBeVisible()
+  await expect(marker.first()).toHaveAttribute('aria-label', /校准后.*非实际成交/)
+  await expect(chart.locator('[data-kind=fill]')).toHaveCount(0)
+  await expect(marker.first()).toHaveAttribute('aria-label', /2024\//)
+  await expect(chart.locator('.tc-marker-legend')).toContainText('Synthetic-Flow')
+  await expect(page.locator('.tc-layer-item .is-off-scale').filter({ hasText: '波幅' })).toBeVisible()
+  await expect(page.locator('.tc-layer-item .is-off-scale').filter({ hasText: '收盘' })).toHaveCount(0)
+  await marker.first().press('Enter')
+  const summary = page.locator('#tc-decision .tc-decision-summary')
+  await expect(summary).toContainText('校准归档')
+  await expect(summary).not.toContainText('指标推算')
+  await page.keyboard.press('Escape')
+  await shot(page, 'calibrated-history')
+  await settings.click()
+  const layer = page.getByRole('switch', { name: /历史多空/ })
+  await layer.uncheck()
+  await expect(marker).toHaveCount(0)
+  await layer.check()
+  await expect(marker.first()).toBeVisible()
+  await selector.selectOption('Synthetic-Source')
+  await expect(marker).toHaveCount(0)
+  await expect(jump).toBeHidden()
+  await selector.selectOption('')
+  await page.keyboard.press('Escape')
+  await page.getByRole('combobox', { name: '切换策略' }).selectOption('Synthetic-Flow')
+  await settings.click()
+  await expect(selector).toHaveValue('')
+  await expect(jump).toBeVisible()
+  await jump.click()
+  await expect(marker.first()).toBeVisible()
+  await expect(chart.locator('[data-kind=fill]')).toHaveCount(0)
+  expect(errors).toEqual([])
+})

@@ -33,6 +33,7 @@ use std::{
 };
 use uuid::Uuid;
 
+pub(crate) mod directions;
 pub(crate) mod online;
 const BUCKET: i64 = 300;
 const STATE_LIMIT: u64 = 256 * 1024 * 1024;
@@ -40,6 +41,10 @@ const STATE_LIMIT: u64 = 256 * 1024 * 1024;
 struct State {
     cursor: Cursor,
     market: Market,
+    // Kept with the small public-facing checkpoint header, not the
+    // learner. Reading a chart never deserializes a training state.
+    #[serde(skip)]
+    history: directions::History,
     recent: Signals,
     gaps: Vec<[i64; 2]>,
 }
@@ -64,6 +69,8 @@ struct Head {
     at: i64,
     gaps: Vec<[i64; 2]>,
     progress: Progress,
+    #[serde(default)]
+    history: Option<directions::History>,
     recent: Signals,
 }
 impl Head {
@@ -72,7 +79,7 @@ impl Head {
         if !path.try_exists()? {
             return Ok(None);
         }
-        let head: Self = decode(&home::read(&path, 65536)?)?;
+        let head: Self = decode(&home::read(&path, directions::HEAD_LIMIT)?)?;
         ensure!(
             head.key == key
                 && head.digest.len() == 64
@@ -99,6 +106,7 @@ fn persist(dir: &Path, key: &str, state: &State, old: Option<&Head>) -> Result<H
         at: state.cursor.last,
         gaps: state.gaps.clone(),
         progress: state.cursor.progress.clone(),
+        history: Some(state.history.clone()),
         recent: state.recent.clone(),
     };
     let blob = dir.join(format!("{}.gz", head.digest));
@@ -134,7 +142,13 @@ impl State {
                 .take(STATE_LIMIT + 1)
                 .read_to_end(&mut json)?;
             ensure!(json.len() as u64 <= STATE_LIMIT, "增量断点超出限制");
-            let state: State = decode(&json)?;
+            let mut state: State = decode(&json)?;
+            // Older versions retained only the most recent raw pulse.
+            // Never claim that missing history as verified coverage.
+            state.history = prev
+                .history
+                .clone()
+                .unwrap_or_else(|| directions::History::new(prev.at));
             ensure!(
                 state.cursor.last == prev.at && prev.at >= base.source.until,
                 "增量校准边界无效"
@@ -148,6 +162,7 @@ impl State {
         Ok(Self {
             cursor,
             market: Market::default(),
+            history: directions::History::new(base.source.until),
             recent: Signals::default(),
             gaps: Vec::new(),
         })
@@ -170,12 +185,17 @@ impl State {
         if batch.start > cursor.last {
             self.gaps.push([cursor.last, batch.start]);
             if self.gaps.len() > 128 {
-                self.gaps.remove(0);
+                let [_, end] = self.gaps.remove(0);
+                self.history.trim(end);
             }
             self.recent = Signals::default();
             cursor.resume_after_gap(&p)?;
             cursor.prime(&p, source.candles, batch.start, &mut self.recent)?;
         }
+        let mut journal = directions::Observer {
+            history: &mut self.history,
+            recent: &mut self.recent,
+        };
         let mut five = source
             .candles
             .partition_point(|v| v[0] <= batch.start as f64);
@@ -206,13 +226,13 @@ impl State {
             let row = [
                 t as f64, bar.close, first, bar.open, bar.high, bar.low, bar.volume,
             ];
-            cursor.opening(&p, &source, row, &mut self.recent)?;
+            cursor.opening(&p, &source, row, &mut journal)?;
             while rates.peek().is_some_and(|(at, _)| *at <= t) {
                 let (at, rate) = rates.next().unwrap();
                 ensure!(at == t, "费率结算时点与标记价未对齐");
                 cursor.fund(&p, t as f64, cursor.funding + rate * mark.close);
             }
-            cursor.mark(&p, t as f64, mark.close, &mut self.recent)?;
+            cursor.mark(&p, t as f64, mark.close, &mut journal)?;
             let candle = if t % 300 == 0 {
                 let k = source
                     .candles
@@ -225,7 +245,7 @@ impl State {
                 None
             };
             bar.mark = Some(mark.close);
-            cursor.sample(&p, &source, bar, first, candle, &mut self.recent)?;
+            cursor.sample(&p, &source, bar, first, candle, &mut journal)?;
         }
         cursor.refresh(&p, &source, cursor.last)?;
         feed::retain(&mut self.market, cursor.last);

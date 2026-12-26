@@ -9,6 +9,7 @@ use crate::{
     market::Dataset,
     storage::Store,
     workbench::{
+        calibration,
         replay::{Research, Settings},
         tape::Source,
     },
@@ -44,6 +45,20 @@ pub(super) async fn signals(
     let Ok(_slot) = PERMITS.try_acquire() else {
         return Ok(Json(json!({"status":"busy"})));
     };
+    validate_range(&q)?;
+    if calibration::selected(&q.profile) {
+        if !matches!(tape, Source::Public) {
+            return Err(anyhow::anyhow!("校准历史多空请切至对应交易所的公开行情").into());
+        }
+        let request = calibration::directions::Query {
+            venue: tape.venue(q.exchange.as_deref())?,
+            symbol: q.symbol,
+            profile: q.profile,
+            start: q.start,
+            end: q.end,
+        };
+        return Ok(Json(request.page(&db, &a.workspace).await?));
+    }
     Ok(Json(compute(tape, q, false).await?))
 }
 
@@ -67,15 +82,20 @@ pub(super) async fn preview(
     q.start = (q.end - step).max(begin);
     q.sample_seconds = 60;
     let _slot = PERMITS.acquire().await.map_err(anyhow::Error::from)?;
+    validate_range(&q)?;
     Ok(Json(compute(tape, q, true).await?))
 }
 
-async fn compute(tape: Source, q: Input, preview: bool) -> Result<Value> {
-    let (begin, stop) = tape.range(market::now());
+fn validate_range(q: &Input) -> Result<()> {
     ensure!(
         q.start >= 0 && q.end > q.start && q.end <= 253402300799 && q.end - q.start <= 31 * 86400,
         "历史信号区间无效"
     );
+    Ok(())
+}
+
+async fn compute(tape: Source, q: Input, preview: bool) -> Result<Value> {
+    let (begin, stop) = tape.range(market::now());
     let interval = match &tape {
         Source::File { archive, .. } => archive.interval_secs,
         _ => q.sample_seconds,

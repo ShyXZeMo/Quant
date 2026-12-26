@@ -108,6 +108,14 @@
 
 **图表订阅** 通过带 `X-Quant-Workspace`、`X-Quant-Tape` 的 GET 获取 `text/event-stream`。事件字段为 `symbol`、`exchange`、`source`、`interval`、`step`、`as_of`、`forming`、`mode` 和 `bar`。时间为 UTC 秒，`bar.ts` 是图表开盘时间。`mode` 取 `ws`、`rest` 或 `sample`。收到同一开盘时间的更新应覆盖末根。事件流不保证逐笔送达，重连或换周期时从 `/terminal/candles` 补读已收盘部分，不能用最后一次推送代替确认值。连接定期断开以重新检查会话。
 
+### 校准策略的历史多空
+
+调用 `POST /api/desk/terminal/signals` 时传入包含 `projection` 的策略快照、`exchange`、`symbol`、`start`、`end`，请求头使用 `X-Quant-Tape: public`。每次查询最多 31 天，范围含起点、不含终点。服务端按工作区和策略参数定位已校验的归档。读取不会启动校准、回测或交易。行情源、合约或归档不匹配时返回 422。达到并发上限时返回 `status=busy`，稍后重试。
+
+- `status=ready`、`projection=true` 时，`rows` 仅含当前区间的确认时间 `ts`、原始信号时间 `pulse`、方向 `side`（1 多、-1 空）及确认价 `price`。标记按 `ts` 落到 K 线上，不能提前到 `pulse` 使用。它们不代表实际订单或成交。
+- `coverage` 是已保存记录覆盖的 UTC 秒区间数组。首段对应可查历史 K 线的 `archive`，其余区间由增量校准产生。空白区间没有可核实的记录。返回的 `latest_ts` 用于在整份归档内定位最近的信号，可能不在当前请求范围内。仅用于图表导航。
+- 切换工作区、交易所、合约、策略版本或 `signal_version` 时丢弃旧页。已保存任务的回测依据仍通过 `/job/signals` 读取。
+
 ### 行情与执行设置
 
 直接运行和历史研究都接收 `sample_seconds`（1、5、10、30、60、300）及 `runtime`。以下字段可放在回测或直接运行请求内。

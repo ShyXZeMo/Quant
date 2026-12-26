@@ -4,7 +4,9 @@ mod account;
 mod broker;
 mod chronological;
 mod input;
-pub(crate) use input::{Chart, PARTS, Tape, bundle_hashes, bundle_ready, prices, verified_tail};
+pub(crate) use input::{
+    Chart, PARTS, Tape, admissions, bundle_hashes, bundle_ready, prices, verified_tail,
+};
 pub(crate) fn index_input(profile: &Profile, path: &Path) -> Result<usize> {
     profile.validate()?;
     let (tape, rows) = input::open(path, &profile.execution_modules, || Ok(()))?;

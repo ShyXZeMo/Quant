@@ -18,6 +18,9 @@ pub(in crate::workbench) struct Raw {
     ready: VecDeque<Print>,
     last: Option<Print>,
     checked: Instant,
+    // Unknown continuity is different from a proven sequence hole.
+    // A socket restart by itself is not evidence of a lost trade.
+    interrupted: Option<&'static str>,
     marks: broadcast::Receiver<Mark>,
     head: Option<Mark>,
     latest_mark: Option<Mark>,
@@ -33,6 +36,7 @@ pub(in crate::workbench) fn raw(inst: &Instrument, step: u32) -> Result<Raw> {
         ready: VecDeque::new(),
         last: None,
         checked: Instant::now(),
+        interrupted: None,
         marks: tx.marks.subscribe(),
         head: None,
         latest_mark: None,
@@ -96,6 +100,10 @@ impl Raw {
         Ok(mark)
     }
 
+    pub fn awaiting_link(&self) -> bool {
+        self.interrupted.is_some() && self.ready.is_empty()
+    }
+
     pub async fn recv(&mut self) -> Result<Print> {
         loop {
             if let Some(p) = self.poll(Duration::from_secs(1)).await? {
@@ -119,15 +127,17 @@ impl Raw {
                     tokio::select! {
                         biased;
                         msg=self.stream.recv()=>msg,
-                        probe=Self::recover(&feed,anchor,None)=>{
-                            match probe {
-                                Ok(rows)=>self.ready.extend(rows),
-                                Err(e) if e.is::<crate::market::collector::Throttled>()=>return Err(e),
-                                // No order or clock advances without a successor.
-                                // A subsequent real gap still requires full recovery.
-                                Err(_) => {}
+                        probe=Self::probe(&feed, anchor)=>{
+                            self.checked = Instant::now();
+                            // A failed optional read (including a shared host
+                            // cooldown) does not prove a hole. Mandatory repair
+                            // will still fail closed on any throttle or gap.
+                            if let Ok(rows) = probe {
+                                self.ready.extend(rows);
                             }
-                            return Ok(None);
+                            // Expose the first print before any mark or timer
+                            // can run ahead of an already verified batch.
+                            return self.dequeue();
                         }
                     }
                 }
@@ -137,26 +147,38 @@ impl Raw {
                 Ok(Some(p)) => {
                     if let Some(a) = self.last {
                         if p.id <= a.id {
-                            ensure!(p.id != a.id || p == a, "同一成交编号的数据发生变化");
+                            if p.id == a.id {
+                                ensure!(p == a, "同一成交编号的数据发生变化");
+                                self.interrupted = None;
+                            }
                             return Ok(None);
                         }
-                        if self.contract.exchange != "bitget" && p.id != a.id + 1 {
-                            self.repair(a, Some(p)).await?;
+                        ensure!(p.ms >= a.ms, "逐笔成交时间倒退");
+                        if self.needs_repair(a, p) {
+                            self.repair(a, p).await?;
                         } else {
                             self.ready.push_back(p);
                         }
                     } else {
                         self.ready.push_back(p);
                     }
+                    self.interrupted = None;
                 }
-                Ok(None) | Err(broadcast::error::RecvError::Lagged(_)) => {
-                    if let Some(a) = self.last {
-                        self.repair(a, None).await?
-                    }
+                // Wait for a real right-hand edge. A consecutive print
+                // proves continuity on sequence-numbered feeds even if
+                // the REST service is slow. On a sparse feed require
+                // both edges of a reconnect in the same REST response.
+                Ok(None) => self.interrupted = self.last.map(|_| "行情重连"),
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    self.interrupted = self.last.map(|_| "订阅积压")
                 }
                 Err(broadcast::error::RecvError::Closed) => anyhow::bail!("逐笔订阅已关闭"),
             }
         }
+        self.dequeue()
+    }
+
+    fn dequeue(&mut self) -> Result<Option<Print>> {
         if let Some(p) = self.ready.pop_front() {
             ensure!(self.last.is_none_or(|a| p.ms >= a.ms), "逐笔补读时间倒退");
             self.last = Some(p);
@@ -166,46 +188,80 @@ impl Raw {
             Ok(None)
         }
     }
-    async fn repair(&mut self, anchor: Print, required: Option<Print>) -> Result<()> {
+    fn needs_repair(&self, anchor: Print, next: Print) -> bool {
+        if self.contract.exchange == "bitget" {
+            self.interrupted.is_some()
+        } else {
+            anchor.id.checked_add(1) != Some(next.id)
+        }
+    }
+
+    // A quiet-market probe is best effort and preempted by the socket.
+    // Never block the next print on a long archive download or a stale page.
+    async fn probe(feed: &Feed, anchor: Print) -> Result<Vec<Print>> {
+        let url = feed.recovery_url(anchor, None, false)?;
+        let data = timeout(Duration::from_millis(1500), quotes::live_tail(url))
+            .await
+            .context("逐笔探测超时")??;
+        feed.recover(&data, anchor, None)
+    }
+
+    async fn repair(&mut self, anchor: Print, required: Print) -> Result<()> {
         let feed = Feed::new(&self.contract, 60)?;
-        self.ready
-            .extend(Self::recover(&feed, anchor, required).await?);
+        let rows = repair_gap(&feed, anchor, required, quotes::live_tail)
+            .await
+            .with_context(|| {
+                format!(
+                    "{} {} {}后逐笔缺口无法核实，停止推进（成交编号 {} → {}）",
+                    self.contract.exchange,
+                    self.contract.symbol,
+                    self.interrupted.unwrap_or("成交跳号"),
+                    anchor.id,
+                    required.id
+                )
+            })?;
+        self.ready.extend(rows);
         self.checked = Instant::now();
         Ok(())
     }
-    async fn recover(feed: &Feed, anchor: Print, required: Option<Print>) -> Result<Vec<Print>> {
-        let url = feed.recovery_url(anchor)?;
-        let mut last = None;
-        for delay in [0, 180, 500] {
-            if delay > 0 {
-                sleep(Duration::from_millis(delay)).await;
-            }
-            let result = timeout(
-                Duration::from_millis(if delay == 0 { 1800 } else { 2600 }),
-                async {
-                    let bytes = if delay == 0 {
-                        quotes::fetch(url.clone(), 1).await?
-                    } else {
-                        quotes::live_tail(url.clone()).await?.into()
-                    };
-                    feed.recover(&bytes, anchor, required)
-                },
-            )
-            .await;
-            match result {
-                Ok(Ok(rows)) => return Ok(rows),
-                Ok(Err(e))
-                    if e.is::<crate::market::collector::Throttled>()
-                        || (e.is::<reqwest::Error>() && !quotes::temporary(&e)) =>
-                {
-                    return Err(e);
-                }
-                Ok(Err(e)) => last = Some(e),
-                Err(_) => last = Some(anyhow::anyhow!("逐笔补读超时")),
-            }
+}
+
+// A real hole is never bridged by a candle, an unverified successor or
+// data from a different venue. Enlarge only when an actual page was too
+// short. Leave time inside the independent execution freshness deadline.
+async fn repair_gap<F: Future<Output = Result<Vec<u8>>>>(
+    feed: &Feed,
+    anchor: Print,
+    required: Print,
+    mut request: impl FnMut(String) -> F,
+) -> Result<Vec<Print>> {
+    let mut wide = false;
+    let mut last = None;
+    let started = Instant::now();
+    for (delay, budget, publish_ms) in [(0, 1500, 0), (180, 2400, 650), (420, 4200, 3000)] {
+        if delay > 0 {
+            // REST may still be publishing the latest WebSocket print. Do not
+            // spend every attempt on the same stale page. These offsets are
+            // measured from the first request, inside the retry time budget.
+            let pause = Duration::from_millis(delay);
+            let publish = Duration::from_millis(publish_ms).saturating_sub(started.elapsed());
+            sleep(if wide { pause.max(publish) } else { pause }).await;
         }
-        Err(last.unwrap()).context("逐笔缺口无法核实，停止推进")
+        let url = feed.recovery_url(anchor, Some(required), wide)?;
+        match timeout(Duration::from_millis(budget), request(url)).await {
+            Ok(Ok(bytes)) => match feed.recover(&bytes, anchor, Some(required)) {
+                Ok(rows) => return Ok(rows),
+                Err(e) => {
+                    wide = true;
+                    last = Some(e);
+                }
+            },
+            Ok(Err(e)) if quotes::temporary(&e) => last = Some(e),
+            Ok(Err(e)) => return Err(e),
+            Err(_) => last = Some(anyhow::anyhow!("逐笔补读超时（单次等待 {budget} 毫秒）")),
+        }
     }
+    Err(last.unwrap()).context("已补读 3 次")
 }
 
 #[cfg(test)]
@@ -230,11 +286,144 @@ mod tests {
             ready: VecDeque::new(),
             last: None,
             checked: Instant::now(),
+            interrupted: None,
             marks,
             head: None,
             latest_mark: None,
             sealed_before: 0,
         }
+    }
+
+    fn print(id: u64, ms: i64) -> Print {
+        Print {
+            id,
+            price: 100.,
+            volume: 0.001,
+            ms,
+        }
+    }
+
+    #[tokio::test]
+    async fn reconnect_with_a_quiet_consecutive_print_needs_no_rest_or_invented_fill() -> Result<()>
+    {
+        let (tx, ticks) = broadcast::channel(8);
+        let (_marks, rx) = broadcast::channel(8);
+        let mut r = reader(ticks, rx);
+        let first = print(10, 1_700_000_000_083);
+        let next = print(11, first.ms + 9504);
+        tx.send(Some(first))?;
+        assert_eq!(r.recv().await?, first);
+        tx.send(None)?;
+        tx.send(Some(next))?;
+        assert_eq!(r.poll(Duration::ZERO).await?, None);
+        assert!(r.awaiting_link());
+        assert_eq!(r.last, Some(first));
+        assert_eq!(timeout(Duration::from_millis(100), r.recv()).await??, next);
+        assert!(!r.awaiting_link());
+        tx.send(None)?;
+        tx.send(Some(Print { price: 99., ..next }))?;
+        assert!(r.poll(Duration::ZERO).await?.is_none());
+        assert!(r.poll(Duration::ZERO).await.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn lag_does_not_exempt_sparse_ids_or_allow_a_timestamp_rollback() -> Result<()> {
+        let (tx, ticks) = broadcast::channel(1);
+        let (_marks, rx) = broadcast::channel(1);
+        let mut r = reader(ticks, rx);
+        let a = print(1, 1_700_000_000_000);
+        r.last = Some(a);
+        r.contract.exchange = "bitget".into();
+        assert!(!r.needs_repair(a, print(8, a.ms)));
+        tx.send(Some(a))?;
+        tx.send(Some(print(9, a.ms)))?;
+        assert!(r.poll(Duration::ZERO).await?.is_none());
+        assert!(r.awaiting_link());
+        assert!(r.needs_repair(a, print(9, a.ms)));
+        r.contract.exchange = "gate".into();
+        assert!(r.needs_repair(a, print(9, a.ms)));
+        tx.send(Some(print(2, a.ms - 1)))?;
+        assert!(r.poll(Duration::ZERO).await?.is_none());
+        assert!(r.poll(Duration::ZERO).await.is_err());
+        assert_eq!(r.last, Some(a));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn actual_jump_waits_for_a_page_with_both_edges_and_all_intermediate_prints() -> Result<()>
+    {
+        let i = instrument();
+        let feed = Feed::new(&i, 60)?;
+        let start = 1_700_000_000_100;
+        let page = |ids: &[u64]| {
+            serde_json::to_vec(
+                &ids.iter()
+                    .map(|id| {
+                        json!({
+                            "contract":i.symbol, "id":id, "create_time_ms":start + *id as i64,
+                            "size":"-0.1","price":"100"
+                        })
+                    })
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap()
+        };
+        let a = print(1, start + 1);
+        let b = print(3, start + 3);
+        let mut calls = vec![];
+        let began = Instant::now();
+        let recovered = repair_gap(&feed, a, b, |url| {
+            calls.push(url);
+            let data = if calls.len() == 1 {
+                page(&[3, 2])
+            } else {
+                page(&[3, 2, 1])
+            };
+            std::future::ready(Ok(data))
+        })
+        .await?;
+        assert_eq!(recovered, [print(2, start + 2), b]);
+        assert!(began.elapsed() >= Duration::from_millis(650));
+        assert!(calls[0].contains("&from=1700000000&to=1700000001&limit=64"));
+        assert!(calls[1].ends_with("&limit=1000"));
+        // A delayed request is retried at the narrow size. The response
+        // can include later trades which must stay on the socket clock.
+        let mut attempts = 0;
+        let rows = repair_gap(&feed, a, b, |url| {
+            attempts += 1;
+            assert!(url.ends_with("&limit=64"));
+            let stalled = attempts == 1;
+            let data = page(&[4, 3, 2, 1]);
+            async move {
+                if stalled {
+                    std::future::pending::<()>().await;
+                }
+                Ok(data)
+            }
+        })
+        .await?;
+        assert_eq!(attempts, 2);
+        assert_eq!(rows, recovered);
+        let mut calls = 0;
+        let error = repair_gap(&feed, a, b, |_| {
+            calls += 1;
+            std::future::ready(Ok(page(&[3, 1])))
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(calls, 3);
+        assert!(format!("{error:#}").contains("编号不连续"));
+        let mut calls = 0;
+        let error = repair_gap(&feed, a, b, |_| {
+            calls += 1;
+            std::future::ready(Err(anyhow::anyhow!("不允许请求")))
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(calls, 1);
+        assert_eq!(error.to_string(), "不允许请求");
+        Ok(())
     }
 
     #[tokio::test]
@@ -463,10 +652,19 @@ mod tests {
                     marks += r.marks_through(end)?.len();
                     if count > 2 && marks >= 3 && start.elapsed() >= Duration::from_secs(4) {
                         r.check_mark(end + 1)?;
-                        r.repair(prev.unwrap(), None).await?;
+                        let anchor = prev.unwrap();
+                        let next = timeout(Duration::from_secs(15), r.recv()).await??;
+                        let feed = Feed::new(&inst, 60)?;
+                        let recovered = repair_gap(&feed, anchor, next, quotes::live_tail)
+                            .await
+                            .with_context(|| format!("{venue} 逐笔重叠核验失败"))?;
+                        ensure!(
+                            recovered.last() == Some(&next),
+                            "{venue} 逐笔核验终点不匹配"
+                        );
                         eprintln!(
                             "{venue} {count} prints, {marks} marks, {} verified beyond overlap",
-                            r.ready.len()
+                            recovered.len()
                         );
                         return Ok::<(), anyhow::Error>(());
                     }

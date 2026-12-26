@@ -52,6 +52,11 @@ impl Markets {
         }
         Ok(())
     }
+    pub fn awaiting_link(&self) -> bool {
+        std::iter::once(&self.execution)
+            .chain(&self.signal)
+            .any(|s| s.next.is_none() && s.raw.awaiting_link())
+    }
     pub fn next(&self) -> Option<(Print, bool)> {
         let a = self.execution.next?;
         if let Some(s) = &self.signal {
