@@ -26,6 +26,7 @@ const QuantBasis = (()=>{
   function setup(m,account,jobId,changed){
     model=m;initial=account;onChange=changed;
     symbol.dataset.strategy="";
+    get("signal").value="account";
     const all=new Map(model.profiles.map(p=>[p.id,p.name]));
     for(const r of [...model.reports,...model.directRuns])if(!all.has(r.profile_id))all.set(r.profile_id,r.name+" · 历史版本");
     selector.replaceChildren();
@@ -37,6 +38,7 @@ const QuantBasis = (()=>{
     // effect, leaving the old snapshot available for explicit selection.
     const retry=r?.direct&&m.task?.remote&&m.task.state==="failed"&&m.task.job_id===jobId;
     if(retry){
+      get("signal").value=r.result?.signal_source||"account";
       for(const [key,value] of [["sample",r.sample_seconds],["evaluation",r.evaluation_ms]]){
         const input=get(key);
         if(Array.from(input.options).some(o=>o.value===String(value)))input.value=String(value);
@@ -54,6 +56,9 @@ const QuantBasis = (()=>{
     if(precise){step.dataset.fixed="true";step.value=String(precise.interval);}
     else if(step.dataset.fixed){delete step.dataset.fixed;step.value="60";}
     step.disabled=!!precise;
+    step.querySelector('[value="10"]').textContent=precise?"10 秒 · 逐笔":"10 秒 · Gate";
+    get("signal-row").hidden=!precise;
+    if(precise)get("signal").options[1].textContent="策略原始行情 · "+QuantDesk.platform(precise.venue);
     get("evaluation-row").hidden=!direct||!preview?.evaluation_ms;
     get("follow-row").hidden=direct||resume||fresh||get("mode").value!=="paper";
     get("links").hidden=direct||resume;
@@ -74,7 +79,7 @@ const QuantBasis = (()=>{
       get("description").textContent+=" · 历史快照";
     }
     if(direct)get("description").textContent=(get("mode").value!=="paper"||QuantDesk.selected()!=="sample"?"公开行情":"示例行情")+" · 从启动时刻跟随各账户平台的新行情";
-    if(precise)get("description").textContent=[QuantDesk.platform(precise.venue),precise.interval+" 秒实时信号",get("mode").value==="paper"?"逐笔模拟成交":"以交易所回执结算"].join(" · ");
+    if(precise)get("description").textContent=[get("signal").value==="account"?"按各账户平台取价":"原始信号 · "+QuantDesk.platform(precise.venue),p.rules.hedge?"双向共享预算":"单向持仓",precise.interval+" 秒实时信号",get("mode").value==="paper"?"逐笔模拟成交":"以交易所回执结算"].join(" · ");
     if(direct&&preview?.evaluation_ms)get("description").textContent+=get("evaluation").value==="20"?" · 高频仅在有新成交时评估，历史 K 线无法复现逐笔信号":" · 有新成交时评估";
     if(resume)get("description").textContent=row.symbol+" · "+QuantDesk.platform(row.exchange)+" · 沿用原任务参数";
     if(fresh){
@@ -110,12 +115,13 @@ const QuantBasis = (()=>{
   function direct(){
     const m=profile()?.projection?.context;
     if(m)return {strategy_id:selector.value,revision:state.profiles.revision,symbol:m.contract,
-      sample_seconds:m.interval,source:"public"};
+      sample_seconds:m.interval,source:"public",signal_source:get("signal").value};
     return {strategy_id:selector.value,revision:state.profiles.revision,symbol:symbol.value,
       evaluation_ms:Number(get("evaluation").value),
       sample_seconds:Number(get("sample").value),source:get("mode").value==="paper"&&QuantDesk.selected()==="sample"?"sample":"public"};
   }
-  selector.onchange=()=>populate();
+  selector.onchange=()=>{get("signal").value="account";populate();};
+  get("signal").onchange=()=>onChange();
   get("sample").onchange=()=>onChange();
   get("evaluation").onchange=()=>onChange();
   reports.onchange=()=>onChange();

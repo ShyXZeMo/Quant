@@ -1,18 +1,26 @@
 //! Incremental paper broker. Never read beyond the current print. A resting
 //! net target can fill only after the common passive-order tests fire.
-use super::{Decisions, Flow, Reason, Step};
+use super::{Decisions, Flow, Reason, Report};
 use crate::engine::layered::volume::Window;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Trade {
+    pub micros: i64,
+    pub price: f64,
+    pub units: f64,
+    pub first: bool,
+}
+
 #[derive(Default, Serialize, Deserialize)]
 pub(crate) struct Paper {
-    window: Option<(u64, Window)>,
+    windows: [Option<(u64, Window)>; 2],
     pub fallbacks: u64,
 }
 
 impl Paper {
-    pub fn instant(&mut self, d: &Decisions<'_>, flow: &mut Flow) -> Result<Option<Step>> {
+    pub fn immediate(&mut self, d: &Decisions<'_>, flow: &Flow) -> Result<Option<Report>> {
         let Some(t) = &flow.pending else {
             return Ok(None);
         };
@@ -27,18 +35,27 @@ impl Paper {
         } else {
             d.fee * value
         };
-        self.window = None;
-        flow.receipt(d, t.visible, value, fee).map(Some)
+        self.windows[t.order.side.index()] = None;
+        Ok(Some(Report {
+            order_id: t.order.id,
+            at: t.visible,
+            value,
+            fee,
+            observed: None,
+        }))
     }
-    pub fn print(
+    pub fn observe(
         &mut self,
         d: &Decisions<'_>,
-        flow: &mut Flow,
-        micros: i64,
-        price: f64,
-        units: f64,
-        first: bool,
-    ) -> Result<Option<Step>> {
+        flow: &Flow,
+        trade: &mut Trade,
+    ) -> Result<Option<Report>> {
+        let Trade {
+            micros,
+            price,
+            units,
+            first,
+        } = *trade;
         let Some(t) = &flow.pending else {
             return Ok(None);
         };
@@ -47,16 +64,17 @@ impl Paper {
             "市价窗口不能代替保护限价"
         );
         let stamp = micros as f64;
-        if self.window.as_ref().is_none_or(|(id, _)| *id != t.order.id) {
+        let slot = &mut self.windows[t.order.side.index()];
+        if slot.as_ref().is_none_or(|(id, _)| *id != t.order.id) {
             let send =
                 (t.requested + f64::from(d.cfg.costs.simulation.latency_secs)).max(t.visible);
             let side = if t.order.buy() { 1. } else { -1. };
-            self.window = Some((
+            *slot = Some((
                 t.order.id,
                 Window::new(d, send, side, t.order.remaining() as f64 * d.lot),
             ));
         }
-        let w = &mut self.window.as_mut().unwrap().1;
+        let w = &mut slot.as_mut().unwrap().1;
         if stamp < w.start {
             return Ok(None);
         }
@@ -73,7 +91,13 @@ impl Paper {
             self.fallbacks += 1;
             w.fallback(d, price)?
         } else {
-            if !w.print(d, stamp, price, units)? {
+            if units <= 0. {
+                return Ok(None);
+            }
+            let before = w.filled;
+            let complete = w.print(d, stamp, price, units)?;
+            trade.units = (units - (w.filled - before)).max(0.);
+            if !complete {
                 return Ok(None);
             }
             ensure!(
@@ -84,7 +108,46 @@ impl Paper {
             );
             w.value
         };
-        self.window = None;
-        flow.receipt(d, at, value, value * d.fee).map(Some)
+        *slot = None;
+        Ok(Some(Report {
+            order_id: t.order.id,
+            at,
+            value,
+            fee: value * d.fee,
+            observed: None,
+        }))
+    }
+    #[cfg(test)]
+    pub fn instant(
+        &mut self,
+        d: &Decisions<'_>,
+        flow: &mut Flow,
+    ) -> Result<Option<crate::engine::Step>> {
+        self.immediate(d, flow)?
+            .map(|r| flow.confirm(d, r))
+            .transpose()
+    }
+    #[cfg(test)]
+    pub fn print(
+        &mut self,
+        d: &Decisions<'_>,
+        flow: &mut Flow,
+        micros: i64,
+        price: f64,
+        units: f64,
+        first: bool,
+    ) -> Result<Option<crate::engine::Step>> {
+        self.observe(
+            d,
+            flow,
+            &mut Trade {
+                micros,
+                price,
+                units,
+                first,
+            },
+        )?
+        .map(|r| flow.confirm(d, r))
+        .transpose()
     }
 }

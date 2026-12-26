@@ -39,8 +39,10 @@ const ComponentLibrary=(()=>{
       result=ComponentExecution.create({...dataset,lot_size:m.lot_size,tick_size:m.tick_size},factorEdit);
     }
     const own=result.context;
-    if(["contract","interval","venue","tick_size","lot_size"].some(k=>own[k]!==m[k]))
-      throw Error("两个策略的合约、周期或精度不同。请先核对数据源和撮合规格。");
+    // Stage parameters use the recipient's market. Native lot counts
+    // remain explicit and the normal compiler validates the new unit grid.
+    if(own.contract!==m.contract)
+      throw Error("合约不同，请先核对目标合约。");
     for(const key of runtime[stage].keys){
       if(preset[key]===undefined)delete result[key];
       else result[key]=structuredClone(preset[key]);
@@ -236,7 +238,7 @@ const ComponentLibrary=(()=>{
           done.textContent="";return;
         }
         if(runtime[pending.stage]){
-          const extra=p?"保留当前数据源和杠杆。":"将使用来源数据源，另一阶段使用初始值。";
+          const extra=p?"保留当前行情、周期和杠杆，手数按目标合约精度计算。":"将使用来源数据源，另一阶段使用初始值。";
           hint.textContent=pending.stage==="signalClock"?"复制参照仓位、确认时钟和退出规则。"+extra:
             pending.stage==="matching"?"复制名义上限、分批预算、净收益保护和费用假设。"+extra:
             "将替换数据源、参照仓位、分批执行与费用参数。后台更新默认关闭。";

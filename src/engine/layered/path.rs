@@ -29,7 +29,20 @@ impl History {
             return Ok(Err("日内连续亏损暂停"));
         }
         let age = self.loss_at[usize::from(e.side > 0)].map_or(1e20, |t| at - t);
-        Ok(d.pilot(e, cash, age)?.ok_or("可用保证金或风险预算不足"))
+        let Some(plan) = d.pilot(e, cash, age)? else {
+            return Ok(Err("可用保证金或风险预算不足"));
+        };
+        let side = f64::from(e.side);
+        let held = NetPosition {
+            side,
+            average: d.execution_price(e.quote, side),
+            qty: plan.first as f64 * d.lot,
+            carry_per_unit: 0.,
+        };
+        if Passive::post(d, held, at, plan.choices.pilot_bps, true).is_err() {
+            return Ok(Err("按合约手数取整后无法设置净收益保护价"));
+        }
+        Ok(Ok(plan))
     }
     pub fn settle(&mut self, side: i8, at: f64, before: f64, after: f64) {
         let day = (at / 86400.) as i64;
@@ -185,6 +198,13 @@ impl Basket {
     pub fn tracking(&self, d: &Decisions<'_>) -> bool {
         self.limit.is_some() || self.depth(d).is_some()
     }
+    pub fn pullback_due(&self, d: &Decisions<'_>, at: f64, quote: f64) -> bool {
+        self.depth(d).is_some_and(|depth| {
+            at > self.reference.stop_at
+                && at >= self.last_fill + f64::from(d.cfg.allocation.delay_secs)
+                && self.dir() * (quote - self.pilot_price) <= -depth * self.pilot_price
+        })
+    }
     /// None means wait. Some(0) consumes the opportunity but submits nothing.
     pub fn addition(
         &mut self,
@@ -195,16 +215,10 @@ impl Basket {
         net: NetPosition,
         prior: impl FnOnce(f64) -> Result<f64>,
     ) -> Result<Option<i64>> {
-        let Some(depth) = self.depth(d) else {
-            return Ok(None);
-        };
-        let a = &d.cfg.allocation;
-        if at <= self.reference.stop_at
-            || at < self.last_fill + f64::from(a.delay_secs)
-            || self.dir() * (quote - self.pilot_price) > -depth * self.pilot_price
-        {
+        if !self.pullback_due(d, at, quote) {
             return Ok(None);
         }
+        let a = &d.cfg.allocation;
         let deep = self.stage == 1;
         if !deep && !d.cfg.pullback_rules.is_empty() {
             let price = prior(at - f64::from(a.lookback_secs))?;
@@ -223,7 +237,25 @@ impl Basket {
             pilot_price: self.pilot_price,
             funding: net.carry_per_unit * self.bought as f64 * d.lot,
         };
-        let size = d.addition(&self.plan, &self.reference.entry, &q, deep);
+        let mut size = d.addition(&self.plan, &self.reference.entry, &q, deep);
+        if size > 0 {
+            let add = size as f64 * d.lot;
+            let qty = net.qty + add;
+            let held = NetPosition {
+                side: net.side,
+                average: (self.value + d.execution_price(quote, net.side) * add) / qty,
+                qty,
+                carry_per_unit: q.funding / qty,
+            };
+            let target = if deep {
+                self.plan.choices.deep_bps
+            } else {
+                self.plan.choices.add_bps
+            };
+            if Passive::post(d, held, at, target, false).is_err() {
+                size = 0;
+            }
+        }
         if size == 0 {
             self.stage = 2;
         }

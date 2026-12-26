@@ -14,6 +14,7 @@ fn batch(from: i64, n: i64) -> Batch {
     };
     Batch {
         start: from,
+        openings: None,
         bars: (1..=n).map(at).collect(),
         marks: (0..=n).map(at).collect(),
         funding: vec![],

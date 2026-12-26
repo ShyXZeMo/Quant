@@ -13,7 +13,7 @@ pub(super) struct Fill {
 }
 
 impl Tape {
-    fn covered(&self, from: f64, to: f64) -> bool {
+    pub(super) fn covered(&self, from: f64, to: f64) -> bool {
         let bucket = |v: f64| ((v as i64 - self.start) / self.step) as usize;
         self.coverage
             .get(bucket(from)..=bucket(to))

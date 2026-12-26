@@ -1,0 +1,89 @@
+//! Mark-price klines have different publication flags from ordinary trades.
+//! Binance and Bitget retain their kline shape, OKX omits volume columns.
+use super::{Bar, Feed, Venue, number, timestamp};
+use anyhow::{Context, Result, ensure};
+use serde_json::Value;
+
+impl Feed {
+    pub(crate) fn mark_limit(&self) -> i64 {
+        if self.venue == Venue::Okx {
+            100
+        } else {
+            self.page_size()
+        }
+    }
+    pub(crate) fn mark_url(&self, start: i64, end: i64) -> String {
+        let url = self.url(start, end);
+        match self.venue {
+            Venue::Gate => url.replace("?contract=", "?contract=mark_"),
+            Venue::Binance => url.replace("/klines?", "/markPriceKlines?"),
+            Venue::Bitget => url.replace("type=MARKET", "type=MARK"),
+            Venue::Okx => url
+                .replace("/history-candles?", "/history-mark-price-candles?")
+                .replace("limit=300", "limit=100"),
+        }
+    }
+    pub(crate) fn decode_marks(&self, body: &[u8], start: i64, end: i64) -> Result<Vec<Bar>> {
+        if self.venue != Venue::Okx {
+            return self.decode(body, start, end);
+        }
+        let v: Value = serde_json::from_slice(body)?;
+        ensure!(v["code"] == "0", "OKX 标记价格未就绪");
+        let mut bars = vec![];
+        for row in v["data"].as_array().context("缺少标记价格")? {
+            if row[5] == "0" {
+                continue;
+            }
+            ensure!(row[5] == "1", "标记价格缺少确认状态");
+            let ts = timestamp(&row[0], 1000, self.interval)?;
+            if start < ts && ts <= end {
+                let b = Bar {
+                    ts,
+                    open: number(&row[1])?,
+                    high: number(&row[2])?,
+                    low: number(&row[3])?,
+                    close: number(&row[4])?,
+                    ..Default::default()
+                };
+                b.validate(self.interval)?;
+                bars.push(b);
+            }
+        }
+        bars.sort_by_key(|b| b.ts);
+        Ok(bars)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::Instrument;
+    #[test]
+    fn marks_stay_on_venue_and_require_confirmation() -> Result<()> {
+        for (venue, path) in [
+            ("gate", "contract=mark_ETH_USDT"),
+            ("bitget", "type=MARK&"),
+            ("binance", "markPriceKlines?"),
+            ("okx", "history-mark-price-candles?"),
+        ] {
+            let feed = Feed::new(
+                &Instrument {
+                    symbol: "ETH_USDT".into(),
+                    exchange: venue.into(),
+                    contract_size: 1.,
+                    lot_size: 1.,
+                    tick_size: 0.01,
+                },
+                60,
+            )?;
+            assert!(feed.mark_url(60, 180).contains(path));
+            if venue == "okx" {
+                let v=br#"{"code":"0","data":[["120000","1","2","1","2","0"],["60000","1","2","1","2","1"]]}"#;
+                let rows = feed.decode_marks(v, 60, 180)?;
+                assert_eq!(rows.len(), 1);
+                assert_eq!(rows[0].ts, 120);
+                assert_eq!(rows[0].close, 2.);
+            }
+        }
+        Ok(())
+    }
+}

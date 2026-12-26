@@ -52,7 +52,7 @@ function readFactorDraft(){
   if(modulesOn()){
     p.rules.leverage=$("stage-leverage").valueAsNumber;
     p.execution_modules=readModules();
-    p.rules.hedge=p.execution_modules.context?.long_pct!=null;
+    p.rules.hedge=$("stage-hedge").value==="dual";
   }
   return StrategyComponents.apply(state.performanceForm?applyProfileSettings(p):p);
 }

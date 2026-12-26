@@ -106,6 +106,7 @@ async fn compute(tape: Source, q: Input, preview: bool) -> Result<Value> {
         revision: None,
         rolling_snapshot: false,
         signal_version: None,
+        signal_source: Default::default(),
         evaluation_ms: None,
         research_settings: Settings::default(),
         source: tape.key().into(),

@@ -138,7 +138,7 @@ const RecipeLibrary=(()=>{
         if(key==="market")set(a.context,"scene",b.context.scene);
       }
     }
-    out.rules.hedge=out.execution_modules.context.long_pct!=null;
+    out.rules.hedge=!!out.execution_modules.context.hedge||out.execution_modules.context.long_pct!=null;
   }
   function mix(profile,source,key,mode="replace"){
     if(!entries(source).some(([k])=>k==="part-"+key))throw Error("来源未配置这一阶段。");

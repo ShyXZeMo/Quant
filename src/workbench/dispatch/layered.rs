@@ -1,7 +1,10 @@
 use super::{ExternalFill, Guards, Route, Runner, route::Layered, verify_inventory};
 use crate::{
     domain::Instrument,
-    engine::{Reason, layered::stream::Flow},
+    engine::{
+        Reason,
+        layered::{Decisions, stream::Portfolio},
+    },
     strategy::layers::Policy,
 };
 use anyhow::{Context, Result, ensure};
@@ -13,13 +16,14 @@ impl Runner<'_> {
         &self,
         contract: &Instrument,
         cfg: &Policy,
-        flow: &Flow,
+        portfolio: &Portfolio,
         guards: &Guards,
     ) -> Result<()> {
         let route = Layered {
             instrument: contract,
             cfg,
-            flow,
+            flow: &portfolio.primary,
+            positions: portfolio.positions(),
         };
         let snapshot = self.snapshot().await?;
         verify_inventory(&route, &[], &snapshot)?;
@@ -34,10 +38,13 @@ impl Runner<'_> {
     pub(in crate::workbench) async fn submit_layered(
         &self,
         contract: &Instrument,
-        cfg: &Policy,
-        flow: &Flow,
+        d: &Decisions<'_>,
+        portfolio: &Portfolio,
+        index: usize,
         guards: &mut Guards,
     ) -> Result<Vec<ExternalFill>> {
+        let cfg = d.cfg;
+        let flow = portfolio.leg(index);
         let t = flow.pending.as_ref().context("缺少实时委托")?;
         let o = &t.order;
         ensure!(
@@ -52,15 +59,24 @@ impl Runner<'_> {
             instrument: contract,
             cfg,
             flow,
+            positions: portfolio.positions(),
         };
-        self.check_layered(contract, cfg, flow, guards).await?;
+        self.check_layered(contract, cfg, portfolio, guards).await?;
         let mut fills = vec![];
         if o.action.increase() {
             let a = flow.active.as_ref().context("入场计划不存在")?;
+
+            let reserved = portfolio.exposure(d).0;
             let worst =
                 contract.round_price(flow.quote * (1. + cfg.costs.simulation.friction()), true);
             ensure!(
-                a.value + worst * o.remaining() as f64 * contract.units() <= cfg.context.cap + 1e-6,
+                a.value + worst * o.remaining() as f64 * contract.units() <= cfg.context.cap + 1e-6
+                    && (!cfg.hedge
+                        || reserved
+                            + (worst - t.reserve.context("增加风险前缺少预留额度")?).max(0.)
+                                * o.remaining() as f64
+                                * contract.units()
+                            <= cfg.context.cap + 1e-6),
                 "实时价格已超过策略名义上限"
             );
             ensure!(

@@ -237,17 +237,17 @@ impl Engine {
             .adaptive
             .as_mut()
             .map(|clock| {
-                let flat = self
+                let free = self
                     .account
                     .legs
-                    .iter()
-                    .all(|leg| leg.position.is_none() && leg.order.is_none());
+                    .each_ref()
+                    .map(|leg| leg.position.is_none() && leg.order.is_none());
                 clock.preview_elapsed = at_ms.map(|_| (bar.ts - start) as u32);
                 clock.decide(
                     job,
                     bar,
                     raw,
-                    flat,
+                    free,
                     allow
                         && !self.account.paused
                         && !self.account.liquidating

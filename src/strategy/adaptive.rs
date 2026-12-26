@@ -74,8 +74,8 @@ impl Adaptive {
     }
     pub(super) fn validate(&self, s: &Strategy) -> Result<()> {
         ensure!(
-            !s.hedge && s.execution.is_none() && s.first && s.stages.reductions.is_empty(),
-            "联动确认与分级保护使用单向分仓，每个周期只取首次信号，不能叠加其他独立执行规则"
+            s.execution.is_none() && s.first && s.stages.reductions.is_empty(),
+            "联动确认与分级保护每个周期只取首次方向信号，不能叠加其他独立执行规则"
         );
         ensure!(
             matches!(s.period_secs, 300 | 900 | 1800 | 3600),

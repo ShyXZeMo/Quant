@@ -206,7 +206,7 @@ impl Clock {
         job: &Job,
         b: Bar,
         raw: Option<Side>,
-        flat: bool,
+        free: [bool; 2],
         permitted: bool,
     ) -> Result<Decision> {
         let cfg = job
@@ -224,7 +224,16 @@ impl Clock {
         } else {
             self.observe(job, cfg, b, job.data.interval_secs, raw)?
         };
-        if !permitted || !flat || v.atr == 0. {
+        let hedge = job.strategy.hedge;
+        let available = if hedge {
+            // A pulse for a held side must not consume a confirmation
+            // still in progress for the other side.
+            v.side = v.side.filter(|s| free[s.index()]);
+            free[0] || free[1]
+        } else {
+            free[0] && free[1]
+        };
+        if !permitted || !available || v.atr == 0. {
             self.waiting = None;
             if v.atr == 0. {
                 v.side = None;
@@ -288,6 +297,10 @@ impl Clock {
         } else {
             return Ok(v);
         };
+        if hedge && !free[sig.side.index()] {
+            v.side = None;
+            return Ok(v);
+        }
         v.side = Some(sig.side);
         v.pulse_at = sig.at;
         v.original = Some(sig.initial);

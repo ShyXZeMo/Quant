@@ -239,9 +239,9 @@ function renderFactorSummary(){
     "异常影线后额外禁入 "+m.execution[k]+" 根 5 分钟线":executionLabels[k]).join(" · ")]);
   if(draft.projection){
     const {context:x,allocation:a,risk:r,costs}=draft.projection;
-    lines[0][1]=QuantDesk.platform(x.venue)+" · "+x.contract+" · "+m.minutes+" 分钟 · "+x.interval+" 秒";
-    lines[3][1]=x.leverage+"× · "+x.cap+" USDT 上限 · 首仓 "+a.pilot+"% · "+(a.deep_pullback?"两次":"一次")+"追加 · 止损 "+r.stop_atr+" ATR";
-    lines[4][1]=draft.projection.dataset+" · 单边费 "+costs.simulation.fee_bps+" bp · 逐笔撮合";
+    lines[0][1]=x.contract+" · 运行跟随账户"+" · "+m.minutes+" 分钟 · "+x.interval+" 秒";
+    lines[3][1]=(m.hedge?"双向共享预算":"单向持仓")+" · "+x.leverage+"× · "+x.cap+" USDT 上限 · 首仓 "+a.pilot+"% · "+(a.deep_pullback?"两次":"一次")+"追加 · 止损 "+r.stop_atr+" ATR";
+    lines[4][1]=QuantDesk.platform(x.venue)+" · "+draft.projection.dataset+" · 单边费 "+costs.simulation.fee_bps+" bp · 逐笔撮合";
     lines.splice(4,0,["日内限制",r.daily_losses?"亏损 "+r.daily_losses+" 次":"关闭"]);
   }else lines.splice(4,0,["暂停与预警",performanceSummary(draft)]);
   lines.forEach(([title,text],index)=>{

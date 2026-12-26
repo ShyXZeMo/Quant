@@ -127,3 +127,165 @@ async fn public_signal_clock() -> Result<()> {
         .clamp(1, 360);
     crate::workbench::layered::verify_public_stream(live, count).await
 }
+
+#[test]
+fn live_admissions_can_overlap_across_sides_without_replaying_warm_positions() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    seed(tmp.path());
+    let draft = crate::workbench::calibration::tests::hedged();
+    let c = compile(&draft)?;
+    assert!(c.plan.strategy.hedge && c.profile.execution_modules.hedge);
+    let bundle = Bundle::open(tmp.path(), &c)?;
+    let m = &c.profile.execution_modules.context;
+    let p = c
+        .recipe
+        .compile(&c.plan, m.lot_size, m.tick_size, i64::from(m.interval))?;
+    let market = bundle.read(&c)?;
+    let mut cur = Cursor::new(&p)?;
+    let mut changes = Changes::seed(&cur, false, Default::default());
+    stream::scan(
+        &bundle,
+        &p,
+        &market.sources(),
+        &mut cur,
+        &mut changes,
+        &mut |_| Ok(()),
+    )?;
+    let mut active = std::collections::BTreeMap::new();
+    let mut both = false;
+    for e in changes.take() {
+        match e {
+            Edge::Admit(r) => {
+                assert!(active.values().all(|(s, _)| *s != r.entry.side));
+                assert!(active.insert(r.entry.id, (r.entry.side, r.units)).is_none());
+                both |= active.len() == 2;
+            }
+            Edge::Release { id, cumulative, .. } => {
+                let (_, n) = *active.get(&id).context("release without admission")?;
+                assert!(cumulative <= n);
+                if cumulative == n {
+                    active.remove(&id);
+                }
+            }
+        }
+    }
+    assert!(both, "opposite triggers should have independent lifetimes");
+    assert_eq!(active.len(), cur.references().count());
+    let data = serde_json::to_vec(&cur)?;
+    let restored: Cursor = decode(&data)?;
+    let mut fresh = Changes::seed(&restored, false, Default::default());
+    for p in restored.references() {
+        crate::learning::runner::Sink::changed(&mut fresh, p)?;
+    }
+    assert!(fresh.take().is_empty());
+    Ok(())
+}
+
+fn synthetic_live(root: &std::path::Path, step: i64) -> Result<Live> {
+    crate::workbench::calibration::tests::seed_market(root, "gate", step);
+    let path = root.join("market.json");
+    let mut index: Value = decode(&std::fs::read(&path)?)?;
+    index["refresh"] = json!({"trade_volume":0.01,"source_volume":1,"price_venue":"binance"});
+    std::fs::write(&path, serde_json::to_vec(&index)?)?;
+    let mut profile = crate::workbench::calibration::tests::hedged();
+    if step == 300 {
+        profile["rules"]["minutes"] = json!(15);
+    }
+    profile["projection"]["context"]["interval"] = json!(step);
+    let program = compile(&profile)?;
+    let bundle = Bundle::open(root, &program)?;
+    let key = archive::key(&program, &bundle)?;
+    Live::load(
+        Source {
+            bundle,
+            program,
+            cache: root.join("cache"),
+            signals: root.join("signals"),
+        },
+        &key,
+    )
+}
+
+#[test]
+fn runtime_grid_and_auxiliary_market_are_scoped_to_one_account() -> Result<()> {
+    use crate::workbench::replay::SignalSource;
+    let tmp = tempfile::tempdir()?;
+    for (venue, tick, lot) in [
+        ("gate", 0.01, 0.01),
+        ("bitget", 0.1, 0.001),
+        ("okx", 0.01, 0.1),
+        ("binance", 0.05, 0.01),
+    ] {
+        let mut session = synthetic_live(tmp.path(), 60)?;
+        let native = session
+            .program()
+            .profile
+            .execution_modules
+            .context
+            .instrument();
+        let contract = Instrument {
+            exchange: venue.into(),
+            tick_size: tick,
+            lot_size: lot,
+            ..native.clone()
+        };
+        let cfg = session.bind_markets(&contract, &contract, SignalSource::Account)?;
+        assert!(cfg.hedge);
+        assert_eq!(cfg.context.venue, venue);
+        assert_eq!(
+            session
+                .market
+                .refresh
+                .as_ref()
+                .unwrap()
+                .price_venue
+                .as_deref(),
+            Some(venue)
+        );
+        assert_eq!(session.source.bundle.index.venue, "gate");
+        assert_eq!(
+            session
+                .program()
+                .profile
+                .execution_modules
+                .context
+                .tick_size,
+            tick
+        );
+        let mut split = synthetic_live(tmp.path(), 60)?;
+        let live = split.bind_markets(&native, &contract, SignalSource::Strategy)?;
+        assert_eq!(live.context.lot_size, contract.units());
+        assert_eq!(split.market.venue, "gate");
+        assert_eq!(
+            split
+                .market
+                .refresh
+                .as_ref()
+                .unwrap()
+                .price_venue
+                .as_deref(),
+            Some("binance")
+        );
+        assert_eq!(
+            split.program().profile.execution_modules.context.lot_size,
+            native.units()
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "local simulation with unsigned live prices"]
+async fn public_minute_clock_with_dual_positions() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let live = synthetic_live(tmp.path(), 60)?;
+    crate::workbench::layered::verify_public_stream(live, 2).await
+}
+
+#[tokio::test]
+#[ignore = "local simulation with unsigned live prices"]
+async fn public_five_minute_clock_with_dual_positions() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let live = synthetic_live(tmp.path(), 300)?;
+    crate::workbench::layered::verify_public_stream(live, 1).await
+}

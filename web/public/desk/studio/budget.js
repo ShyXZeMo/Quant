@@ -134,7 +134,7 @@ function renderSizingControls(){
   if(staged&&current.shared)notes.push("算法先计算整笔计划，再按原有首仓、追加与保护规则执行。");
   if(changed&&edit.route==="native")notes.push("已切回"+current.title+"，原分仓与独立保护规则停用。保存前可切回查看原参数。");
   if(changed&&edit.route==="stage"&&!formula)notes.push("通用分仓使用独立的名义上限和退出规则，请核对持仓方向、止损和止盈。");
-  if(edit.route==="calibrated"&&!current.shared)notes.push("历史校准使用 ETH 15 分钟盘中信号、单向持仓和模型退出。");
+  if(edit.route==="calibrated"&&!current.shared)notes.push("历史指令沿用归档中的信号和退出时间。实时运行请在信号与入场步骤配置策略组件。");
   const limited=edit.route==="calibrated"&&current.key==="cap";
   const cap=$("stage-cap");
   cap.min=limited?"10":edit.route==="calibrated"?"0.01":"0.000001";
@@ -199,7 +199,7 @@ function changeSizing(input){
     edit.route=input.value;
     if(edit.route==="calibrated"){
       const defaults={"stage-reference":"BTC_USDT","stage-opposite":"ignore","stage-stop-mode":"limit",
-        "stage-take-mode":"limit","stage-hedge":"single","stage-breakeven":"","stage-trailing":""};
+        "stage-take-mode":"limit","stage-hedge":"single","stage-sharing":"shared","stage-breakeven":"","stage-trailing":""};
       edit.portable={};
       for(const [id,value] of Object.entries(defaults)){
         edit.portable[id]=$(id).value;

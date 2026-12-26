@@ -247,6 +247,7 @@ pub async fn reconcile(db: &Store, a: &Access, q: Review) -> Result<Task> {
 mod tests {
     use super::*;
     use crate::workbench::{catalog::Catalog, profile};
+    use serde_json::json;
     #[test]
     fn exchange_eligibility_uses_compiled_rules_not_name_or_direction() -> Result<()> {
         let library = Catalog::default();
@@ -269,6 +270,28 @@ mod tests {
             s.risk.stop_long = None;
             assert!(strategy_block(&s).unwrap().contains("止损"));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn linked_modules_offer_both_shared_and_legacy_split_hedging() -> Result<()> {
+        let mut row = Catalog::default().find("ETH-A1").unwrap().clone();
+        for (hedge, split) in [(true, None), (true, Some(36)), (false, None)] {
+            let mut p = row.clone();
+            if let Some(pct) = split {
+                p["execution_modules"]["context"]["long_pct"] = json!(pct);
+            } else {
+                p["execution_modules"]["context"]["hedge"] = json!(hedge);
+            }
+            let (plan, _) = profile::compile(&p, "ETH_USDT", &Default::default())?;
+            assert!(plan.strategy.stages.adaptive.is_some());
+            assert_eq!(plan.strategy.hedge, hedge);
+            assert_eq!(plan.strategy.risk.long_share_pct, split.map(f64::from));
+            assert!(strategy_block(&plan.strategy).is_none());
+        }
+        row["execution_modules"]["context"]["hedge"] = json!(false);
+        row["execution_modules"]["context"]["long_pct"] = json!(36);
+        assert!(profile::compile(&row, "ETH_USDT", &Default::default()).is_err());
         Ok(())
     }
 
@@ -298,6 +321,7 @@ mod tests {
                 sample_seconds: 60,
                 rolling_snapshot: false,
                 signal_version: None,
+                signal_source: Default::default(),
                 evaluation_ms: None,
                 research_settings: Default::default(),
             };

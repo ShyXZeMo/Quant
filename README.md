@@ -4,6 +4,12 @@
 
 [下载稳定版](https://github.com/ShyXZeMo/Quant/releases/latest) · [工作台](docs/workbench.md) · [安装与备份](docs/operations.md) · [软件更新](docs/updates.md) · [MCP 服务](docs/mcp-setup.md)
 
+## 0.3.23
+
+- 同一份精细撮合策略可分配给 Gate、Bitget、OKX 和 Binance 的 USDT 永续账户。默认使用各自平台的信号行情、标记价、资金费和合约精度。可单独指定沿用策略原始信号源。[运行设置](docs/components.md#运行精细撮合策略)
+- 在「仓位与风控」选择单向或双向。双向精细撮合按触发顺序使用同一笔资金，待成交的增仓也占额度。联动分仓可选择动态共用或保留固定比例。
+- 模拟和交易所共用委托、成交确认与账本。回测仍需对应市场的真实归档。升级不会改写已保存的策略或自动启动交易。
+
 ## 0.3.22
 
 - 在策略工作台分别复用「实时参照与退出」和「分仓与净收益保护」。策略保存后可直接选择账户，启动前无需生成历史报告。[配置与限制](docs/components.md#运行精细撮合策略)
@@ -110,7 +116,7 @@ cargo run --locked -- --data ./local/data web
 
 - 在 Windows 的开发环境运行 `powershell -File tools/build-windows.ps1`，或在 Linux 运行 `sh tools/build-linux.sh`。
 - 已构建时可执行 `python tools/notices.py` 和 `python tools/package.py windows` 或 `python tools/package.py linux`。运行 `python tools/package.py source` 可单独打包源码。打包工具只拷贝发布清单的资源。
-- 验证解压后的安装包可用 `python tools/smoke.py dist/QuantXZeMo-Windows-x64-v0.3.22`，Linux 换成对应目录。
+- 验证解压后的安装包可用 `python tools/smoke.py dist/QuantXZeMo-Windows-x64-v0.3.23`，Linux 换成对应目录。
 - [代码分层与扩展](docs/architecture.md) 说明从哪里添加函数、行情或新执行能力。依赖信息和随附声明见 `THIRD_PARTY_NOTICES.txt`。
 
 ### 兼容范围

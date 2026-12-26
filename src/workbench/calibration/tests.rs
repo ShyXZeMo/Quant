@@ -59,39 +59,43 @@ fn bytes(rows: impl IntoIterator<Item = f64>) -> Vec<u8> {
     rows.into_iter().flat_map(f64::to_le_bytes).collect()
 }
 pub(super) fn seed(path: &Path) {
+    seed_market(path, "gate", 60)
+}
+pub(super) fn seed_market(path: &Path, venue: &str, step: i64) {
     fs::create_dir_all(path).unwrap();
+    let count = (END - T) / step;
     let mut files = json!({});
     let mut put = |name: &str, b: Vec<u8>| {
         files[name] = json!(dataset::hash(&b));
         fs::write(path.join(name), b).unwrap();
     };
-    let price = |i: i64| 100. + 0.2 * (i as f64 / 7.).sin();
+    let price = |i: i64| 100. + 0.2 * ((i * step) as f64 / 420.).sin();
     put(
         "bars.bin",
-        bytes((0..=180).flat_map(|i| {
-            let t = (T + i * 60) as f64;
-            [t, price(i), t - 60., price(i - 1), 101., 99., 3.]
+        bytes((0..=count).flat_map(|i| {
+            let t = (T + i * step) as f64;
+            [t, price(i), t - step as f64, price(i - 1), 101., 99., 3.]
         })),
     );
     put(
         "marks.bin",
-        bytes((0..=180).flat_map(|i| [(T + i * 60) as f64, price(i)])),
+        bytes((0..=count).flat_map(|i| [(T + i * step) as f64, price(i)])),
     );
     put("funding.bin", vec![]);
-    put("coverage.bin", vec![1; 180]);
+    put("coverage.bin", vec![1; count as usize]);
     put(
         "trades.bin",
-        bytes((0..180).flat_map(|i| [((T + i * 60 + 1) * 1000000) as f64, price(i), 500.])),
+        bytes((0..count).flat_map(|i| [((T + i * step + 1) * 1000000) as f64, price(i), 500.])),
     );
     put(
         "source_300.bin",
         bytes((-380..=36).flat_map(|i| {
             [
                 (T + i * 300) as f64,
-                price((i - 1) * 5),
+                price((i - 1) * 300 / step),
                 101.,
                 99.,
-                price(i * 5),
+                price(i * 300 / step),
                 15.,
             ]
         })),
@@ -99,7 +103,7 @@ pub(super) fn seed(path: &Path) {
     fs::write(
         path.join("market.json"),
         serde_json::to_vec(&json!({
-            "version":1,"venue":"gate","symbol":"ETH_USDT","interval":60,
+            "version":1,"venue":venue,"symbol":"ETH_USDT","interval":step,
             "start":T,"until":END,"models":[],"files":files
         }))
         .unwrap(),
@@ -266,5 +270,90 @@ async fn local_predecessor_must_match_and_never_replaces_an_edit_or_a_deletion()
     old.put(former.clone(), false)?;
     super::home::attach(&db, "one", &mut old);
     assert_eq!(old.find("SYN-TEST"), Some(&former));
+    Ok(())
+}
+
+pub(super) fn hedged() -> Value {
+    let mut draft = profile();
+    draft["rules"]["hedge"] = json!(true);
+    draft["rules"]["groups"]["long"]["rows"][0]["formula"] = json!("cur.px >= 100");
+    draft["rules"]["groups"]["short"]["rows"][0]["formula"] = json!("cur.px < 100");
+    draft["projection"]["reference"]["quote"][0]["when"] = json!("age >= 2700");
+    draft
+}
+#[test]
+fn hedged_archive_matches_chronological_fills_and_has_one_capital_base() -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path();
+    seed(path);
+    let draft = hedged();
+    let out = path.join("report");
+    let s = offline(&draft, path, &out, None, None)?;
+    verify(&out)?;
+    assert!(s.closed_trades >= 2 && s.fills >= 4);
+    assert!((s.cash - (s.capital + s.realized - s.fees - s.funding)).abs() < 1e-7);
+    assert_eq!(s.orders, s.fills + s.cancelled + s.pending.len() as u64);
+    let mut last = 0.;
+    let mut positions = [0i64; 2];
+    let mut both = false;
+    let mut count = 0u64;
+    let mut net = 0.;
+    for line in fs::read_to_string(out.join("execution.jsonl"))?.lines() {
+        let row: Value = serde_json::from_str(line)?;
+        let t = &row["trade"];
+        let side = usize::from(t["side"] == -1);
+        for l in t["legs"].as_array().unwrap() {
+            let at = l["at"].as_f64().unwrap();
+            assert!(at >= last && at >= l["requested"].as_f64().unwrap());
+            last = at;
+            positions[side] += l["change"].as_i64().unwrap();
+            assert!(positions[side] >= 0);
+            both |= positions.iter().all(|v| *v > 0);
+            count += 1;
+        }
+        if positions[side] == 0 {
+            net += row["net"].as_f64().unwrap();
+        }
+    }
+    assert_eq!([s.long_lots, s.short_lots], positions);
+    assert_eq!(count, s.fills);
+    assert!(both, "overlapping positions must appear in the report");
+    if positions == [0, 0] {
+        assert!((s.cash - s.capital - net).abs() < 1e-7);
+    }
+    Ok(())
+}
+
+#[test]
+fn all_venues_and_observation_periods_can_replay_the_same_modules() -> anyhow::Result<()> {
+    for venue in ["gate", "bitget", "okx", "binance"] {
+        for step in [10, 60, 300] {
+            let temp = tempfile::tempdir()?;
+            let path = temp.path();
+            seed_market(path, venue, step);
+            for hedge in [false, true] {
+                let mut draft = hedged();
+                draft["rules"]["hedge"] = json!(hedge);
+                draft["rules"]["minutes"] = json!(15);
+                draft["projection"]["context"]["venue"] = json!(venue);
+                draft["projection"]["context"]["interval"] = json!(step);
+                let out = path.join(if hedge { "dual" } else { "single" });
+                let report = offline(&draft, path, &out, None, None)?;
+                verify(&out)?;
+                assert!(report.fills > 0, "{venue} {step} dual={hedge}");
+                assert_eq!(
+                    report.capital,
+                    draft["projection"]["costs"]["simulation"]["capital"]
+                        .as_f64()
+                        .unwrap()
+                );
+                assert!(
+                    (report.cash - report.capital - report.realized + report.fees + report.funding)
+                        .abs()
+                        < 1e-7
+                );
+            }
+        }
+    }
     Ok(())
 }

@@ -897,7 +897,9 @@ test('通用分仓从工作台保存，按交易所生成回测并启动', async
   await expect(page.locator('#stage-cap')).toHaveValue('50')
   await page.locator('#stage-cap').fill('80')
   await page.locator('[data-risk-tab="allocation"]').click()
-  await expect(page.locator('#module-field-weighting option[value="model"]')).toBeDisabled()
+  await expect(page.locator('#stage-hedge')).toHaveValue('dual')
+  await expect(page.locator('#stage-sharing')).toHaveValue('shared')
+  await expect(page.locator('#module-field-weighting option[value="model"]')).toBeEnabled()
   await page.locator('#module-field-pilot').fill('40')
   await page.locator('#module-field-addition').selectOption('standard')
   await page.locator('#strategy-next').click()
@@ -927,7 +929,7 @@ test('通用分仓从工作台保存，按交易所生成回测并启动', async
   await expect(page.locator('#qx-run-state')).toContainText('已核对', { timeout: 20000 })
   const info = await (await page.request.get(base + '/api/desk/job?id=' + task.job_id)).json()
   expect(info.profile.execution_modules).toMatchObject({
-    context: { cap: 80 },
+    context: { cap: 80, hedge: true },
     allocation: { pilot: 40, addition: 'standard' },
   })
   await page.locator('#run-node-data').click()

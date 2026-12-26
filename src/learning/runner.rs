@@ -207,14 +207,32 @@ struct Training {
     decisions: Screening,
     pending: recovery::PendingOutcomes,
     settled: Vec<Outcome>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    other: Option<(usize, recovery::PendingOutcomes)>,
 }
 impl Training {
-    fn finish(&mut self, h: &Holding) {
-        self.settled
-            .extend(std::mem::take(&mut self.pending).settle(-h.order.pulse.at, h.end, h.net));
+    fn records(&mut self, lane: usize) -> Option<&mut recovery::PendingOutcomes> {
+        if self.lane == lane {
+            return Some(&mut self.pending);
+        }
+        self.other
+            .as_mut()
+            .filter(|(n, _)| *n == lane)
+            .map(|(_, p)| p)
     }
-    fn observe(&mut self, h: &Holding, m: &Management, t: f64, mid: f64) {
-        self.pending.observe(h.net_at(m, t, m.fill(mid, -h.side())));
+    fn finish(&mut self, lane: usize, h: &Holding) {
+        if let Some(records) = self.records(lane) {
+            let rows = std::mem::take(records).settle(-h.order.pulse.at, h.end, h.net);
+            if rows.is_empty() {
+                return;
+            }
+            let overlaps = self.settled.last().is_some_and(|o| o.at > rows[0].at);
+            self.settled.extend(rows);
+            // A short and long can finish in the opposite order to entry.
+            if overlaps {
+                self.settled.sort_by(|a, b| a.at.total_cmp(&b.at));
+            }
+        }
     }
     fn truncate(&mut self, policy: &RiskModel, at: i64) -> Result<()> {
         let (begin, _) = policy.fit.window.bounds(at)?;
@@ -236,6 +254,10 @@ pub struct Cursor {
     pending: Vec<(usize, Admission)>,
     watch: Option<Watch>,
     pub current: Option<Projection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    short: Option<Projection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    short_watch: Option<Watch>,
     pub last: i64,
     pub mark: f64,
     pub funding: f64,
@@ -278,11 +300,16 @@ impl Cursor {
         let lanes = 1 + p.config.confirmation.as_ref().map_or(0, |c| c.lanes);
         let lane = if p.training.is_some() { lanes } else { 0 };
         let lanes = lanes + usize::from(p.training.is_some());
+        let dual = p.plan.strategy.hedge;
+        let other =
+            (dual && lane == 0 && p.config.recovery.is_some()).then(|| (lanes, Default::default()));
+        let lanes = if dual { lanes * 2 } else { lanes };
         Ok(Self {
             ranking: Ranking::default(),
             distribution: price::Distribution::default(),
             labels: Training {
                 lane,
+                other,
                 ..Default::default()
             },
             sampler: Sampler::new(p.plan)?,
@@ -293,6 +320,8 @@ impl Cursor {
             pending: Vec::new(),
             watch: None,
             current: None,
+            short: None,
+            short_watch: None,
             last: 0,
             mark: 0.,
             funding: 0.,
@@ -302,11 +331,16 @@ impl Cursor {
             next: 0,
         })
     }
+    pub fn references(&self) -> impl Iterator<Item = &Projection> {
+        self.current.iter().chain(&self.short)
+    }
     fn flush(&mut self, out: &mut impl Sink) -> Result<()> {
-        if self.current.as_ref().is_some_and(Projection::done) {
-            out.decision(self.current.take().unwrap())?;
-        } else if let Some(p) = &self.current {
-            out.changed(p)?;
+        for position in [&mut self.current, &mut self.short] {
+            if position.as_ref().is_some_and(Projection::done) {
+                out.decision(position.take().unwrap())?;
+            } else if let Some(p) = position {
+                out.changed(p)?;
+            }
         }
         Ok(())
     }
@@ -318,15 +352,18 @@ impl Cursor {
         mid: f64,
         out: &mut impl Sink,
     ) -> Result<()> {
-        if lane == self.labels.lane && p.config.recovery.is_some() {
-            self.labels.finish(&h);
+        if p.config.recovery.is_some() {
+            self.labels.finish(lane, &h);
         }
         if lane != 0 && lane == self.labels.lane {
             return Ok(());
         }
         out.closed(lane, &h);
-        if let Some(active) = &mut self.current
-            && active.lane == lane
+        if let Some(active) = self
+            .current
+            .iter_mut()
+            .chain(&mut self.short)
+            .find(|a| a.lane == lane)
             && active.start == h.start
             && !active.has_tail()
         {
@@ -343,7 +380,7 @@ impl Cursor {
     }
     pub fn mark(&mut self, p: &Pipeline, t: f64, y: f64, out: &mut impl Sink) -> Result<()> {
         self.mark = y;
-        if let Some(active) = &mut self.current {
+        for active in self.current.iter_mut().chain(&mut self.short) {
             active.mark(t, y);
         }
         for i in 0..self.slots.len() {
@@ -398,6 +435,9 @@ impl Cursor {
             return Ok(());
         }
         let [end, _, first, price, _, _, _] = row;
+        if p.plan.strategy.hedge && self.pending.len() > 1 {
+            self.pending.sort_by_key(|(_, a)| a.pulse.at);
+        }
         for (lane, mut a) in std::mem::take(&mut self.pending) {
             if end as i64 - a.at != p.step {
                 if lane != 0 && lane != self.labels.lane && end as i64 - a.pulse.at <= 86400 {
@@ -418,24 +458,50 @@ impl Cursor {
                     .as_ref()
                     .is_some_and(|c| c.warn(data.candles, a.at, &a.pulse));
             }
-            if !self.slots[lane].enter(&p.management, a, first, price, self.mark) {
+            // Confirmation lanes are logical IDs. Only the live references
+            // need separate books. An explicit training cohort stays shared.
+            let training = lane != 0 && lane == self.labels.lane;
+            let short = p.plan.strategy.hedge && a.side < 0 && !training;
+            let physical = if short {
+                lane + self.slots.len() / 2
+            } else {
+                lane
+            };
+            if p.plan.strategy.hedge
+                && lane != 0
+                && !training
+                && (if short { &self.short } else { &self.current }).is_some()
+            {
                 continue;
             }
-            self.tracks[lane] = Track::default();
-            if lane != 0 && lane == self.labels.lane {
+            if !self.slots[physical].enter(&p.management, a, first, price, self.mark) {
+                continue;
+            }
+            self.tracks[physical] = Track::default();
+            if training {
                 continue;
             }
             if lane == 0 {
-                if let Some(active) = &mut self.current {
+                let active = if short {
+                    &mut self.short
+                } else {
+                    &mut self.current
+                };
+                if let Some(active) = active {
                     active.finish(a.at as f64);
                 }
                 self.flush(out)?;
-                self.watch = None;
+                let watch = if short {
+                    &mut self.short_watch
+                } else {
+                    &mut self.watch
+                };
+                *watch = None;
                 if let Some(model @ PriceModel::Ensemble { .. }) = &p.config.price {
                     a.score = data.score(&mut self.distribution, model, a.at, a.side)?;
                 }
                 if a.warning {
-                    self.watch = Some(Watch {
+                    *watch = Some(Watch {
                         at: a.at,
                         quote: a.price,
                         pulse: a.pulse,
@@ -447,12 +513,20 @@ impl Cursor {
                     continue;
                 }
             }
-            ensure!(self.current.is_none(), "持仓参照的确认时钟发生重叠");
-            let mut opened = self.slots[lane].holding().context("缺少持仓参照")?.clone();
+            let current = if short {
+                &mut self.short
+            } else {
+                &mut self.current
+            };
+            ensure!(current.is_none(), "持仓参照的确认时钟发生重叠");
+            let mut opened = self.slots[physical]
+                .holding()
+                .context("缺少持仓参照")?
+                .clone();
             opened.order = a;
-            self.current = Projection::new(&opened, lane, &p.management, &p.exits)?;
-            self.progress.accepted += u64::from(self.current.is_some());
-            if let Some(active) = &self.current {
+            *current = Projection::new(&opened, physical, &p.management, &p.exits)?;
+            self.progress.accepted += u64::from(current.is_some());
+            if let Some(active) = current {
                 out.changed(active)?;
             }
         }
@@ -461,7 +535,7 @@ impl Cursor {
 
     pub fn quote(&mut self, p: &Pipeline, at: i64, price: f64, out: &mut impl Sink) -> Result<()> {
         let t = at as f64;
-        if let Some(active) = &mut self.current {
+        for active in self.current.iter_mut().chain(&mut self.short) {
             active.follow(&p.exits, &p.management, t, price, self.funding);
         }
         let f = self.last_frame;
@@ -488,8 +562,8 @@ impl Cursor {
             };
             let mut probability = None;
             if let Some(cfg) = &p.config.recovery {
-                if i == self.labels.lane {
-                    self.labels.observe(h, m, t, b.close);
+                if let Some(records) = self.labels.records(i) {
+                    records.observe(h.net_at(m, t, m.fill(b.close, -h.side())));
                 }
                 let path = &mut self.tracks[i].quotes;
                 let d = h.side();
@@ -500,9 +574,9 @@ impl Cursor {
                     && movement <= -cfg.threshold
                     && let Some(x) = path.features(&h.exposure(), &self.last_frame)
                 {
-                    if i == self.labels.lane {
-                        self.labels.pending.checkpoint(t + 0.001, x.clone());
-                        if i != 0 {
+                    if let Some(records) = self.labels.records(i) {
+                        records.checkpoint(t + 0.001, x.clone());
+                        if i != 0 && i == self.labels.lane {
                             continue;
                         }
                     }
@@ -519,8 +593,11 @@ impl Cursor {
                     }
                 }
             }
-            if let Some(active) = &mut self.current
-                && active.lane == i
+            if let Some(active) = self
+                .current
+                .iter_mut()
+                .chain(&mut self.short)
+                .find(|a| a.lane == i)
                 && active.start == h.start
                 && !active.has_tail()
             {
@@ -606,22 +683,24 @@ impl Cursor {
             retry.price = b.close;
             retry.mark = self.mark;
         }
-        if let Some(w) = &mut self.watch
-            && let Some(cfg) = &p.config.confirmation
-            && let Some(side) = w.update(cfg, t, b.close, self.mark, self.signal == t)
-        {
-            let a = Admission {
-                pulse: w.pulse,
-                side,
-                at: t,
-                price: b.close,
-                mark: self.mark,
-                warning: true,
-                score: w.score,
-            };
-            self.pending.push((1 + self.next % cfg.lanes, a));
-            self.next += 1;
-            self.watch = None;
+        for watch in [&mut self.watch, &mut self.short_watch] {
+            if let Some(w) = watch
+                && let Some(cfg) = &p.config.confirmation
+                && let Some(side) = w.update(cfg, t, b.close, self.mark, self.signal == t)
+            {
+                let a = Admission {
+                    pulse: w.pulse,
+                    side,
+                    at: t,
+                    price: b.close,
+                    mark: self.mark,
+                    warning: true,
+                    score: w.score,
+                };
+                self.pending.push((1 + self.next % cfg.lanes, a));
+                self.next += 1;
+                *watch = None;
+            }
         }
         if let Some(pulse) = self.filter.take(t, b.close) {
             let score = match &p.config.price {

@@ -72,9 +72,11 @@ impl Entry {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct Decisions<'a> {
     pub cfg: &'a Policy,
-    pub rules: Rules,
+    pub rules: std::sync::Arc<Rules>,
+    room: Option<stream::Room>,
     pub fee: f64,
     pub margin: f64,
     pub lot: f64,
@@ -118,7 +120,8 @@ impl<'a> Decisions<'a> {
         let costs = &cfg.costs.simulation;
         Ok(Self {
             cfg,
-            rules: cfg.compile()?,
+            rules: cfg.compile()?.into(),
+            room: None,
             lot: cfg.context.lot_size,
             fee: costs.fee_bps * 1e-4,
             margin: 1. / f64::from(cfg.context.leverage),
@@ -135,6 +138,14 @@ impl<'a> Decisions<'a> {
     }
 
     fn capacity(&self, equity: f64, used: f64) -> f64 {
+        if let Some(room) = self.room {
+            // This is the total ceiling for this leg. Existing cost is
+            // deducted once, in addition(), after the shared ceiling.
+            let free = (room.equity - room.margin).max(0.);
+            return (self.cfg.context.cap - room.occupied)
+                .max(0.)
+                .min(free / (self.margin + self.fee * (2. + self.margin)));
+        }
         let free = equity.min(equity - used).max(0.);
         self.cfg
             .context
@@ -149,26 +160,44 @@ impl<'a> Decisions<'a> {
             .entry(self.cfg, f64::from(e.side), age, e.atr, &e.features)?;
         let a = &self.cfg.allocation;
         let r = &self.cfg.risk;
-        let hi = e.quote.max(e.mark) * (1. + r.price_pad);
+        let hi = self
+            .room
+            .map_or(e.quote.max(e.mark), |s| s.price.max(e.quote).max(e.mark))
+            * (1. + r.price_pad);
         let available = lots(self.cfg.context.cap / hi / self.lot);
         ensure!(available <= 1_000_000_000_000, "名义金额超过可表示的手数");
         let total = ((available as f64 * choices.plan_share + 1e-8).floor() as i64).min(available);
-        let budget = a.budget.min(equity * a.risk_pct * 0.01);
+        let budget = self
+            .room
+            .map_or_else(|| a.budget.min(equity * a.risk_pct * 0.01), |s| s.budget);
         // The venue stop is not visible until the independent entry is filled.
         let distance = (r.stop_atr * e.atr).clamp(hi * r.stop_min, hi * r.stop_max);
         let exit = (hi + distance) * (1. + self.spread) * (1. + self.slippage)
             + self.cfg.context.tick_size;
         let risk = exit - hi + self.fee * (exit + hi) + r.pilot_buffer * hi;
-        let within_budget = lots(budget / (risk * self.lot));
+        let within_budget = if let Some(room) = self.room {
+            let per_unit = risk.max(room.entry_risk).max(r.min_loss_per_unit);
+            lots((budget - room.risk) / (per_unit * self.lot))
+        } else {
+            lots(budget / (risk * self.lot))
+        };
         if within_budget == 0 || total == 0 {
             return Ok(None);
         }
-        let first = lots(total as f64 * (a.pilot * 0.01))
+        let mut first = lots(total as f64 * (a.pilot * 0.01))
             .max(1)
             .min(lots(within_budget as f64 * a.pilot_risk_share).max(1))
             .min(i64::from(choices.pilot_lots))
             .min(total);
-        if first as f64 * hi * self.lot > self.capacity(equity, 0.) {
+        if let Some(s) = self.room {
+            first = first.min(lots(
+                self.capacity(equity, 0.) / (s.limit.max(hi) * self.lot),
+            ));
+        }
+        if first == 0
+            || first as f64 * hi * self.lot
+                > self.capacity(equity, 0.) + if self.room.is_some() { 1e-8 } else { 0. }
+        {
             return Ok(None);
         }
         Ok(Some(Plan {
@@ -195,7 +224,11 @@ impl<'a> Decisions<'a> {
         let equity = q.equity - q.value * self.fee - q.funding + d * (qty * market - q.value);
         let available = self.capacity(equity, qty * market * (self.margin + self.fee));
         let hi = q.quote.max(market) * (1. + r.room_pad);
-        let room = lots((available - q.value) / (hi * self.lot));
+        let room = if let Some(s) = self.room {
+            lots((available - q.value.max(qty * market)) / (s.limit.max(hi) * self.lot))
+        } else {
+            lots((available - q.value) / (hi * self.lot))
+        };
         let exit = self.execution_price(q.stop, -d);
         let spent = d * (q.value - qty * exit)
             + self.fee * (q.value + qty * exit)
@@ -207,8 +240,13 @@ impl<'a> Decisions<'a> {
             market.min(q.quote) * (1. - r.price_pad)
         };
         let unit_risk = d * (worst - exit) + self.fee * (worst + exit) + hi * r.add_buffer;
-        let risk_lots =
-            lots((plan.budget - spent) / (r.min_loss_per_unit.max(unit_risk) * self.lot));
+        let (budget, risk) = self.room.map_or((plan.budget, unit_risk), |s| {
+            (
+                plan.budget.min(s.budget) - s.risk,
+                unit_risk.max(s.entry_risk),
+            )
+        });
+        let risk_lots = lots((budget - spent) / (r.min_loss_per_unit.max(risk) * self.lot));
         let mut n = (plan.lots - q.held_lots).max(0).min(room).min(risk_lots);
         let c = &plan.choices;
         if deep {

@@ -28,6 +28,9 @@ pub struct Profile {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
+    /// Compiled from the shared position mode. Omit false to preserve existing snapshots.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hedge: bool,
     pub context: Market,
     pub calibrated: Source,
     pub allocation: Allocation,

@@ -47,7 +47,7 @@ const QuantLaunch=(()=>{
   function strategyHint(p){
     if(p?.rules?.events)return "当前策略含历史事件因子，只支持本地固定回放。";
     const ctx=p?.execution_modules?.context;
-    const dual=ctx?!!ctx.long_pct:!!p?.rules?.hedge;
+    const dual=ctx?!!(ctx.hedge||ctx.long_pct):!!p?.rules?.hedge;
     return "策略要求"+modeName(dual?"dual":"single")+"，如需切换将在启动前确认。";
   }
   function reasons(){
@@ -149,9 +149,8 @@ const QuantLaunch=(()=>{
     const busy=model.tasks.some(t=>t.account_id===a.id&&(t.remote||t.symbol===report.symbol)&&["running","starting","reconcile"].includes(t.state));
     const fresh=QuantAccounts.isFresh(a);
     const reason=busy?"已有运行中或待对账任务":
-      r.realtime&&report.exchange!==a.exchange?"策略数据源要求 "+QuantDesk.platform(report.exchange):
       !local()&&report.source!=="public"?"需要公开行情回测":
-      report.source==="public"&&report.sample_seconds<60&&a.exchange!=="gate"?"该平台请使用 1 分钟或更长采样":
+      !r.realtime&&report.source==="public"&&report.sample_seconds<60&&a.exchange!=="gate"?"该平台请使用 1 分钟或更长采样":
       !local()&&!fresh?"":
       !local()&&!modeName(r.position_mode)?"请重新加载回测，持仓模式未确认":
       !local()&&a.snapshot.mode==="view"?"该账户配置仅支持查看":
@@ -163,6 +162,10 @@ const QuantLaunch=(()=>{
     const text=el("span",a.label);
     const accountInfo=el("small",QuantDesk.platform(a.exchange)+" · "+(reason||(local()?"本地模拟":!fresh?"核对时刷新账户":modeName(a.snapshot.mode))));
     text.append(accountInfo);
+    if(r.realtime&&!reason){
+      const market=r.signal_source==="strategy"?r.signal_exchange:a.exchange;
+      text.append(el("span","信号 · "+QuantDesk.platform(market),"batch-signal-market"));
+    }
     title.append(check,QuantVisual.venue(a),text);box.append(title);
     const budget=!local()&&!resume()&&!direct()?r.strategy_capital??r.capital:r.capital;
     const capital=number(box,local()?"期初资金 · USDT":"资金预算 · USDT",budget,0.01,1e12);
@@ -255,8 +258,8 @@ const QuantLaunch=(()=>{
     if(p){
       targets=model.accounts.filter(a=>a.environment===mode.value&&(!resume()||a.id===r.account_id)).map(row);
       if(real())loadLimits(r.symbol);
-      if(instant()&&direct()&&(!targets.length||p.realtime&&!targets.some(t=>t.a.exchange===r.exchange))){
-        const exchange=p.realtime?r.exchange:QuantDesk.venue();
+      if(instant()&&direct()&&!targets.length){
+        const exchange=QuantDesk.venue();
         targets.push(row({id:"new-paper",exchange,environment:"paper",label:"默认模拟",provisional:true}));
       }
       if(targets.length===1&&!targets[0].check.disabled){
@@ -524,7 +527,7 @@ const QuantLaunch=(()=>{
     }
     else targets.find(t=>t.a.id===account.id)?.note.parentElement.scrollIntoView({block:"nearest"});
   }
-  get("add-account").onclick=()=>QuantAccounts.open("",{mode:mode.value,exchange:record()?.exchange||QuantDesk.venue(),done:accountAdded});
+  get("add-account").onclick=()=>QuantAccounts.open("",{mode:mode.value,exchange:direct()?QuantDesk.venue():record()?.exchange||QuantDesk.venue(),done:accountAdded});
   get("close").onclick=()=>modal.close();
   modal.addEventListener("cancel",e=>{if(sending&&ready)e.preventDefault();});
   modal.addEventListener("close",()=>{++token;QuantPosition.cancel();clear();lock(false);void QuantRun.refresh();});

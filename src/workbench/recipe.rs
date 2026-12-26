@@ -39,7 +39,7 @@ fn convert(p: &Value, fallback: &str) -> Result<Value> {
         }
     }
     let mut rules = json!({"format":"gatequant.factors.v1","contract":symbol,"minutes":base.period_secs/60,
-        "timing":base.timing,"first":base.first,"hedge":p["execution_modules"]["context"]["long_pct"].is_number(),
+        "timing":base.timing,"first":base.first,"hedge":p["execution_modules"]["context"]["hedge"]==true||p["execution_modules"]["context"]["long_pct"].is_number(),
         "warmup":base.warmup,"clean_warmup":base.clean_warmup,"max_adds":0,"leverage":base.leverage,
         "indicator_library":base.indicators,"scores":base.scores,"groups":base.groups,"risk":risk,
         "replay":{"capital_usdt":2000,"fee_per_side_pct":0.075,"slippage_per_side_pct":0.02,

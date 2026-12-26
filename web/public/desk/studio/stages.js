@@ -96,15 +96,18 @@ function updateStageScope(locked){
     }
     txt("stage-margin-note",sample+" 实际仓位还受费用、任务额度和系统风控限制。全仓亏损可能超过本笔预算。");
   }
-  $("stage-long-pct").disabled=locked||!dual;
-  $("stage-long-wrap").hidden=$("stage-short-wrap").hidden=$("stage-budget-note").hidden=!dual;
+  const separate=dual&&$("stage-sharing").value==="split";
+  $("stage-sharing").disabled=locked||!dual;
+  $("stage-sharing-wrap").hidden=$("stage-budget-note").hidden=!dual;
+  $("stage-long-pct").disabled=locked||!separate;
+  $("stage-long-wrap").hidden=$("stage-short-wrap").hidden=!separate;
   for(const id of ["stage-breakeven","stage-trailing"])showSizingField(id,portable,locked);
   $("stage-opposite-wrap").hidden=dual||on&&!portable;
   $("stage-opposite").disabled=locked||$("stage-opposite-wrap").hidden;
   const bounds=$("stage-exit-method").value==="bands";
   $("stage-exit-method-wrap").hidden=!on||!portable;
   $("stage-exit-method").disabled=locked||!on||!portable;
-  $("stage-exit-method").options[1].disabled=dual||!!factorEdit?.execution;
+  $("stage-exit-method").options[1].disabled=!!factorEdit?.execution;
   txt("stage-target-unit",bounds?"初始目标 · ATR 倍数":"初始目标 · 风险倍数");
   $("stage-take-mode").options[1].textContent=bounds?"与 ATR 目标取较近者":"与风险倍数取较近者";
   $("formula-take").placeholder=bounds?"留空用独立 ATR 目标":"留空用风险倍数";
@@ -129,7 +132,7 @@ function updateStageScope(locked){
     $("stage-short-pct").value=Number.isFinite(share)?100-share:"";
     const cap=$("stage-cap").valueAsNumber;
     const split=share>=1&&share<=99&&cap>0?"多仓 "+quantity(cap*share/100)+" USDT，空仓 "+quantity(cap*(100-share)/100)+" USDT。":"请核对名义上限与多仓比例。";
-    txt("stage-budget-note",split+"任务额度较低时按相同比例缩减。两侧分别管理开仓、追加和退出。交易所执行要求账户已开启双向持仓，启动时多空两侧均为空仓。");
+    txt("stage-budget-note",separate?split+"任务额度较低时按相同比例缩减。":"先触发的一侧优先占用，另一侧使用剩余预算。两侧独立追加和退出。");
   }
   const contract=$("paper-symbol").value;
   if(!portable){
@@ -209,7 +212,8 @@ function buildModules(p){
     }
   }
   $("stage-cap").value=values?.cap??fields.cap.initial;
-  $("stage-hedge").value=ctx?.long_pct||!enabled&&p?.rules?.hedge?"dual":"single";
+  $("stage-hedge").value=ctx?.hedge||ctx?.long_pct||!enabled&&p?.rules?.hedge?"dual":"single";
+  $("stage-sharing").value=ctx?.long_pct?"split":"shared";
   $("stage-long-pct").value=ctx?.long_pct??50;
   $("stage-leverage").value=p?.rules?.leverage??p?.custom_position?.leverage??1;
   $("stage-breakeven").value=ctx?.breakeven_pct??"";
@@ -292,7 +296,10 @@ function readModules(){
       ctx.atr_exits={stop:range("stop"),take:range("take"),take_multiple:target};
     }else ctx.reward_risk=target;
     if(factorEdit&&$("formula-scene").value)ctx.scene={metric:$("formula-scene").value,...readScoreDirections()};
-    if($("stage-hedge").value==="dual")ctx.long_pct=$("stage-long-pct").valueAsNumber;
+    if($("stage-hedge").value==="dual"){
+      if($("stage-sharing").value==="split")ctx.long_pct=$("stage-long-pct").valueAsNumber;
+      else ctx.hedge=true;
+    }
     if($("stage-opposite").value==="ignore")ctx.opposite="ignore";
     for(const key of ["breakeven","trailing"])if($("stage-"+key).value)ctx[key+"_pct"]=$("stage-"+key).valueAsNumber;
     for(const key of ["stop","take"]){
@@ -317,7 +324,6 @@ function moduleIssue(row,contract=$("paper-symbol").value){
   }
   const advanced=!!ctx.atr_exits||c.filter!=="raw"||c.entry!=="direct"||c.confirm>0||c.weighting!=="fixed"||
     ["harvest","recovery","rescue","weak","tail"].some(k=>c[k]==="on");
-  if(advanced&&ctx.long_pct)return {id:"stage-hedge",message:"联动入场与分级保护需使用单向持仓。"};
   if(advanced&&row.rules&&!row.rules.first)return {id:"execution-family",message:"联动入场与分级保护需要在第 3 步选择仅首个方向信号。"};
   if(advanced&&row.rules?.execution)return {id:"execution-family",message:"联动分仓不能叠加逐笔执行或额外确认规则。"};
   if(row.rules){
@@ -334,7 +340,7 @@ function moduleIssue(row,contract=$("paper-symbol").value){
     return {id:"stage-reference",message:"请填写有效的联动参照合约，联动时需与交易合约不同。"};
   if("long_pct" in ctx&&(!Number.isInteger(ctx.long_pct)||ctx.long_pct<1||ctx.long_pct>99))
     return {id:"stage-long-pct",message:"双向持仓的多仓比例须为 1 到 99 的整数。"};
-  if("long_pct" in ctx&&c.direction!=="both")return {id:"module-field-direction",message:"双向分仓需要在第 2 步将交易方向设为双向。"};
+  if((ctx.hedge||"long_pct" in ctx)&&c.direction!=="both")return {id:"module-field-direction",message:"双向分仓需要在第 2 步将交易方向设为双向。"};
   if(!Number.isInteger(c.leverage)||c.leverage<1||c.leverage>200)return {id:row.rules?"stage-leverage":"position-leverage",message:"杠杆须为 1 至 200 的整数，仍受交易所及系统风控限制。"};
   if(c.margin){
     if(!(c.margin.pct>=.01&&c.margin.pct<=100))return {id:"stage-margin-pct",message:"可用保证金比例须为 0.01% 至 100%。"};
@@ -366,7 +372,7 @@ function renderModules(locked){
   const off=inactiveSettings(c);
   for(const node of all("[data-module-key]")){
     // A separate execution plan already controls this profile's entries.
-    const restricted=!!factorEdit?.execution||$("stage-hedge").value==="dual";
+    const restricted=!!factorEdit?.execution;
     if(node.options){
       const basic={filter:"raw",entry:"direct",confirm:"0",weighting:"fixed",harvest:"off",recovery:"off",rescue:"off",weak:"off",tail:"off"}[node.dataset.moduleKey];
       for(const option of node.options)option.disabled=!!basic&&restricted&&portableStage()&&option.value!==basic;

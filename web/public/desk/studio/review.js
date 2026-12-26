@@ -130,7 +130,8 @@ function appendExecutionReview(review){
       if(!ctx.take_mode)lines.push(bands?"止盈 "+bands.take_multiple+" × ATR（"+bands.take.join("%～")+"%）":"目标 "+ctx.reward_risk+" 倍风险");
       if(ctx.breakeven_pct)lines.push("净浮盈 "+ctx.breakeven_pct+"% 激活保本");
       if(ctx.trailing_pct)lines.push("移动止盈回撤 "+ctx.trailing_pct+" 个百分点");
-      if(!ctx.long_pct)lines.push(ctx.opposite==="ignore"?"忽略反向信号":"反向信号平仓");
+      if(ctx.hedge)lines.push("双向共享预算");
+      else if(!ctx.long_pct)lines.push(ctx.opposite==="ignore"?"忽略反向信号":"反向信号平仓");
       const item=el("div");item.append(el("dt","通用指标"),el("dd",lines.join(" · ")));
       review.append(item);
     }
@@ -309,11 +310,11 @@ function explainLaunchMode(){
   const live=StrategyComponents.realtime();
   if(live){
     const m=live.context;
-    txt("launch-mode-note",live.reason||[QuantDesk.platform(m.venue),m.contract,m.interval+" 秒实时信号",mode==="paper"?"逐笔模拟成交":"交易所成交回执"].join(" · "));
+    txt("launch-mode-note",live.reason||["跟随执行账户",m.contract,ruleModel()?.hedge?"双向共享预算":"单向持仓",m.interval+" 秒实时信号",mode==="paper"?"逐笔模拟成交":"交易所成交回执"].join(" · "));
     return;
   }
   const tip=mode==="paper"?"":QuantLaunch.strategyHint({rules:ruleModel(),
-    execution_modules:modulesOn()?{context:{long_pct:$("stage-hedge").value==="dual"}}:null});
+    execution_modules:modulesOn()?{context:{hedge:$("stage-hedge").value==="dual"}}:null});
   const note=mode==="paper"?"可同时选择多个平台和账户。确认前不会启动任务。":
     "按账户平台跟随公开行情。"+(mode==="live"?"实盘默认关闭，由账户所有者确认本次任务。":"");
   txt("launch-mode-note",[tip,note].filter(Boolean).join(" "));

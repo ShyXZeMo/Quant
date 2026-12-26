@@ -60,6 +60,9 @@ pub(super) struct Journal {
     details: Details,
     audit: BufWriter<File>,
     pub sequence: u64,
+    cancelled: u64,
+    confirmed: Option<u64>,
+    pending: Vec<Order>,
     steps: u64,
     signals: u64,
     closed: u64,
@@ -75,6 +78,9 @@ impl Journal {
             details: Details::new(path, None, true)?,
             audit: BufWriter::new(File::create(path.join("execution.jsonl"))?),
             sequence: 0,
+            cancelled: 0,
+            confirmed: None,
+            pending: vec![],
             steps: 0,
             signals: 0,
             closed: 0,
@@ -152,6 +158,40 @@ impl Journal {
         self.audit.write_all(b"\n")?;
         Ok(())
     }
+    /// A streaming portfolio can have overlapping trades. Keep the audit
+    /// in receipt order, using one line per execution with its reference ID.
+    pub fn streamed(&mut self, step: Step) -> Result<()> {
+        self.steps += 1;
+        self.signals += u64::from(step.signal.is_some());
+        self.sequence += step.orders.len() as u64;
+        self.cancelled += step.cancelled.len() as u64;
+        self.details.push(self.steps, step)
+    }
+    pub fn audit_fill(&mut self, row: &serde_json::Value) -> Result<()> {
+        serde_json::to_writer(&mut self.audit, row)?;
+        self.audit.write_all(b"\n")?;
+        Ok(())
+    }
+    pub fn totals(&mut self, p: &crate::engine::layered::stream::Portfolio) -> Result<()> {
+        let stats = p.stats();
+        self.confirmed = Some(stats.fills);
+        self.fees = stats.fees;
+        self.funding = stats.funding;
+        self.realized = stats.realized;
+        self.closed = stats.completed;
+        self.wins = stats.wins;
+        self.liquidations = stats.maintenance_calls;
+        self.pending = p
+            .pending()
+            .into_iter()
+            .map(|(_, t)| t.order.clone())
+            .collect();
+        ensure!(
+            self.sequence == stats.fills + self.cancelled + self.pending.len() as u64,
+            "委托、撤销与回执数量不符"
+        );
+        Ok(())
+    }
     pub fn finish(
         mut self,
         dir: &Path,
@@ -182,8 +222,8 @@ impl Journal {
             samples,
             signals: self.signals,
             orders: self.sequence,
-            cancelled: 0,
-            fills: self.sequence,
+            cancelled: self.cancelled,
+            fills: self.confirmed.unwrap_or(self.sequence),
             closed_trades: self.closed,
             wins: self.wins,
             capital,
@@ -197,7 +237,7 @@ impl Journal {
             max_drawdown_pct: drawdown,
             long_lots: point.long_lots,
             short_lots: point.short_lots,
-            pending: vec![],
+            pending: self.pending,
             maintenance_calls: self.liquidations,
             protection: None,
         };

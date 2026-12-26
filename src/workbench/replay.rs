@@ -49,12 +49,27 @@ pub struct Request {
     pub rolling_snapshot: bool,
 }
 
+/// This choice belongs to an immutable launch, never to a saved strategy.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum SignalSource {
+    #[default]
+    Account,
+    Strategy,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Research {
     /// Bound by the server, never supplied in a launch request. A live model
     /// graph cannot silently follow a replaced dataset after review.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signal_version: Option<String>,
+    /// Explicit on new signal runs. Older frozen runs predate source
+    /// selection and must keep their dataset's auxiliary markets and hash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signal_source: Option<SignalSource>,
     /// Only affects new public intrabar events, never historical input.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evaluation_ms: Option<u32>,
@@ -132,6 +147,23 @@ pub(crate) fn input_stamp(at: i64) -> Result<String> {
 pub(super) const HISTORY_CAPITAL: f64 = 10.;
 
 impl Research {
+    pub(crate) fn signal_mode(&self) -> SignalSource {
+        if self.signal_version.is_some() {
+            self.signal_source.unwrap_or(SignalSource::Strategy)
+        } else {
+            SignalSource::Account
+        }
+    }
+    pub(crate) fn signal_exchange(&self) -> &str {
+        if self.signal_mode() == SignalSource::Strategy {
+            self.profile["projection"]["context"]["venue"]
+                .as_str()
+                .unwrap_or_default()
+        } else {
+            &self.exchange
+        }
+    }
+
     pub async fn resolve(
         db: &Store,
         a: &Access,
@@ -186,6 +218,7 @@ impl Research {
                 source: String::new(),
                 rolling_snapshot: request.rolling_snapshot,
                 signal_version: None,
+                signal_source: Default::default(),
                 evaluation_ms: None,
                 from,
                 until,
@@ -219,6 +252,7 @@ impl Research {
                 source: String::new(),
                 rolling_snapshot: request.rolling_snapshot,
                 signal_version: None,
+                signal_source: Default::default(),
                 evaluation_ms: None,
                 from,
                 until,
@@ -259,6 +293,7 @@ impl Research {
             source: source.key().into(),
             rolling_snapshot: request.rolling_snapshot,
             signal_version: None,
+            signal_source: Default::default(),
             evaluation_ms: None,
             from,
             until,
@@ -379,8 +414,8 @@ impl Research {
         if self.signal_version.is_some() && super::calibration::selected(&self.profile) {
             // A compiled reference supplies an absolute stop on each side.
             // A missing/invalid stop cannot admit an order in the flow.
-            if s.hedge || s.events.is_some() || !s.references.is_empty() {
-                return Some("精细撮合需要可连续跟随的单向信号");
+            if s.events.is_some() || !s.references.is_empty() {
+                return Some("精细撮合需要可连续跟随的实时信号");
             }
             return None;
         }
@@ -689,4 +724,32 @@ pub(crate) fn check_range(rows: &[Bar], step: u32, start: i64, end: i64) -> Resu
         readable(at)
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn new_signal_runs_follow_accounts_without_rewriting_frozen_sources() -> Result<()> {
+        let legacy = json!({
+            "signal_version":"immutable-graph", "exchange":"gate",
+            "profile":{"projection":{"context":{"venue":"gate"}}}, "revision":7,
+            "symbol":"ETH_USDT", "start":"", "end":"", "from":0, "until":0,
+            "sample_seconds":10,"source":"public","research_settings":{},"rolling_snapshot":false
+        });
+        let mut run: Research = serde_json::from_value(legacy.clone())?;
+        assert_eq!(serde_json::to_value(&run)?, legacy);
+        assert_eq!(run.signal_mode(), SignalSource::Strategy);
+        let fixed = fingerprint(&run)?;
+        run.signal_source = Some(SignalSource::default());
+        assert_ne!(fingerprint(&run)?, fixed);
+        run.exchange = "okx".into();
+        assert_eq!(run.signal_exchange(), "okx");
+        run.signal_source = Some(SignalSource::Strategy);
+        assert_eq!(run.signal_exchange(), "gate");
+        assert_eq!(run.exchange, "okx");
+        Ok(())
+    }
 }

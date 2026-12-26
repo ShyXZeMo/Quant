@@ -1,7 +1,11 @@
 //! An in-process venue. Every request is intercepted before transport.
 use super::*;
 use crate::{
-    engine::layered::{Decisions, Entry, path::Reference, stream::Edge},
+    engine::layered::{
+        Decisions, Entry,
+        path::Reference,
+        stream::{Edge, Flow},
+    },
     exchange::{credentials::Credentials, private::Client, venue::Venue},
     storage::Store,
     strategy::layers::Profile,
@@ -144,7 +148,7 @@ async fn run(partial: bool) -> Result<()> {
         contract_size: 1.,
         tick_size: 0.05,
     };
-    let mut f = Flow::new(&d, t, 100., [[t as f64, 100.]].into())?;
+    let mut f = Portfolio::new(&d, Flow::new(&d, t, 100., [[t as f64, 100.]].into())?)?;
     let at = clock as f64 + 0.236;
     let entry = Entry {
         id: 1,
@@ -166,7 +170,7 @@ async fn run(partial: bool) -> Result<()> {
         }),
     )?;
     let mut guards = Guards::default();
-    let fills = runner.submit_layered(&inst, &cfg, &f, &mut guards).await;
+    let fills = runner.submit_layered(&inst, &d, &f, 0, &mut guards).await;
     if partial {
         let err = format!(
             "{:#}",
@@ -176,10 +180,10 @@ async fn run(partial: bool) -> Result<()> {
         );
         ensure!(err.contains("部分成交"), "{err}");
         assert!(guards.0[0].as_ref().is_some_and(|g| g.lots == 2));
-        assert_eq!(f.balance.lots, 0);
+        assert_eq!(f.primary.balance.lots, 0);
         assert!(
             runner
-                .submit_layered(&inst, &cfg, &f, &mut guards)
+                .submit_layered(&inst, &d, &f, 0, &mut guards)
                 .await
                 .is_err()
         );
@@ -189,13 +193,13 @@ async fn run(partial: bool) -> Result<()> {
     let fills = fills?;
     assert_eq!(fills.len(), 1);
     let receipts = std::slice::from_ref(&fills[0].receipt);
-    assert!(f.external(&d, receipts, at - 0.001).is_err());
-    f.external(
+    assert!(f.primary.external(&d, receipts, at - 0.001).is_err());
+    f.primary.external(
         &d,
         receipts,
         chrono::Utc::now().timestamp_millis() as f64 / 1000.,
     )?;
-    assert_eq!(f.balance.lots, 4);
+    assert_eq!(f.primary.balance.lots, 4);
     let end = clock as f64 + 0.75;
     f.edge(
         &d,
@@ -207,17 +211,17 @@ async fn run(partial: bool) -> Result<()> {
         },
     )?;
     // Exercise the same exchange route with a strict target price.
-    let t = f.pending.as_mut().unwrap();
+    let t = f.primary.pending.as_mut().unwrap();
     t.limit = Some(102.);
     t.order.reason = Reason::NetTarget;
-    let fills = runner.submit_layered(&inst, &cfg, &f, &mut guards).await?;
-    f.external(
+    let fills = runner.submit_layered(&inst, &d, &f, 0, &mut guards).await?;
+    f.primary.external(
         &d,
         std::slice::from_ref(&fills[0].receipt),
         chrono::Utc::now().timestamp_millis() as f64 / 1000.,
     )?;
-    assert_eq!(f.balance.lots, 0);
-    assert_eq!(f.stats.completed, 1);
+    assert_eq!(f.primary.balance.lots, 0);
+    assert_eq!(f.stats().completed, 1);
     assert!(guards.0.iter().all(Option::is_none));
     let recorded: i64 =
         sqlx::query_scalar("SELECT count(*) FROM desk_dispatch WHERE state='filled'")

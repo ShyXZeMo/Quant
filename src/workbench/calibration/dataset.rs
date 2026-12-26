@@ -42,7 +42,7 @@ const OBSERVATIONS: [&str; 10] = [
 pub(super) fn hash(bytes: &[u8]) -> String {
     hex::encode(digest(&SHA256, bytes))
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Index {
     pub version: u8,

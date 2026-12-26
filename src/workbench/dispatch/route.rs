@@ -43,12 +43,13 @@ pub(super) struct Layered<'a> {
     pub instrument: &'a Instrument,
     pub cfg: &'a Policy,
     pub flow: &'a Flow,
+    pub positions: [i64; 2],
 }
 impl Route for Layered<'_> {
     fn terms(&self) -> Terms<'_> {
         Terms {
             instrument: self.instrument,
-            mode: PositionMode::required(false),
+            mode: PositionMode::required(self.cfg.hedge),
             leverage: self.cfg.context.leverage,
             simulation: &self.cfg.costs.simulation,
             step: self.cfg.context.interval,
@@ -56,8 +57,7 @@ impl Route for Layered<'_> {
         }
     }
     fn exposure_after(&self, fills: &[ExternalFill]) -> Result<[i64; 2]> {
-        let current = self.flow.balance.lots;
-        let mut lots = [current.max(0), (-current).max(0)];
+        let mut lots = self.positions;
         if fills.is_empty() {
             return Ok(lots);
         }

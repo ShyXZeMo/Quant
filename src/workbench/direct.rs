@@ -30,6 +30,8 @@ pub struct Direct {
     pub(crate) sample_seconds: u32,
     pub(crate) evaluation_ms: Option<u32>,
     pub(crate) source: String,
+    #[serde(default)]
+    pub(crate) signal_source: super::replay::SignalSource,
 }
 
 impl Direct {
@@ -66,6 +68,7 @@ impl Direct {
         // worker decides the warm-up boundary, after accepting a launch.
         let mut run = Research {
             signal_version: None,
+            signal_source: None,
             exchange: String::new(),
             profile,
             revision: Some(self.revision),
@@ -81,7 +84,13 @@ impl Direct {
             rolling_snapshot: false,
         };
         if super::calibration::selected(&run.profile) {
+            run.signal_source = Some(self.signal_source);
             super::calibration::online::bind(db, &a.workspace, &mut run)?;
+        } else {
+            ensure!(
+                self.signal_source == super::replay::SignalSource::Account,
+                "仅实时信号模块可单独选择原始信号源"
+            );
         }
         Ok(run)
     }
@@ -124,6 +133,14 @@ fn describe(
     if run.signal_version.is_some() {
         view["result"]["sizing"] = json!({"method":"layered"});
         view["result"]["realtime"] = json!(true);
+        view["result"]["signal_source"] = json!(run.signal_mode());
+        view["result"]["signal_exchange"] =
+            if account.is_some() || run.signal_mode() == super::replay::SignalSource::Strategy {
+                json!(run.signal_exchange())
+            } else {
+                Value::Null
+            };
+        view["result"]["venues"] = json!(["gate", "bitget", "okx", "binance"]);
         view["evaluation_ms"] = Value::Null;
     }
     if detail {

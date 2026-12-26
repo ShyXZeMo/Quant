@@ -40,8 +40,8 @@ pub(super) fn decimal(n: f64) -> Result<String> {
     Ok(trimmed.to_owned())
 }
 impl Request {
-    /// A protective target must never fall back to an unbounded market
-    /// reduction. Gate accepts a positive price with tif=ioc and reduce_only.
+    /// Both directions close via the venue's single-side reduce flag or
+    /// explicit hedge leg. Never degrade a protective target to market.
     pub(crate) fn net_exit(
         i: &Instrument,
         mode: PositionMode,
@@ -51,16 +51,21 @@ impl Request {
         price: f64,
     ) -> Result<Self> {
         ensure!(
-            i.exchange == "gate"
-                && mode == PositionMode::required(false)
-                && o.reason == crate::engine::Reason::NetTarget
-                && o.action == crate::engine::Action::Close,
-            "当前账户不支持只减仓保护限价"
+            o.reason == crate::engine::Reason::NetTarget
+                && o.action == crate::engine::Action::Close
+                && price.is_finite()
+                && price > 0.,
+            "净收益保护只允许有效的平仓限价"
         );
-        let mut request = Self::order(i, mode, margin, o, client, price)?;
-        let price = i.round_price(price, !o.buy());
-        request.body["price"] = json!(decimal(price)?);
-        Ok(request)
+        Self::build(
+            i,
+            mode,
+            margin,
+            o,
+            client,
+            i.round_price(price, !o.buy()),
+            true,
+        )
     }
 
     pub(crate) fn order(
@@ -71,9 +76,22 @@ impl Request {
         client: &str,
         price: f64,
     ) -> Result<Self> {
+        Self::build(i, mode, margin, o, client, price, false)
+    }
+
+    fn build(
+        i: &Instrument,
+        mode: PositionMode,
+        margin: MarginMode,
+        o: &Order,
+        client: &str,
+        price: f64,
+        target: bool,
+    ) -> Result<Self> {
         let venue = i.exchange.parse::<Venue>()?;
         let contract = venue.contract(&i.symbol)?;
         let reduce = !o.action.increase();
+        let bounded = !reduce || target;
         let qty = decimal(o.remaining() as f64 * i.lot_size)?;
         let limit = decimal(price)?;
         let side = if o.buy() { "buy" } else { "sell" };
@@ -91,7 +109,7 @@ impl Request {
         let dual = mode == PositionMode::Dual;
         let (path, body) = match venue {
             Venue::Gate => {
-                let mut body = json!({"contract":contract,"price":if reduce{"0"}else{&limit},"tif":"ioc","text":tag,"reduce_only":reduce});
+                let mut body = json!({"contract":contract,"price":if bounded{&limit}else{"0"},"tif":"ioc","text":tag,"reduce_only":reduce});
                 if dual && o.action == crate::engine::Action::Close {
                     body["size"] = json!(0);
                     body["auto_size"] = json!(if o.side == Side::Long {
@@ -106,13 +124,13 @@ impl Request {
             }
             Venue::Bitget => {
                 let mut b = json!({"category":"USDT-FUTURES","symbol":contract,"marginMode":margin.code(),"side":side,"clientOid":tag,
-                    "qty":qty,"orderType":if reduce{"market"}else{"limit"}});
+                    "qty":qty,"orderType":if bounded{"limit"}else{"market"}});
                 if dual {
                     b["posSide"] = json!(mode.pos_side(o.side));
                 } else {
                     b["reduceOnly"] = json!(if reduce { "yes" } else { "no" });
                 }
-                if !reduce {
+                if bounded {
                     b["price"] = json!(limit);
                     b["timeInForce"] = json!("ioc");
                     b["pxAmendType"] = json!("no");
@@ -121,22 +139,22 @@ impl Request {
             }
             Venue::Okx => {
                 let mut b = json!({"instId":contract,"tdMode":margin.trade_code(),"posSide":mode.pos_side(o.side),"clOrdId":tag,"side":side,"sz":qty,
-                    "ordType":if reduce{"market"}else{"ioc"}});
+                    "ordType":if bounded{"ioc"}else{"market"}});
                 if !dual {
                     b["reduceOnly"] = json!(reduce);
                 }
-                if !reduce {
+                if bounded {
                     b["px"] = json!(limit);
                 }
                 ("/api/v5/trade/order", b)
             }
             Venue::Binance => {
                 let mut b = json!({"symbol":contract,"newClientOrderId":tag,"quantity":qty,"side":side.to_uppercase(),"positionSide":mode.binance_side(o.side),
-                    "type":if reduce{"MARKET"}else{"LIMIT"},"newOrderRespType":"RESULT"});
+                    "type":if bounded{"LIMIT"}else{"MARKET"},"newOrderRespType":"RESULT"});
                 if !dual {
                     b["reduceOnly"] = json!(if reduce { "true" } else { "false" });
                 }
-                if !reduce {
+                if bounded {
                     b["timeInForce"] = json!("IOC");
                     b["price"] = json!(limit);
                 }

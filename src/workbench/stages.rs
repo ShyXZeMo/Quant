@@ -109,6 +109,7 @@ pub(super) fn apply(p: &Value, item: &mut Imported) -> Result<()> {
             "atr_exits",
             "reward_risk",
             "scene",
+            "hedge",
             "long_pct",
             "opposite",
             "breakeven_pct",
@@ -215,7 +216,14 @@ pub(super) fn apply(p: &Value, item: &mut Imported) -> Result<()> {
         .get("long_pct")
         .map(|_| number(ctx, "long_pct", 1., 99.))
         .transpose()?;
-    s.hedge = long.is_some();
+    // Historical plans expressed dual mode as a fixed long share.
+    // A new shared plan has no artificial per-side ceiling.
+    s.hedge = ctx
+        .get("hedge")
+        .map(|v| v.as_bool().context("持仓模式必须是布尔值"))
+        .transpose()?
+        .unwrap_or(long.is_some());
+    ensure!(s.hedge || long.is_none(), "单向持仓不能设置多空比例");
     ensure!(
         !s.hedge || market["direction"] == "both",
         "双向分仓需要双向交易方向"

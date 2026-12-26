@@ -3,22 +3,22 @@
 //! task advances its own cursor with observed opens and settled closes.
 mod changes;
 
-use super::super::{Compiled, compile, dataset::Bundle};
+use super::super::{
+    Compiled, compile,
+    dataset::{Bundle, Index},
+};
 use super::{Head, Source, Stamp, State, archive, feed, home};
 use crate::{
-    domain::{Bar, decode},
-    engine::layered::{
-        Decisions,
-        stream::{Edge, Flow},
-    },
+    domain::{Bar, Instrument, decode},
+    engine::layered::stream::Edge,
     jobs::Preparation,
     storage::Store,
-    workbench::{calibrated, replay::Research},
+    workbench::{calibrated, replay::Research, ticks::Window},
 };
 use anyhow::{Context, Result, ensure};
 use changes::Changes;
 use serde_json::{Value, json};
-use std::{collections::VecDeque, path::Path};
+use std::path::Path;
 
 pub(super) fn capable(bundle: &Bundle, c: &Compiled) -> Result<()> {
     let i = &bundle.index;
@@ -27,7 +27,7 @@ pub(super) fn capable(bundle: &Bundle, c: &Compiled) -> Result<()> {
         .as_ref()
         .context("当前数据源没有实时行情配置，请选择支持增量行情的数据源")?;
     ensure!(
-        i.venue == "gate" && i.interval == 10,
+        feed::capable(&i.venue, i.interval),
         "当前数据源还没有对应的实时采样器"
     );
     ensure!(
@@ -41,7 +41,10 @@ pub(super) fn capable(bundle: &Bundle, c: &Compiled) -> Result<()> {
         Some(crate::learning::PriceModel::Ensemble { .. })
     ) {
         ensure!(
-            spec.price_venue.as_deref() == Some("binance") && i.reference.is_some(),
+            spec.price_venue
+                .as_deref()
+                .is_some_and(|v| feed::capable(v, 300))
+                && i.reference.is_some(),
             "组合定价缺少实时参照行情"
         );
     }
@@ -66,9 +69,11 @@ pub(crate) fn program(r: &Research) -> Result<Compiled> {
         "请从已保存的策略使用实时公开行情启动，历史指令无法交易"
     );
     ensure!(
-        r.symbol == m.contract && r.exchange == m.venue && r.sample_seconds == m.interval,
-        "实时信号要求 {} {}、{} 秒采样，请核对数据源与账户",
-        m.venue,
+        r.symbol == m.contract
+            && r.sample_seconds == m.interval
+            && feed::capable(&r.exchange, m.interval)
+            && feed::capable(r.signal_exchange(), m.interval),
+        "实时信号要求 {}、{} 秒采样，请核对合约和市场",
         m.contract,
         m.interval
     );
@@ -78,6 +83,8 @@ pub(crate) fn program(r: &Research) -> Result<Compiled> {
 }
 
 pub(crate) struct Live {
+    market: Index,
+    reset: bool,
     source: Source,
     state: State,
     changes: Changes,
@@ -112,6 +119,8 @@ impl Live {
         let head = Head::read(&dir, key)?;
         let state = State::load(&dir, &base, head.as_ref())?;
         Ok(Self {
+            market: source.bundle.index.clone(),
+            reset: false,
             source,
             state,
             changes: Changes::default(),
@@ -137,6 +146,68 @@ impl Live {
         })
         .await?
     }
+    /// Keep the training index, signed-off recipe and account contract
+    /// distinct. Only this task's compiled copy sees venue-specific units.
+    pub fn bind_markets(
+        &mut self,
+        signal: &Instrument,
+        execution: &Instrument,
+        mode: crate::workbench::replay::SignalSource,
+    ) -> Result<crate::strategy::layers::Policy> {
+        ensure!(!self.changes.ready, "不能在运行中替换行情");
+        let policy = &mut self.source.program.profile.execution_modules;
+        for market in [signal, execution] {
+            market.validate()?;
+            ensure!(
+                market.symbol == self.market.symbol
+                    && feed::capable(&market.exchange, self.market.interval),
+                "实时合约或采样不受支持"
+            );
+        }
+        if signal.exchange != self.market.venue
+            || !feed::native(&signal.exchange, self.market.interval)
+        {
+            self.state.market = Default::default();
+        }
+        if signal.exchange != self.market.venue {
+            self.market.venue.clone_from(&signal.exchange);
+            let spec = self.market.refresh.as_mut().context("缺少实时采样配置")?;
+            spec.trade_volume = signal.contract_size;
+            spec.source_volume = signal.contract_size;
+        }
+        if mode == crate::workbench::replay::SignalSource::Account
+            && let Some(spec) = self.market.refresh.as_mut()
+            && spec.price_venue.is_some()
+            && spec.price_venue.as_deref() != Some(signal.exchange.as_str())
+        {
+            // All live auxiliary quotes now come from the account market.
+            // The original recipe's reference venue is available explicitly.
+            spec.price_venue = Some(signal.exchange.clone());
+            let m = &mut self.state.market;
+            m.asset.clear();
+            m.relative.clear();
+            m.quoted.clear();
+            m.minute.clear();
+        }
+        let assign = |cfg: &mut crate::strategy::layers::Market, inst: &Instrument| {
+            cfg.venue.clone_from(&inst.exchange);
+            cfg.tick_size = inst.tick_size;
+            cfg.lot_size = inst.units();
+        };
+        // If the contract grid changed, reference books must be reconstructed
+        // with the new units as well. Never reuse an old quantity as new lots.
+        if (policy.context.lot_size - signal.units()).abs() > signal.units() * 1e-8
+            || (policy.context.tick_size - signal.tick_size).abs() > signal.tick_size * 1e-8
+        {
+            self.state.market = Default::default();
+            self.reset = true;
+        }
+        assign(&mut policy.context, signal);
+        let mut execution_policy = policy.clone();
+        assign(&mut execution_policy.context, execution);
+        Ok(execution_policy)
+    }
+    #[cfg(test)]
     pub fn program(&self) -> &Compiled {
         &self.source.program
     }
@@ -159,28 +230,58 @@ impl Live {
         }
         let from = if last == until { last - step } else { last };
         if self.prices.is_none()
+            && self
+                .market
+                .refresh
+                .as_ref()
+                .and_then(|s| s.price_venue.as_deref())
+                == Some("binance")
             && matches!(
                 source.program.recipe.price,
                 Some(crate::learning::PriceModel::Ensemble { .. })
             )
         {
-            self.prices = Some(feed::klines::Watch::new(&source.bundle.index)?);
+            self.prices = Some(feed::klines::Watch::new(&self.market)?);
         }
         if let Some(prices) = &self.prices {
             prices.advance(&mut self.state.market, until).await;
         }
+        if self.reset
+            || self.market.venue != source.bundle.index.venue
+            || !feed::native(&self.market.venue, self.market.interval)
+        {
+            let st = &mut self.state;
+            let c = &source.program;
+            let begin = if self.changes.ready { last } else { until };
+            feed::auxiliary(&self.market, c, &mut st.market, begin, until, true).await?;
+            if !self.changes.ready {
+                source.bundle.models(c, &mut st.market, until)?;
+                if until > last {
+                    st.gaps.push([last, until]);
+                }
+            }
+            let p = c.recipe.compile(&c.plan, m.lot_size, m.tick_size, step)?;
+            st.recent = Default::default();
+            st.cursor.resume_after_gap(&p)?;
+            st.cursor
+                .prime(&p, &st.market.five, until, &mut st.recent)?;
+            st.cursor.refresh(&p, &st.market.sources(), until)?;
+            self.changes = Changes::seed(&st.cursor, c.recipe.price.is_some(), st.recent.clone());
+            return Ok(());
+        }
         let batch = if until - from <= 300 {
             feed::settled(
-                &source.bundle.index,
+                &self.market,
                 &source.program,
                 &mut self.state.market,
                 from,
                 until,
+                None,
             )
             .await?
         } else {
             feed::gather(
-                &source.bundle.index,
+                &self.market,
                 &source.program,
                 &mut self.state.market,
                 from,
@@ -205,20 +306,16 @@ impl Live {
         );
         Ok(())
     }
-    pub async fn arm(&mut self, until: i64) -> Result<Flow> {
+    pub async fn arm(&mut self, until: i64, mark: f64) -> Result<f64> {
         self.warm(until).await?;
-        let c = &self.source.program;
-        let cfg = &c.profile.execution_modules;
-        let step = i64::from(cfg.context.interval);
-        let rows = feed::prior(
-            &self.source.bundle.index,
-            until,
-            step,
-            i64::from(cfg.allocation.lookback_secs),
-        )
-        .await?;
-        let prior: VecDeque<_> = rows.into_iter().map(|b| [b.ts as f64, b.close]).collect();
-        Flow::new(&Decisions::new(cfg)?, until, self.state.cursor.mark, prior)
+        if self.reset
+            || self.market.venue != self.source.bundle.index.venue
+            || !feed::native(&self.market.venue, self.market.interval)
+        {
+            ensure!(mark.is_finite() && mark > 0., "启动时缺少标记价格");
+            self.state.cursor.mark = mark;
+        }
+        Ok(self.state.cursor.mark)
     }
     /// Compile once per active graph. The cursor and rolling lookbacks
     /// remain mutable, the plan and model parameters are borrowed read-only.
@@ -228,6 +325,7 @@ impl Live {
         ensure!(self.changes.ready, "实时信号尚未预热");
         Ok(Clock {
             source: &self.source,
+            market: &self.market,
             state: &mut self.state,
             changes: &mut self.changes,
             prices: self.prices.as_ref(),
@@ -240,6 +338,7 @@ impl Live {
 }
 pub(crate) struct Clock<'a> {
     source: &'a Source,
+    market: &'a Index,
     state: &'a mut State,
     changes: &'a mut Changes,
     prices: Option<&'a feed::klines::Watch>,
@@ -253,7 +352,8 @@ impl Clock<'_> {
     pub fn evidence(&self) -> Value {
         let cur = &self.state.cursor;
         json!({"source":"projection","as_of":cur.last,"progress":cur.progress,
-            "recent":self.changes.recent,"gaps":self.state.gaps,
+            "recent":self.changes.recent,"gaps":self.state.gaps,"signal_exchange":self.market.venue,
+            "references":cur.references().map(|p|json!({"id":p.order.pulse.at,"at":p.start,"side":p.order.side,"stop":p.stop})).collect::<Vec<_>>(),
             "reference":cur.current.as_ref().map(|p|json!({"id":p.order.pulse.at,"at":p.start,"side":p.order.side,"stop":p.stop}))})
     }
 
@@ -299,7 +399,7 @@ impl Clock<'_> {
     pub fn opened(&self) -> bool {
         self.first.is_some()
     }
-    pub async fn close(&mut self) -> Result<Close> {
+    pub(in crate::workbench) async fn close(&mut self, observed: Window) -> Result<Close> {
         let start = self.last();
         let c = &self.source.program;
         let cfg = &c.profile.execution_modules.context;
@@ -309,25 +409,37 @@ impl Clock<'_> {
         if let Some(prices) = self.prices {
             prices.advance(&mut self.state.market, end).await;
         }
+        let native = feed::native(&self.market.venue, self.market.interval);
         let batch = feed::settled(
-            &self.source.bundle.index,
+            self.market,
             c,
             &mut self.state.market,
             start,
             end,
+            (!native).then_some(observed.bar),
         )
         .await?;
         ensure!(
-            batch.start == start && batch.bars.len() == 1 && batch.marks.len() == 2,
+            batch.start == start && batch.bars.len() == 1,
             "实时采样不允许跳过行情缺口"
         );
         let mut bar = batch.bars[0];
-        let mark = batch.marks[1];
+        observed.reconcile(&self.market.venue, cfg.tick_size, &mut bar)?;
+        let mark = if native {
+            ensure!(
+                batch.marks.len() == 2 && batch.marks[1].ts == end,
+                "标记价格未落在采样末尾"
+            );
+            batch.marks[1].close
+        } else {
+            bar.mark.context("逐笔窗口缺少标记价格")?
+        };
         ensure!(
-            bar.ts == end && mark.ts == end && (bar.open - open).abs() < cfg.tick_size * 0.5,
-            "逐笔首价与已发布开盘价不一致，不能继续推断信号"
+            bar.ts == end
+                && observed.first == first
+                && (bar.open - open).abs() < cfg.tick_size * 0.5,
+            "信号与逐笔窗口的首笔成交不一致"
         );
-
         let src = self.state.market.sources();
         let cursor = &mut self.state.cursor;
         let mut funding = None;
@@ -336,13 +448,13 @@ impl Clock<'_> {
                 at == end && funding.is_none(),
                 "资金费结算时点与标记价格未对齐"
             );
-            let value = cursor.funding + rate * mark.close;
+            let value = cursor.funding + rate * mark;
             funding = Some(value - cursor.funding);
             cursor.fund(&self.pipeline, at as f64, value);
         }
         let sink = &mut *self.changes;
-        cursor.mark(&self.pipeline, end as f64, mark.close, sink)?;
-        bar.mark = Some(mark.close);
+        cursor.mark(&self.pipeline, end as f64, mark, sink)?;
+        bar.mark = Some(mark);
         let candle = if end % 300 == 0 {
             Some(*src.candles.last().context("主周期尚未收盘")?)
         } else {

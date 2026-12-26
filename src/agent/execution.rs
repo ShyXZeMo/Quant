@@ -28,6 +28,9 @@ pub(super) struct Launch {
     symbol: String,
     /// 本地模拟允许 sample 或 public，交易所只允许 public。
     source: String,
+    /// 默认 account 跟随每个执行账户。仅在明确指定实时信号使用策略原始市场时选择 strategy。
+    #[serde(default)]
+    signal_source: crate::workbench::replay::SignalSource,
     /// 基础 K 线。秒数不影响盘中成交推送频率。
     sample_seconds: u32,
     /// 公开成交盘中策略评估间隔。默认 200，用户明确要求才设为 20 毫秒。收盘策略忽略此项。
@@ -130,6 +133,7 @@ async fn launch(ctx: &Context<'_>, q: Launch, environment: &str) -> Result<Reply
         sample_seconds: q.sample_seconds,
         evaluation_ms: q.evaluation_ms,
         source: q.source,
+        signal_source: q.signal_source,
     };
     let run = direct.clone().resolve(ctx.db, ctx.access()).await?;
     let (plan, sim) = run.execution()?;
@@ -169,8 +173,13 @@ async fn launch(ctx: &Context<'_>, q: Launch, environment: &str) -> Result<Reply
             } else {
                 String::new()
             };
+            let signals = if variant.signal_version.is_some() {
+                format!("，信号行情 {}", variant.signal_exchange())
+            } else {
+                String::new()
+            };
             lines.push(format!(
-                "{}\n分配 {} USDT，{} 倍杠杆，名义上限 {} USDT{fixed}{margin}",
+                "{}\n分配 {} USDT，{} 倍杠杆，名义上限 {} USDT{fixed}{margin}{signals}",
                 label(&a),
                 s.capital,
                 p.strategy.leverage,

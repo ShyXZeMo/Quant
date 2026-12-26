@@ -65,7 +65,7 @@ const StrategyComponents=(()=>{
     if(!editable)return null;
     if(p&&modulesOn())return "精细撮合使用自己的成交假设，请先切回基础执行或关闭精细撮合。";
     if(p&&!sources().some(s=>s.id===p.dataset))return "本工作区尚未启用所选的行情数据源。";
-    if(p&&factorEdit&&(p.context.contract!==factorEdit.contract||factorEdit.hedge||!factorEdit.first))return "精细撮合需要同一合约、单向持仓、每周期首个信号。";
+    if(p&&factorEdit&&(p.context.contract!==factorEdit.contract||!factorEdit.first))return "精细撮合需要同一合约和每周期首个信号。";
     if(p&&factorEdit&&(factorEdit.execution||(factorEdit.confirm_samples??1)!==1))return "精细撮合只接受单次采样确认，请先移除基础执行的额外确认与分仓设置。";
     if(p&&factorEdit&&factorEdit.timing==="close"&&!p.sample_closes)return "收盘型策略请启用主周期收盘评估。";
     if(p&&factorEdit?.risk?.wick?.trim()&&factorEdit.risk.wick.trim()!=="0")return "请在数据输入中将异常影线条件设为 0，或改用常规撮合。";
@@ -156,9 +156,12 @@ const StrategyComponents=(()=>{
     const rename=s=>[s.id,QuantDesk.platform(s.venue),s.symbol,s.interval+" 秒"].join(" · ");
     if(!p&&!compatible.length)return;
     slots.data.append(panel("binding","精细撮合数据源",source?rename(source):"使用本工作区的原始行情和价格模型",()=>[
-      grid(choice(p,"dataset","本机数据源",list.map(s=>[s.id,rename(s)]),id=>{
-        const selected=list.find(s=>s.id===id);
-        Object.assign(p.context,{venue:selected.venue,contract:selected.symbol,interval:selected.interval});refresh("binding");
+      grid(choice(p,"dataset","历史行情与模型",compatible.map(s=>[s.id,rename(s)]),id=>{
+        const selected=instrumentSource(list.find(s=>s.id===id));
+        const grid=selected.lot_size&&selected.tick_size?{lot_size:selected.lot_size,tick_size:selected.tick_size}:{};
+        Object.assign(p.context,{venue:selected.venue,contract:selected.symbol,interval:selected.interval},grid);
+        if(!selected.refresh)p.auto_update=false;
+        refresh("binding");
       })),
       source?note(date(source.start)+" 至 "+date(source.until)+" UTC · 信号按策略自动生成"):note("数据源不可用",true)
     ],!!p,on=>{p=on?ComponentExecution.create(instrumentSource(compatible[0]),factorEdit||base):null;}));
@@ -240,7 +243,7 @@ const StrategyComponents=(()=>{
     exit.append(panel("protection","持仓保护规则",c.protection.length?c.protection.length+" 条规则":"按净收益、持仓时间或模型估计减仓和平仓",()=>[
       memory(c),ruleBlock("protection","保护动作",c.protection,[...path,...(c.memory||[])],["close","reduce",...(c.ladder?["advance"]:[]),...(c.memory||[])])
     ]));
-    if(p)ComponentExecution.render(ui,slots,p,c,source,measures);
+    if(p)ComponentExecution.render(ui,slots,p,c,source,measures,factorEdit);
     ComponentLibrary.index(slots.reuse,c,p);
     metadata(state.profiles?.component_status?.[state.draft?.id],slots.verify);
     sync();

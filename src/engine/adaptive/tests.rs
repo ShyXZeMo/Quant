@@ -30,6 +30,7 @@ async fn example(step: u32) -> Result<Job> {
         sample_seconds: step,
         rolling_snapshot: false,
         signal_version: None,
+        signal_source: Default::default(),
         evaluation_ms: None,
     };
     let source = Source::Sample;
@@ -134,7 +135,9 @@ async fn missing_or_invalid_reference_cannot_trade() -> Result<()> {
     let mut clock = Clock::default();
     for &b in bars {
         assert_eq!(
-            clock.decide(&job, b, Some(Side::Long), true, true)?.side,
+            clock
+                .decide(&job, b, Some(Side::Long), [true; 2], true)?
+                .side,
             None
         );
     }
@@ -175,7 +178,7 @@ async fn wide_candle_waits_then_confirms_direction_or_expires() -> Result<()> {
             ..b
         },
         Some(Side::Long),
-        true,
+        [true; 2],
         true,
     )?;
     assert!(first.alert && first.waiting.is_some() && first.intent.is_none());
@@ -188,7 +191,7 @@ async fn wide_candle_waits_then_confirms_direction_or_expires() -> Result<()> {
             ..b
         },
         None,
-        true,
+        [true; 2],
         true,
     )?;
     assert!(second.confirmed);
@@ -202,7 +205,7 @@ async fn wide_candle_waits_then_confirms_direction_or_expires() -> Result<()> {
             ..b
         },
         None,
-        true,
+        [true; 2],
         true,
     )?;
     assert!(late.intent.is_none() && expired.waiting.is_none());
@@ -338,6 +341,76 @@ async fn both_sides_anchor_at_pilot_fill_and_preserve_levels_on_add() -> Result<
         p.increase(&job, &order, &receipt);
         assert_ne!(p.avg, 100.);
         assert_eq!((p.stop, p.target), (Some(stop), Some(take)));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn hedged_confirmation_can_enter_the_free_side_without_replacing_held_protection()
+-> Result<()> {
+    let mut job = example(300).await?;
+    job.strategy.hedge = true;
+    job.strategy.risk.exit_on_opposite = false;
+    let cfg = job.strategy.stages.adaptive.as_mut().unwrap();
+    cfg.filter = DirectionFilter::Raw;
+    cfg.pullback = false;
+    cfg.scale = false;
+    job.data.cross.clear();
+    job.compile()?;
+    job.data.interval_secs = 10;
+    let b = Bar {
+        ts: 9010,
+        open: 100.,
+        high: 101.,
+        low: 99.,
+        close: 100.,
+        ..Default::default()
+    };
+    for side in Side::BOTH {
+        let mut free = [false; 2];
+        free[side.index()] = true;
+        let mut clock = Clock {
+            closed: vec![b; 15].into(),
+            ..Default::default()
+        };
+        let impulse = clock.decide(
+            &job,
+            Bar {
+                high: 103.,
+                low: 97.,
+                ..b
+            },
+            Some(side),
+            free,
+            true,
+        )?;
+        assert!(impulse.waiting.is_some());
+        let mut saved: Clock = serde_json::from_slice(&serde_json::to_vec(&clock)?)?;
+        let next = saved.decide(
+            &job,
+            Bar {
+                ts: 9020,
+                close: 100. + side.sign() * 0.51,
+                ..b
+            },
+            Some(side.other()),
+            free,
+            true,
+        )?;
+        assert!(next.confirmed && next.intent.is_some());
+        assert_eq!(next.side, Some(side));
+        let rejected = clock.decide(
+            &job,
+            Bar {
+                ts: 9020,
+                close: 100. - side.sign() * 0.51,
+                ..b
+            },
+            None,
+            free,
+            true,
+        )?;
+        assert!(rejected.intent.is_none() && rejected.side.is_none());
     }
     Ok(())
 }

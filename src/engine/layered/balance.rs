@@ -94,14 +94,20 @@ impl Balance {
         let dir = basket.dir();
         let units = x.change.unsigned_abs() as f64 * d.lot;
         let price = x.value / units;
-        let liquidated = order.reason == Reason::Maintenance;
+        // In a shared account the first liquidated leg settles at the mark.
+        // The last one exhausts the remaining account cash exactly once.
+        let exhausted = if order.reason == Reason::Maintenance {
+            d.room.map_or(Some(0.), |room| room.liquidation_cash)
+        } else {
+            None
+        };
         let old = if basket.bought == 0 {
             0.
         } else {
             basket.value / (basket.bought as f64 * d.lot)
         };
-        let realized = if liquidated {
-            -self.point(x.at, price, price, old).cash
+        let realized = if let Some(cash) = exhausted {
+            cash - self.point(x.at, price, price, old).cash
         } else if x.change < 0 {
             dir * (price - old) * units
         } else {
@@ -123,8 +129,8 @@ impl Balance {
         let direction = if x.change > 0 { dir } else { -dir };
         self.cash -= direction * x.value + x.fee;
         self.lots = basket.open() * i64::from(basket.reference.entry.side);
-        if liquidated {
-            self.cash = 0.;
+        if let Some(cash) = exhausted {
+            self.cash = cash;
         }
         let healthy = self.check(x.at, x.mark, basis);
         let point = self.point(x.at, x.mark, price, basis);

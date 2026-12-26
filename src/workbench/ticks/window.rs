@@ -1,0 +1,177 @@
+//! Closed windows from verified exchange prints. A background observation
+//! and an account session use the very same first trade and close rules.
+use super::{Bar, Duration, Instrument, Print, Result, ensure, time::timeout};
+use anyhow::Context;
+/// At activation we must see a print on each side of the start boundary.
+/// A successor is held for the next window, never used to price this one.
+pub(in crate::workbench) struct Stream {
+    pub raw: super::Raw,
+    pub next: Option<Print>,
+    pub first: Option<f64>,
+    bar: Option<Bar>,
+    previous: Option<f64>,
+}
+impl Stream {
+    pub async fn subscribe(inst: &Instrument, step: u32) -> Result<Self> {
+        Self::from_raw(super::raw(inst, step)?).await
+    }
+    pub(super) async fn from_raw(mut raw: super::Raw) -> Result<Self> {
+        let first = timeout(Duration::from_secs(35), raw.recv())
+            .await
+            .context("实时逐笔连接超时")??;
+        Ok(Self {
+            raw,
+            next: Some(first),
+            first: None,
+            bar: None,
+            previous: None,
+        })
+    }
+    pub async fn align(&mut self, start: i64) -> Result<(f64, f64)> {
+        let boundary = start * 1000;
+        let mut last = None;
+        // Drain both broadcasts during a long pre-activation interval.
+        // Only the final print before the boundary seeds the new session.
+        while self.next.is_none_or(|p| p.ms < boundary) {
+            if let Some(p) = self.next.take() {
+                last = Some(p);
+            }
+            // Mark updates can be much more frequent than trades.
+            self.raw.marks_through(boundary - 1)?;
+            self.next = self.raw.poll(Duration::from_secs(1)).await?;
+        }
+        let lag = boundary + super::CLOSE_LAG_MS - chrono::Utc::now().timestamp_millis();
+        if lag > 0 {
+            tokio::time::sleep(Duration::from_millis(lag as u64)).await;
+        }
+        self.raw.marks_through(boundary - 1)?;
+        let mark = self.raw.check_mark(boundary)?.price;
+        let price = last.context("启动边界前无成交")?.price;
+        self.previous = Some(price);
+        Ok((price, mark))
+    }
+    pub async fn read(&mut self) -> Result<()> {
+        if self.next.is_none() {
+            self.next = self.raw.poll(Duration::from_millis(150)).await?;
+        }
+        Ok(())
+    }
+    pub fn push(&mut self, p: Print, end: i64) -> Result<()> {
+        ensure!(p.ms < end * 1000, "下一周期成交不能计入本次收盘");
+        let bar = Bar {
+            ts: end,
+            open: p.price,
+            high: p.price,
+            low: p.price,
+            close: p.price,
+            volume: p.volume,
+            ..Default::default()
+        };
+        if let Some(prev) = &mut self.bar {
+            prev.extend(bar);
+        } else {
+            self.first = Some(p.ms as f64 / 1000.);
+            self.bar = Some(bar);
+        }
+        Ok(())
+    }
+    pub fn close(&mut self, end: i64) -> Result<Window> {
+        let first = self.first.take().context("采样期间没有收到真实首笔成交")?;
+        let mut bar = self.bar.take().context("逐笔窗口未覆盖当前周期")?;
+        ensure!(
+            bar.ts == end && self.next.is_some_and(|p| p.ms >= end * 1000),
+            "本期缺少下一笔成交的时间证明"
+        );
+        bar.mark = Some(self.raw.check_mark(end * 1000)?.price);
+        let previous = self
+            .previous
+            .replace(bar.close)
+            .context("缺少上期末笔成交")?;
+        Ok(Window {
+            bar,
+            first,
+            previous,
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::workbench) struct Window {
+    pub bar: Bar,
+    pub first: f64,
+    previous: f64,
+}
+
+impl Window {
+    /// Bitget can publish a continuous candle starting at the previous
+    /// close. Verify the full price envelope before accepting this convention.
+    /// The order clock always sees the first actual transaction.
+    pub fn reconcile(&self, venue: &str, tick: f64, published: &mut Bar) -> Result<()> {
+        let same = |a: f64, b: f64| (a - b).abs() < tick * 0.5;
+        let prints = self.bar;
+        ensure!(published.ts == prints.ts, "逐笔窗口与已发布行情时间不一致");
+        if same(published.open, prints.open) {
+            return Ok(());
+        }
+        ensure!(
+            venue == "bitget"
+                && same(published.open, self.previous)
+                && same(published.close, prints.close)
+                && same(published.high, prints.high.max(self.previous))
+                && same(published.low, prints.low.min(self.previous)),
+            "逐笔首价与已发布开盘价不一致，不能继续推断信号"
+        );
+        published.open = prints.open;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn bitget_carry_open_requires_prior_and_verified_extrema() -> Result<()> {
+        let w = Window {
+            bar: Bar {
+                ts: 120,
+                open: 99.,
+                high: 99.5,
+                low: 96.,
+                close: 98.,
+                ..Default::default()
+            },
+            first: 61.5,
+            previous: 100.,
+        };
+        let full = Bar {
+            open: 100.,
+            high: 100.,
+            ..w.bar
+        };
+        let mut checked = full;
+        w.reconcile("bitget", 0.01, &mut checked)?;
+        assert_eq!(checked.open, w.bar.open);
+        assert_eq!(checked.close, full.close);
+        assert!(w.reconcile("gate", 0.01, &mut checked).is_ok());
+        for venue in ["gate", "okx", "binance"] {
+            let mut other = full;
+            assert!(w.reconcile(venue, 0.01, &mut other).is_err());
+        }
+        for mut bad in [
+            Bar { ts: 180, ..full },
+            Bar { open: 99.6, ..full },
+            Bar {
+                close: 98.1,
+                ..full
+            },
+            Bar {
+                high: 100.1,
+                ..full
+            },
+            Bar { low: 95.9, ..full },
+        ] {
+            assert!(w.reconcile("bitget", 0.01, &mut bad).is_err());
+        }
+        Ok(())
+    }
+}

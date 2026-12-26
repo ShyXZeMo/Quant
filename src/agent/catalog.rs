@@ -31,6 +31,18 @@ pub(super) fn symbol(p: &Value) -> &str {
         .or_else(|| p["execution_modules"]["context"]["contract"].as_str())
         .unwrap_or("ETH_USDT")
 }
+const LINKED_MODE: &str = "/execution_modules/context/hedge";
+const LINKED_SHARE: &str = "/execution_modules/context/long_pct";
+
+fn linked_mode(p: &Value) -> Option<bool> {
+    let context = p.pointer("/execution_modules/context")?;
+    Some(
+        context["hedge"]
+            .as_bool()
+            .unwrap_or_else(|| context["long_pct"].is_number()),
+    )
+}
+
 fn brief(p: &Value) -> Value {
     let rules = &p["rules"];
     let kind = if crate::workbench::calibrated::selected(p) {
@@ -44,7 +56,12 @@ fn brief(p: &Value) -> Value {
     } else {
         "score"
     };
-    json!({"id":p["id"],"name":p["name"],"kind":kind,"symbol":symbol(p),"minutes":rules["minutes"],"hedge":rules["hedge"]})
+    let hedge = if kind == "staged" {
+        linked_mode(p)
+    } else {
+        rules["hedge"].as_bool()
+    };
+    json!({"id":p["id"],"name":p["name"],"kind":kind,"symbol":symbol(p),"minutes":rules["minutes"],"hedge":hedge})
 }
 pub(super) async fn list(ctx: &Context<'_>, q: Search) -> Result<Value> {
     let c = Catalog::load(ctx.db, ctx.access(), None).await?;
@@ -177,6 +194,8 @@ fn optional_module(path: &str) -> bool {
             | "/execution_modules"
             | "/execution_modules/allocation/deep_pullback"
             | "/execution_modules/sizing"
+            | LINKED_MODE
+            | LINKED_SHARE
             | "/components"
             | "/components/screen"
             | "/components/screen/direction"
@@ -269,6 +288,25 @@ pub(super) fn edit(base: &Value, changes: &Changes) -> Result<Value> {
             .with_context(|| format!("策略字段不存在 {path}"))?;
         *field = value.clone();
     }
+    // The linked executor owns position mode. Mirror a single requested change
+    // in the factor settings so detaching it later preserves the chosen mode.
+    if p["rules"].is_object() && p["execution_modules"]["context"].is_object() {
+        let edited = [LINKED_MODE, LINKED_SHARE, "/execution_modules"]
+            .iter()
+            .any(|key| changes.contains_key(*key));
+        if let Some(mode) = changes.get("/rules/hedge") {
+            ensure!(mode.is_boolean(), "持仓模式必须是布尔值");
+            if !edited {
+                update_module(&mut p, LINKED_MODE, mode)?;
+            }
+            ensure!(
+                linked_mode(&p) == mode.as_bool(),
+                "持仓方式与联动分仓冲突，请同步调整"
+            );
+        } else if edited {
+            p["rules"]["hedge"] = json!(linked_mode(&p));
+        }
+    }
     ensure!(serde_json::to_vec(&p)?.len() <= 262144, "策略超过 256 KiB");
     Ok(p)
 }
@@ -284,7 +322,7 @@ pub(super) struct Draft {
     /// 要保存的新 ID，省略时只可校验。更新原 ID 还需显式指定 replace。
     target_id: Option<String>,
     name: Option<String>,
-    /// 策略字段的 JSON Pointer。可增删 /rules/scores/direction、/rules/allocation、/rules/reductions、/components 等可选模块，传 null 移除。/margin_mode 为 isolated 或 crossed。变更交易所设置须在网页确认。
+    /// 策略字段的 JSON Pointer。可增删 /rules/scores/direction、/rules/allocation、/rules/reductions、/components 等可选模块，传 null 移除。/rules/hedge 为 true 时多空共用剩余额度，联动分仓设固定比例可选 /execution_modules/context/long_pct。/margin_mode 为 isolated 或 crossed。变更交易所设置须在网页确认。
     #[serde(default)]
     changes: Changes,
     #[serde(default)]
@@ -443,6 +481,30 @@ pub(super) async fn save_indicator(ctx: &Context<'_>, q: Indicator) -> Result<Va
 #[cfg(test)]
 mod composition_tests {
     use super::*;
+    #[test]
+    fn linked_modes_follow_the_same_budget_choice_in_edits_and_previews() -> Result<()> {
+        let catalog = Catalog::default();
+        let base = catalog.editable(catalog.find("ETH-A1").unwrap().clone())?;
+        for key in [LINKED_MODE, "/rules/hedge"] {
+            let shared = edit(&base, &Changes::from([(key.into(), json!(true))]))?;
+            profile::validate(&shared)?;
+            assert_eq!(brief(&shared)["hedge"], true);
+            assert_eq!(shared["rules"]["hedge"], true);
+            assert!(shared.pointer(LINKED_SHARE).is_none());
+        }
+        let split = edit(&base, &Changes::from([(LINKED_SHARE.into(), json!(40))]))?;
+        profile::validate(&split)?;
+        assert_eq!(brief(&split)["hedge"], true);
+        let single = edit(&split, &Changes::from([(LINKED_SHARE.into(), Value::Null)]))?;
+        profile::validate(&single)?;
+        assert_eq!(brief(&single)["hedge"], false);
+        let conflict = Changes::from([
+            (LINKED_MODE.into(), json!(true)),
+            ("/rules/hedge".into(), json!(false)),
+        ]);
+        assert!(edit(&base, &conflict).is_err());
+        Ok(())
+    }
     #[test]
     fn add_and_remove_optional_modules_without_creating_unrecognized_paths() -> Result<()> {
         let base = Catalog::default().find("A3-1").unwrap().clone();

@@ -69,25 +69,28 @@ fn instructions(path: &Path, expected: &str, cfg: &Policy) -> Result<Vec<Instruc
     let bytes = checked(path, 64 * 1024 * 1024, expected)?;
     let rows: Vec<Instruction> = decode(&bytes)?;
     let mut ids = BTreeSet::new();
-    let mut prior = cfg.calibrated.start as f64;
-    let mut last = None;
-    for (index, row) in rows.iter().enumerate() {
+    let mut through = [cfg.calibrated.start as f64; 2];
+    let mut last = [None; 2];
+    let mut visible = cfg.calibrated.start as f64;
+    for row in &rows {
         row.entry.validate(cfg)?;
         let e = &row.entry;
+        let side = usize::from(cfg.hedge && e.side < 0);
         ensure!(
             ids.insert(e.id)
-                && e.at >= prior
-                && last.is_none_or(|t| e.at > t)
+                && e.at >= through[side]
+                && row.stop_at >= visible
+                && last[side].is_none_or(|t| e.at > t)
                 && (1e-12..=1e12).contains(&row.stop)
                 && row.stop_at >= e.at
                 && row.stop_at < cfg.calibrated.until as f64
                 && (1..=1_000_000_000_000i64).contains(&row.units)
-                && row.releases.len() <= 256
-                && (!row.unfinished || index + 1 == rows.len()),
+                && row.releases.len() <= 256,
             "校准信号重复、重叠或缺少退出事件"
         );
-        last = Some(e.at);
-        prior = row.stop_at;
+        last[side] = Some(e.at);
+        visible = row.stop_at;
+        let mut prior = row.stop_at;
         let mut amount = 0;
         for r in &row.releases {
             ensure!(
@@ -100,6 +103,7 @@ fn instructions(path: &Path, expected: &str, cfg: &Policy) -> Result<Vec<Instruc
             prior = r.at;
             amount = r.cumulative;
         }
+        through[side] = if row.unfinished { f64::INFINITY } else { prior };
         ensure!(
             (amount < row.units) == row.unfinished,
             "退出事件未结清参考数量或末笔标记不符"

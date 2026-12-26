@@ -464,40 +464,90 @@ async fn bitget_settings_require_a_live_task_even_before_reading() -> Result<()>
 
 #[test]
 fn net_target_is_a_reduce_only_limit_on_both_sides() -> Result<()> {
-    let (i, mut order) = fixture(Venue::Gate);
-    let mode = PositionMode::required(false);
-    let make =
-        |o: &Order, price| Request::net_exit(&i, mode, MarginMode::Isolated, o, "net", price);
-    assert!(make(&order, 100.).is_err());
-    order.action = Action::Close;
-    order.reason = Reason::NetTarget;
-    for (side, level, lots) in [
-        (Side::Long, "100.02", "-0.005"),
-        (Side::Short, "100.01", "0.005"),
-    ] {
-        order.side = side;
-        let req = make(&order, 100.013)?;
-        assert_eq!(req.body["reduce_only"], true);
-        assert_eq!(req.body["price"], level);
-        assert_eq!(req.body["tif"], "ioc");
-        assert_eq!(req.body["size"], lots);
-        assert!(!req.protection);
-        for price in [0., -1., f64::NAN] {
-            assert!(make(&order, price).is_err())
+    for venue in VENUES {
+        let (i, mut order) = fixture(venue);
+        for mode in [PositionMode::Single, PositionMode::Dual] {
+            let dual = mode == PositionMode::Dual;
+            let make = |o: &Order, price| {
+                Request::net_exit(&i, mode, MarginMode::Isolated, o, "net", price)
+            };
+            order.action = Action::Open;
+            assert!(make(&order, 100.).is_err());
+            order.action = Action::Close;
+            order.reason = Reason::NetTarget;
+            for (side, level, leg, action) in [
+                (Side::Long, "100.02", "long", "sell"),
+                (Side::Short, "100.01", "short", "buy"),
+            ] {
+                order.side = side;
+                let req = make(&order, 100.013)?;
+                assert!(!req.protection);
+                let b = req.body;
+                assert_eq!(b[if venue == Venue::Okx { "px" } else { "price" }], level);
+                if venue != Venue::Gate {
+                    assert_eq!(b["side"].as_str().unwrap().to_ascii_lowercase(), action);
+                    assert_eq!(b.get("reduceOnly").is_none(), dual);
+                }
+                match venue {
+                    Venue::Gate => {
+                        assert_eq!(b["reduce_only"], true);
+                        assert_eq!(b["tif"], "ioc");
+                        if dual {
+                            assert_eq!(b["size"], 0);
+                            assert_eq!(b["auto_size"], format!("close_{leg}"));
+                        } else {
+                            assert_eq!(
+                                b["size"],
+                                if side == Side::Long {
+                                    "-0.005"
+                                } else {
+                                    "0.005"
+                                }
+                            );
+                        }
+                    }
+                    Venue::Bitget => {
+                        assert_eq!(b["timeInForce"], "ioc");
+                        assert_eq!(b["orderType"], "limit");
+                        assert_eq!(b["qty"], "0.005");
+                        if dual {
+                            assert_eq!(b["posSide"], leg);
+                        } else {
+                            assert_eq!(b["reduceOnly"], "yes");
+                        }
+                    }
+                    Venue::Okx => {
+                        assert_eq!(b["ordType"], "ioc");
+                        assert_eq!(b["sz"], "0.005");
+                        assert_eq!(b["posSide"], if dual { leg } else { "net" });
+                        if !dual {
+                            assert_eq!(b["reduceOnly"], true);
+                        }
+                    }
+                    Venue::Binance => {
+                        assert_eq!(b["type"], "LIMIT");
+                        assert_eq!(b["timeInForce"], "IOC");
+                        assert_eq!(b["quantity"], "0.005");
+                        assert_eq!(
+                            b["positionSide"],
+                            if dual {
+                                leg.to_uppercase()
+                            } else {
+                                "BOTH".into()
+                            }
+                        );
+                        if !dual {
+                            assert_eq!(b["reduceOnly"], "true");
+                        }
+                    }
+                }
+                for price in [0., -1., f64::NAN] {
+                    assert!(make(&order, price).is_err())
+                }
+            }
         }
     }
-    assert!(
-        Request::net_exit(
-            &i,
-            PositionMode::Dual,
-            MarginMode::Isolated,
-            &order,
-            "net",
-            100.
-        )
-        .is_err()
-    );
-    let (other, _) = fixture(Venue::Binance);
-    assert!(Request::net_exit(&other, mode, MarginMode::Isolated, &order, "net", 100.).is_err());
     Ok(())
 }
+
+mod layered;

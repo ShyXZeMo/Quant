@@ -294,6 +294,13 @@
                   <option value="300">5 分钟 · 全平台</option>
                 </select>
               </label>
+              <label id="batch-signal-row" hidden>
+                信号行情
+                <select id="batch-signal">
+                  <option value="account">跟随执行账户</option>
+                  <option value="strategy">策略原始行情</option>
+                </select>
+              </label>
               <label id="batch-evaluation-row" hidden>
                 盘中评估
                 <select id="batch-evaluation">
@@ -2019,7 +2026,14 @@
                                 持仓方式
                                 <select id="stage-hedge">
                                   <option value="single">单向持仓</option>
-                                  <option value="dual">双向持仓 · 多空独立</option>
+                                  <option value="dual">双向持仓</option>
+                                </select>
+                              </label>
+                              <label id="stage-sharing-wrap" hidden>
+                                多空预算
+                                <select id="stage-sharing">
+                                  <option value="shared">动态共用余额</option>
+                                  <option value="split">固定比例</option>
                                 </select>
                               </label>
                               <label id="stage-long-wrap" hidden>

@@ -5,7 +5,7 @@ use crate::engine::{
     Receipt,
     layered::{
         Decisions,
-        stream::{Flow, Paper},
+        stream::{Paper, Portfolio},
     },
 };
 use anyhow::{Result, ensure};
@@ -38,7 +38,7 @@ impl Book {
 
     /// A price gap with inventory or a pending window is not reproducible
     /// from candles. Never resume exchange risk or silently reset paper cash.
-    pub async fn restore(&self, f: &mut Flow) -> Result<()> {
+    pub async fn restore(&self, f: &mut Portfolio) -> Result<()> {
         let old: Option<(String, String)> =
             sqlx::query_as("SELECT scope,state FROM machine WHERE singleton=1")
                 .fetch_optional(&self.ledger.db)
@@ -50,7 +50,7 @@ impl Book {
             );
             #[derive(serde::Deserialize)]
             struct Snapshot {
-                layered: Flow,
+                layered: Portfolio,
             }
             let mut prior = serde_json::from_str::<Snapshot>(&body)?.layered;
             prior.resume(f)?;
@@ -62,7 +62,7 @@ impl Book {
     pub async fn save(
         &mut self,
         d: &Decisions<'_>,
-        flow: &Flow,
+        portfolio: &Portfolio,
         broker: Option<&Paper>,
         mut latest: Value,
         steps: &[(Bar, Step, Vec<ExternalFill>)],
@@ -71,20 +71,19 @@ impl Book {
             json!({"position":null,"order":null,"cooldown_until":0}),
             json!({"position":null,"order":null,"cooldown_until":0}),
         ];
-        if let Some(a) = &flow.active {
-            let leg = &mut legs[a.reference.side().index()];
-            leg["order"] = json!(flow.pending.as_ref().map(|t| &t.order));
-            if a.open() > 0 {
-                leg["position"] = json!({"opened_at":a.reference.stop_at as i64,"last_add":a.last_fill as i64,
+        let mut allocations = vec![];
+        for flow in portfolio.legs() {
+            if let Some(a) = &flow.active {
+                let leg = &mut legs[a.reference.side().index()];
+                leg["order"] = json!(flow.pending.as_ref().map(|t| &t.order));
+                if a.open() > 0 {
+                    leg["position"] = json!({"opened_at":a.reference.stop_at as i64,"last_add":a.last_fill as i64,
                     "lots":a.open(),"budget":a.plan.lots,"pilot_price":a.pilot_price,"avg":flow.basis(d),
                     "stop":a.reference.stop,"target":a.limit.map(|l|l.level),"adds":a.stage,
                     "fees":flow.balance.fees,"funding":flow.balance.funds});
+                }
             }
-        }
-        latest["ts"] = json!(flow.last_close);
-        latest["price"] = json!(flow.quote);
-        latest["mark"] = json!(flow.mark);
-        latest["allocation"] = flow
+            let allocation= flow
             .active
             .as_ref()
             .map(|a| {
@@ -96,26 +95,41 @@ impl Book {
                 let pullback = next
                     .filter(|_| !a.releasing && a.bought > 0 && a.bought < a.plan.lots)
                     .map(|depth| a.pilot_price * (1. - a.dir() * depth));
-                json!({"stage":a.stage,"lots":a.open(),"budget":a.plan.budget,"planned":a.plan.lots,
+                json!({"side":a.reference.side(),"stage":a.stage,"lots":a.open(),"budget":a.plan.budget,"planned":a.plan.lots,
                 "pullback":pullback,"stop":a.reference.stop,"target":a.limit.map(|p|p.level),
                 "released":a.sold,"wait_until":a.wait.map(|w|w.expires),"tags":a.plan.choices.tags})
             })
             .unwrap_or(Value::Null);
-        latest["matching"] = json!({"pending":flow.pending.as_ref().map(|t|t.order.action),
-            "fills":flow.stats.fills,"fallbacks":broker.map(|b|b.fallbacks)});
-        let point = flow.point(d, flow.last_close as f64);
+            if !allocation.is_null() {
+                allocations.push(allocation);
+            }
+        }
+        let flow = &portfolio.primary;
+        let stats = portfolio.stats();
+        latest["ts"] = json!(flow.last_close);
+        latest["price"] = json!(flow.quote);
+        latest["mark"] = json!(flow.mark);
+        latest["allocation"] = allocations.first().cloned().unwrap_or(Value::Null);
+        latest["allocations"] = json!(allocations);
+        let (used, risk) = portfolio.exposure(d);
+        latest["shared_budget"] =
+            json!({"notional":used,"cap":d.cfg.context.cap,"reserved_risk":risk});
+        let pending = portfolio.pending();
+        latest["matching"] = json!({"pending":pending.first().map(|(_,t)|t.order.action),
+            "orders":pending.iter().map(|(_,t)|&t.order).collect::<Vec<_>>(),"fills":stats.fills,"fallbacks":broker.map(|b|b.fallbacks)});
+        let point = portfolio.point(d, flow.last_close as f64);
         let view = View {
             key: self.key.clone(),
             state: "已同步".into(),
             samples: flow.samples,
             last_ts: Some(flow.last_close),
             cash: point.cash,
-            fills: flow.stats.fills,
-            pending: usize::from(flow.pending.is_some()),
+            fills: stats.fills,
+            pending: pending.len(),
             long_lots: point.long_lots,
             short_lots: point.short_lots,
         };
-        let state = json!({"layered":flow,"broker":broker,"latest":latest,"account":{"legs":legs,"stats":flow.stats}});
+        let state = json!({"layered":portfolio,"broker":broker,"latest":latest,"account":{"legs":legs,"stats":stats}});
         let row = Image {
             scope: &self.scope,
             state: serde_json::to_string(&state)?,

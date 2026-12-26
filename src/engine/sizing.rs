@@ -140,8 +140,27 @@ impl Inputs<'_> {
                 }
                 let open_risk = ((p.avg - protection) * side.sign()).max(0.) + 0.0065 * p.avg;
                 let spent = open_risk * p.lots as f64 * unit + p.funding.max(0.);
-                let max_loss =
-                    ((budget - spent) / ((distance + 0.009 * above) * unit)).floor() as i64;
+                let mut left = budget - spent;
+                // A linked shared plan also reserves the peer's stop loss
+                // and every increase still awaiting a fill. Fixed splits
+                // retain their original independent per-leg budget.
+                if job.strategy.hedge && job.strategy.risk.long_share_pct.is_none() {
+                    let peer = &account.legs[side.other().index()];
+                    let sign = side.other().sign();
+                    if let Some(p) = &peer.position {
+                        let per_unit = ((p.avg - p.stop?) * sign).max(0.) + 0.0065 * p.avg;
+                        left -= per_unit * p.lots as f64 * unit + p.funding.max(0.);
+                    }
+                    if let Some(o) = peer.order.as_ref().filter(|o| o.action.increase()) {
+                        let stop =
+                            peer.position.as_ref().and_then(|p| p.stop).or_else(|| {
+                                o.stop_pct.map(|pct| price * (1. - sign * pct / 100.))
+                            })?;
+                        let per_unit = ((price - stop) * sign).max(0.) + 0.009 * above;
+                        left -= per_unit * o.remaining() as f64 * unit;
+                    }
+                }
+                let max_loss = (left / ((distance + 0.009 * above) * unit)).floor() as i64;
                 let remaining = (p.budget - p.lots) as f64 * p.avg;
                 chunk = chunk.min(max_loss).min((remaining / above).floor() as i64);
             }
@@ -226,7 +245,7 @@ pub(crate) fn preview(job: &Job, plan: &Plan) -> anyhow::Result<serde_json::Valu
     let mut flow = None;
     for &bar in &job.data.bars {
         if let Some(clock) = engine.adaptive.as_mut() {
-            flow = Some(clock.decide(job, bar, None, true, false)?);
+            flow = Some(clock.decide(job, bar, None, [true; 2], false)?);
         }
         (state, ready) = engine.observe(job, plan, bar, job.simulation.capital);
     }

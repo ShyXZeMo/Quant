@@ -1,6 +1,6 @@
 //! One causal decision stream. The learner can publish an admission or one
 //! cumulative release, never the rest of a trade. Brokers supply receipts.
-//! A pending intent occupies no capital and cannot unlock the next tranche.
+//! An increase reserves shared headroom but changes inventory only on receipt.
 use super::{
     Decisions,
     balance::{Balance, Execution},
@@ -11,12 +11,24 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 mod paper;
-pub(crate) use paper::Paper;
+mod portfolio;
+pub(crate) use paper::{Paper, Trade};
+pub(crate) use portfolio::Portfolio;
+pub(super) use portfolio::Room;
 
 #[derive(Clone, Debug)]
 pub(crate) enum Edge {
     Admit(Reference),
     Release { id: i64, at: f64, cumulative: i64 },
+}
+
+impl Edge {
+    pub(crate) fn visible(&self) -> f64 {
+        match self {
+            Self::Admit(r) => r.stop_at,
+            Self::Release { at, .. } => *at,
+        }
+    }
 }
 
 /// "requested" is the decision clock, "visible" is the earliest time all
@@ -27,6 +39,21 @@ pub(crate) struct Ticket {
     pub requested: f64,
     pub visible: f64,
     pub limit: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reserve: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risk: Option<f64>,
+}
+
+/// A broker may return this only for an observable, fully covered intent.
+/// Both adapters hand the same contract to the account machine.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Report {
+    pub order_id: u64,
+    pub at: f64,
+    pub value: f64,
+    pub fee: f64,
+    pub observed: Option<f64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -169,6 +196,8 @@ impl Flow {
             requested,
             visible: at,
             limit,
+            reserve: d.room.map(|s| s.limit),
+            risk: d.room.map(|s| s.entry_risk),
         });
         let mut step = self.step(d, at);
         step.orders.push(order);
@@ -278,14 +307,15 @@ impl Flow {
 
     fn admit(&mut self, d: &Decisions<'_>, at: f64, r: Reference) -> Result<Step> {
         let before = self.balance.cash;
+        let equity = d.room.map_or(before, |s| s.equity);
         let submit = r.entry.at.max(self.last_receipt);
-        let plan = match self.history.plan(d, &r.entry, submit, before)? {
+        let plan = match self.history.plan(d, &r.entry, submit, equity)? {
             Ok(p) => p,
             Err(reason) => {
-                return Ok(self.signal(d, at, r.entry.signal(at, before, None, Some(reason))));
+                return Ok(self.signal(d, at, r.entry.signal(at, equity, None, Some(reason))));
             }
         };
-        let signal = r.entry.signal(at, before, Some(&plan), None);
+        let signal = r.entry.signal(at, equity, Some(&plan), None);
         self.balance.start();
         let size = plan.first;
         self.active = Some(Basket::new(r, plan, before));
@@ -355,8 +385,27 @@ impl Flow {
         self.mark = mark;
         let healthy = self.balance.check(at, mark, self.basis(d));
         self.update_stats();
-        if !healthy && self.balance.lots != 0 {
+        if d.room.map_or(!healthy, |s| !s.healthy) {
+            // A liquidation ends this session. Never drain a queued signal
+            // or leave the opposite leg's unfilled increase live.
+            self.next = None;
+            self.releases.clear();
+            if self
+                .pending
+                .as_ref()
+                .is_some_and(|t| t.order.reason == Reason::Maintenance)
+            {
+                return Ok(None);
+            }
             let cancelled = self.pending.take();
+            if self.balance.lots == 0 {
+                self.active = None;
+                return Ok(cancelled.map(|t| {
+                    let mut s = self.step(d, at);
+                    s.cancelled.push(t.order.id);
+                    s
+                }));
+            }
             let mut step = self.issue(
                 d,
                 at,
@@ -372,6 +421,7 @@ impl Flow {
     }
     /// Funding precedes the mark at the same timestamp. Reference reductions
     /// precede new risk, including when a release rounds down to zero lots.
+    #[cfg(test)]
     pub fn close(
         &mut self,
         d: &Decisions<'_>,
@@ -396,6 +446,30 @@ impl Flow {
         funding: Option<(f64, f64)>,
         edges: Vec<Edge>,
     ) -> Result<Vec<Step>> {
+        let prev = self.last_close as f64;
+        self.observe(d, bar, mark, funding)?;
+        let at = bar[0];
+        let mut steps = Vec::new();
+        if let Some(step) = self.marked(d, at, mark)? {
+            return Ok(vec![step]);
+        }
+        for edge in edges {
+            ensure!(edge.visible() <= at, "参照信号晚于可见采样");
+            steps.extend(self.edge(d, at, edge)?);
+        }
+        self.evaluate(d, bar, mark, funding.map(|v| v.0), prev, &mut steps)?;
+        if steps.is_empty() {
+            steps.push(self.step(d, at));
+        }
+        Ok(steps)
+    }
+    fn observe(
+        &mut self,
+        d: &Decisions<'_>,
+        bar: [f64; 4],
+        mark: f64,
+        funding: Option<(f64, f64)>,
+    ) -> Result<()> {
         let [at, quote, first, open] = bar;
         let prev = self.last_close as f64;
         ensure!(
@@ -414,31 +488,34 @@ impl Flow {
         while self.prior.get(1).is_some_and(|v| v[0] <= back) {
             self.prior.pop_front();
         }
-        let mut steps = Vec::new();
         if let Some((settled, delta)) = funding {
-            // The first print after a quiet interval may be later than the
-            // exchange settlement. Reprice the resting order at settlement.
-            ensure!(
-                settled > prev && settled <= at && delta.is_finite(),
-                "实时资金费或结算时间无效"
-            );
-            let cost = self.balance.qty() * delta;
-            self.balance.cash -= cost;
-            self.balance.funds += cost;
-            self.stats.funding += cost;
-            self.settled = Some(settled);
+            ensure!(settled > prev && settled <= at, "实时资金费时间无效");
+            self.pay(settled, delta)?;
         }
-        if let Some(step) = self.marked(d, at, mark)? {
-            return Ok(vec![step]);
-        }
-        for edge in edges {
-            let observed = match &edge {
-                Edge::Admit(r) => r.stop_at,
-                Edge::Release { at, .. } => *at,
-            };
-            ensure!(observed <= at, "参照信号晚于可见采样");
-            steps.extend(self.edge(d, at, edge)?);
-        }
+        Ok(())
+    }
+    fn pay(&mut self, settled: f64, delta: f64) -> Result<()> {
+        ensure!(
+            delta.is_finite() && self.settled.is_none_or(|t| t < settled),
+            "资金费重复或无效"
+        );
+        let cost = self.balance.qty() * delta;
+        self.balance.cash -= cost;
+        self.balance.funds += cost;
+        self.stats.funding += cost;
+        self.settled = Some(settled);
+        Ok(())
+    }
+    fn evaluate(
+        &mut self,
+        d: &Decisions<'_>,
+        bar: [f64; 4],
+        mark: f64,
+        settled: Option<f64>,
+        prev: f64,
+        steps: &mut Vec<Step>,
+    ) -> Result<()> {
+        let [at, quote, ..] = bar;
         if self.pending.is_none()
             && let Some(a) = &mut self.active
             && at > a.last_fill
@@ -458,7 +535,7 @@ impl Flow {
                 .filter(|size| *size > 0)
             {
                 steps.push(self.issue(d, at, at, size, Reason::Pullback, None)?);
-            } else if let Some(limit) = a.target(d, net, bar, prev, funding.map(|v| v.0))? {
+            } else if let Some(limit) = a.target(d, net, bar, prev, settled)? {
                 let n = a.open();
                 steps.push(self.issue(
                     d,
@@ -470,10 +547,7 @@ impl Flow {
                 )?);
             }
         }
-        if steps.is_empty() {
-            steps.push(self.step(d, at));
-        }
-        Ok(steps)
+        Ok(())
     }
     fn update_stats(&mut self) {
         self.balance.extrema.clear();
@@ -483,12 +557,12 @@ impl Flow {
     /// Aggregate only the current order. The dispatcher has already verified
     /// exchange identity, side, contract and protective orders. A partial or
     /// absent receipt must go to reconciliation, not into a paper fill.
-    pub fn external(
-        &mut self,
+    pub fn exchange_report(
+        &self,
         d: &Decisions<'_>,
         receipts: &[crate::engine::Receipt],
         observed: f64,
-    ) -> Result<Step> {
+    ) -> Result<Report> {
         let t = self.pending.as_ref().context("没有待确认的分仓委托")?;
         ensure!(
             t.order.reason != Reason::Maintenance,
@@ -523,10 +597,36 @@ impl Flow {
             at = at.max(r.at as f64);
         }
         ensure!(lots == t.order.remaining(), "交易所未完整成交，请对账");
-        let mut step = self.receipt(d, at, value, fee)?;
-        step.observed_ms = Some((observed * 1000.).round() as i64);
-        step.fills[0].visible_at = observed.ceil() as i64;
+        Ok(Report {
+            order_id: t.order.id,
+            at,
+            value,
+            fee,
+            observed: Some(observed),
+        })
+    }
+    fn confirm(&mut self, d: &Decisions<'_>, r: Report) -> Result<Step> {
+        ensure!(
+            self.pending
+                .as_ref()
+                .is_some_and(|t| t.order.id == r.order_id),
+            "成交与当前委托不匹配"
+        );
+        let mut step = self.receipt(d, r.at, r.value, r.fee)?;
+        if let Some(observed) = r.observed {
+            step.observed_ms = Some((observed * 1000.).round() as i64);
+            step.fills[0].visible_at = observed.ceil() as i64;
+        }
         Ok(step)
+    }
+    #[cfg(test)]
+    pub fn external(
+        &mut self,
+        d: &Decisions<'_>,
+        receipts: &[crate::engine::Receipt],
+        observed: f64,
+    ) -> Result<Step> {
+        self.confirm(d, self.exchange_report(d, receipts, observed)?)
     }
     #[cfg(test)]
     pub(crate) fn simulated(&mut self, d: &Decisions<'_>, at: f64, value: f64) -> Result<Step> {
@@ -581,7 +681,7 @@ impl Flow {
         self.pending = None;
         self.update_stats();
         ensure!(
-            healthy || self.active.is_none(),
+            healthy || self.active.is_none() || d.room.is_some(),
             "成交后保证金不足，停止增加风险并核对持仓"
         );
         Ok(Step {

@@ -15,7 +15,7 @@ pub(crate) struct Print {
 }
 
 impl Print {
-    fn validate(&self) -> Result<()> {
+    pub(super) fn validate(&self) -> Result<()> {
         ensure!(
             (1_500_000_000_000..253_402_300_799_000).contains(&self.ms)
                 && self.id > 0

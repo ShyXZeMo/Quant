@@ -4,7 +4,7 @@
 use super::replay::Research;
 use crate::{
     domain::{Bar, Instrument, fingerprint},
-    exchange::public::{Feed, Heartbeat, trades::Print},
+    exchange::public::{Feed, Heartbeat, precision::Mark, trades::Print},
     strategy::{Strategy, Timing},
 };
 use anyhow::{Result, ensure};
@@ -31,7 +31,7 @@ type Producer = watch::Sender<Option<Arc<Snapshot>>>;
 struct Channel {
     latest: Producer,
     prints: broadcast::Sender<Option<Print>>,
-    marks: broadcast::Sender<raw::Mark>,
+    marks: broadcast::Sender<Mark>,
 }
 type Channels = HashMap<String, Weak<Channel>>;
 static CHANNELS: LazyLock<Mutex<Channels>> = LazyLock::new(Default::default);
@@ -173,7 +173,9 @@ pub(super) fn subscribe(inst: &Instrument, step: u32) -> Result<Receiver> {
 }
 
 mod raw;
+mod window;
 pub(super) use raw::{Raw, raw};
+pub(super) use window::{Stream, Window};
 
 fn channel(inst: &Instrument, step: u32, precision: bool) -> Result<(Receiver, Arc<Channel>)> {
     let feed = Feed::new(inst, 60)?;
@@ -197,14 +199,14 @@ fn channel(inst: &Instrument, step: u32, precision: bool) -> Result<(Receiver, A
     let tx = hub.clone();
     channels.insert(key, Arc::downgrade(&tx));
     let gate = inst.exchange == "gate";
-    let symbol = inst.symbol.clone();
+
     tokio::spawn(async move {
         let mut delay = 1;
         loop {
             let began = Instant::now();
             let _exit = tokio::select! {
                 _ = tx.latest.closed() => break,
-                result = socket(&feed, &tx.latest, &tx.prints, gate, step, precision.then_some((symbol.as_str(), &tx.marks))) => result,
+                result = socket(&feed, &tx.latest, &tx.prints, gate, step, precision.then_some(&tx.marks)) => result,
             };
             #[cfg(test)]
             if precision && let Err(error) = _exit {
@@ -228,7 +230,66 @@ async fn socket(
     prints: &broadcast::Sender<Option<Print>>,
     gate: bool,
     step: u32,
-    marks: Option<(&str, &broadcast::Sender<raw::Mark>)>,
+    marks: Option<&broadcast::Sender<Mark>>,
+) -> Result<()> {
+    // OKX and Binance expose marks on distinct subscriptions. Do not let a
+    // trade-only socket conceal a broken mark feed or vice versa.
+    let trades = trade_socket(feed, tx, prints, gate, step, marks);
+    if let Some(marks) = marks.filter(|_| !gate) {
+        tokio::select! {
+            result=trades=>result,
+            result=mark_socket(feed,marks)=>result,
+        }
+    } else {
+        trades.await
+    }
+}
+
+async fn mark_socket(feed: &Feed, marks: &broadcast::Sender<Mark>) -> Result<()> {
+    let (url, subscription) = feed.mark_socket(Utc::now().timestamp())?;
+    let cfg = WebSocketConfig::default()
+        .max_frame_size(Some(256 * 1024))
+        .max_message_size(Some(256 * 1024));
+    let (mut ws, _) = time::timeout(
+        Duration::from_secs(8),
+        connect_async_with_config(url, Some(cfg), true),
+    )
+    .await??;
+    if let Some(sub) = subscription {
+        ws.send(Message::Text(sub.to_string().into())).await?;
+    }
+    let mut heartbeat = Heartbeat::new(feed);
+    let mut deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let item = tokio::select! {
+            _=time::sleep_until(deadline)=>anyhow::bail!("标记价更新超时"),
+            _=time::sleep_until(heartbeat.next)=>{ws.send(heartbeat.ping()?).await?;continue;},
+            r=ws.next()=>r,
+        };
+        let Some(item) = item else { break };
+        match item? {
+            Message::Text(t) if t == "pong" => heartbeat.pong(),
+            Message::Text(t) => {
+                if let Some(mark) = feed.mark(t.as_bytes(), Utc::now().timestamp_millis())? {
+                    let _ = marks.send(mark);
+                    deadline = Instant::now() + Duration::from_secs(6);
+                }
+            }
+            Message::Ping(_) => ws.flush().await?,
+            Message::Close(_) => break,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+async fn trade_socket(
+    feed: &Feed,
+    tx: &Producer,
+    prints: &broadcast::Sender<Option<Print>>,
+    gate: bool,
+    step: u32,
+    marks: Option<&broadcast::Sender<Mark>>,
 ) -> Result<()> {
     let (url, subscription) = feed.trades_socket(Utc::now().timestamp());
     let mut req = url.into_client_request()?;
@@ -247,13 +308,14 @@ async fn socket(
     if let Some(sub) = subscription {
         ws.send(Message::Text(sub.to_string().into())).await?;
     }
-    if let Some((symbol, _)) = marks {
-        ensure!(gate, "暂无对应的实时标记价格订阅");
-        let request = serde_json::json!({"time":Utc::now().timestamp(),"channel":"futures.tickers","event":"subscribe","payload":[symbol]});
-        ws.send(Message::Text(request.to_string().into())).await?;
+    if marks.is_some() && gate {
+        let (_, request) = feed.mark_socket(Utc::now().timestamp())?;
+        if let Some(req) = request {
+            ws.send(Message::Text(req.to_string().into())).await?;
+        }
     }
     let mut accumulator = None;
-    let mut bootstrap = true;
+    let mut bootstrap = marks.is_none();
     let mut publish_after = 0;
     let mut pending = Pending::default();
     let mut heartbeat = Heartbeat::new(feed);
@@ -261,7 +323,7 @@ async fn socket(
     // precision mode renew the deadline only on a fresh mark. This leaves
     // time to reconnect and verify the overlapping trades before a close
     // has to reject a missing mark.
-    let idle = Duration::from_secs(if marks.is_some() { 5 } else { 40 });
+    let idle = Duration::from_secs(if gate && marks.is_some() { 5 } else { 40 });
     let mut deadline = Instant::now() + idle;
     loop {
         let wake = pending.publish_due(Utc::now().timestamp_millis(), tx);
@@ -272,17 +334,17 @@ async fn socket(
             msg=ws.next()=>msg
         };
         let Some(item) = incoming else { break };
-        if marks.is_none() {
+        if !gate || marks.is_none() {
             deadline = Instant::now() + idle;
         }
         match item? {
             Message::Text(text) if text == "pong" => heartbeat.pong(),
             Message::Text(text) => {
                 let now = Utc::now().timestamp_millis();
-                if let Some((symbol, tx)) = marks
+                if let Some(tx) = marks.filter(|_| gate)
                     && text.contains("futures.tickers")
                 {
-                    if let Some(row) = raw::mark(symbol, text.as_bytes(), now)? {
+                    if let Some(row) = feed.mark(text.as_bytes(), now)? {
                         deadline = Instant::now() + idle;
                         let _ = tx.send(row);
                     }
@@ -557,6 +619,7 @@ mod tests {
             crate::domain::decode(include_bytes!("../../examples/rising.json"))?;
         let mut run = Research {
             signal_version: None,
+            signal_source: Default::default(),
             evaluation_ms: None,
             exchange: "gate".into(),
             profile: serde_json::Value::Null,

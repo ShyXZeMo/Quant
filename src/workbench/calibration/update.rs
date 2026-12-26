@@ -180,13 +180,27 @@ impl State {
             .candles
             .partition_point(|v| v[0] <= batch.start as f64);
         cursor.mark = batch.marks[0].close;
-        for (mut bar, mark) in batch.bars.into_iter().zip(&batch.marks[1..]) {
+        ensure!(
+            batch
+                .openings
+                .as_ref()
+                .is_none_or(|v| v.len() == batch.bars.len()),
+            "缺少窗口首笔时间"
+        );
+        for (i, (mut bar, mark)) in batch.bars.into_iter().zip(&batch.marks[1..]).enumerate() {
             let t = bar.ts;
             ensure!(
                 t == cursor.last + p.step && t == mark.ts,
                 "行情或标记价未连续覆盖"
             );
-            let first = (t - p.step) as f64;
+            let first = batch
+                .openings
+                .as_ref()
+                .map_or((t - p.step) as f64, |v| v[i]);
+            ensure!(
+                first >= (t - p.step) as f64 && first < t as f64,
+                "逐笔首价时间越界"
+            );
             let row = [
                 t as f64, bar.close, first, bar.open, bar.high, bar.low, bar.volume,
             ];
@@ -253,9 +267,13 @@ impl Source {
         }
         Ok(result)
     }
-    async fn run(mut self, now: i64) -> Result<Value> {
+    async fn run(
+        mut self,
+        now: i64,
+        until: i64,
+        observed: Option<feed::observed::Tape>,
+    ) -> Result<Value> {
         ensure!(self.bundle.index.refresh.is_some(), "数据源没有增量配置");
-        let until = (now - 15).div_euclid(BUCKET) * BUCKET;
         let key = archive::key(&self.program, &self.bundle)?;
         let dir = self.cache.join(&key);
         let (this, base) = tokio::task::spawn_blocking(move || -> Result<_> {
@@ -292,14 +310,13 @@ impl Source {
             Ok((this, state, head, base))
         })
         .await??;
-        let got = feed::gather(
-            &this.bundle.index,
-            &this.program,
-            &mut state.market,
-            last,
-            until,
-        )
-        .await;
+        let index = &this.bundle.index;
+        let got = if let Some(tape) = observed {
+            tape.gather(index, &this.program, &mut state.market, last, until)
+                .await
+        } else {
+            feed::gather(index, &this.program, &mut state.market, last, until).await
+        };
         let batch = match got {
             Ok(b) => b,
             Err(err) => {
@@ -329,13 +346,22 @@ pub async fn synchronize(profile: &Value, input: &Path) -> Result<Value> {
     let program = compile(profile)?;
     let bundle = Bundle::open(input, &program)?;
     let cache = input.join("cache");
+    let (observed, until) = if feed::observed::required(&bundle.index) {
+        let (tape, t) = feed::observed::Tape::once(&bundle.index).await?;
+        (Some(tape), t)
+    } else {
+        (
+            None,
+            (chrono::Utc::now().timestamp() - 15).div_euclid(BUCKET) * BUCKET,
+        )
+    };
     Source {
         program,
         bundle,
         cache: cache.join("state"),
         signals: cache.join("signals"),
     }
-    .run(chrono::Utc::now().timestamp())
+    .run(chrono::Utc::now().timestamp(), until, observed)
     .await
 }
 
@@ -385,7 +411,7 @@ pub(crate) fn status(db: &Store, ws: &str, c: &Catalog) -> Value {
     out
 }
 
-async fn cycle(db: &Store) -> Result<()> {
+async fn cycle(db: &Store, feeds: &mut feed::observed::Recorders) -> Result<()> {
     let names: Vec<String> = sqlx::query_scalar("SELECT workspace FROM accounts")
         .fetch_all(&db.auth)
         .await?;
@@ -415,16 +441,19 @@ async fn cycle(db: &Store) -> Result<()> {
             {
                 continue;
             }
+            let observed = feeds.get(&src.bundle.index);
             let now = chrono::Utc::now().timestamp();
+            let until = (now - 15).div_euclid(BUCKET) * BUCKET;
+            if observed.as_ref().is_some_and(|tape| !tape.covers(until)) {
+                continue;
+            }
             if let Ok(v) = src.overview()
-                && (v["as_of"]
-                    .as_i64()
-                    .is_some_and(|t| t >= (now - 15) / BUCKET * BUCKET)
+                && (v["as_of"].as_i64().is_some_and(|t| t >= until)
                     || v["retry"]["at"].as_i64().is_some_and(|t| now - t < 120))
             {
                 continue;
             }
-            if let Err(e) = src.run(now).await {
+            if let Err(e) = src.run(now, until, observed).await {
                 eprintln!("校准更新暂缓 {e:#}");
             }
         }
@@ -433,9 +462,12 @@ async fn cycle(db: &Store) -> Result<()> {
 }
 
 pub(crate) async fn worker(db: Store) {
+    let mut feeds = feed::observed::Recorders::default();
     loop {
-        if let Err(e) = cycle(&db).await {
+        if let Err(e) = cycle(&db, &mut feeds).await {
             eprintln!("校准服务暂缓 {e:#}");
+        } else {
+            feeds.sweep();
         }
         tokio::time::sleep(Duration::from_secs(60)).await;
     }

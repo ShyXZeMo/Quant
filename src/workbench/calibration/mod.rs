@@ -2,7 +2,7 @@
 //! interpreter, precomputed signal file or broker credential is an input.
 mod archive;
 mod dataset;
-mod feed;
+pub(super) mod feed;
 mod update;
 pub(crate) use update::online;
 pub use update::synchronize;
@@ -86,8 +86,8 @@ pub fn compile(p: &Value) -> Result<Compiled> {
     let (plan, _) = super::profile::compile(&base, &market.contract, &Settings::default())?;
     let s = &plan.strategy;
     ensure!(
-        !s.hedge && s.execution.is_none() && s.first && s.confirm_samples == 1,
-        "持仓参照要求单向、每周期首次信号。分段确认请在确认阶段配置"
+        s.execution.is_none() && s.first && s.confirm_samples == 1,
+        "持仓参照要求每周期首次信号。分段确认请在确认阶段配置"
     );
     ensure!(s.leverage == market.leverage, "策略和撮合杠杆不一致");
     let mut inputs = vec!["warning", "volatility", "growth", "adx"];
@@ -133,6 +133,7 @@ pub fn compile(p: &Value) -> Result<Compiled> {
         id: s.id.clone(),
         name: s.name.clone(),
         execution_modules: layers::Policy {
+            hedge: s.hedge,
             context: market,
             calibrated: source,
             allocation: selected.allocation,

@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test'
 import { base, connect, learningRoot, shot, startWorkspace } from './harness'
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
-import { mkdirSync, writeFileSync, readFileSync } from 'node:fs'
+import { cpSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs'
 
 startWorkspace()
 
@@ -43,6 +43,10 @@ function source(home: string) {
       refresh: { trade_volume: 0.01, source_volume: 1 },
     }),
   )
+  const other = join(home, 'datasets', 'Second')
+  cpSync(folder, other, { recursive: true })
+  const market = JSON.parse(readFileSync(join(other, 'market.json'), 'utf8'))
+  writeFileSync(join(other, 'market.json'), JSON.stringify({ ...market, venue: 'okx' }))
   const baseProfile = JSON.parse(readFileSync('../config/workbench.json', 'utf8')).factor_profiles[0]
   const policy = JSON.parse(readFileSync('../tests/fixtures/calibrated.json', 'utf8')).execution_modules
   delete policy.calibrated
@@ -99,17 +103,26 @@ function source(home: string) {
       quote: [{ name: 'timed', when: 'age >= 180', set: { close: '1' } }],
     },
   })
-  const ids = ['Synthetic-Flow', 'Synthetic-Source']
+  const ids = ['Synthetic-Flow', 'Synthetic-Source', 'Synthetic-Dual']
   for (const [i, id] of ids.entries()) {
     const projection = structuredClone(policy)
-    if (i) {
+    if (i === 1) {
+      projection.dataset = 'Second'
+      Object.assign(projection.context, { venue: 'okx', tick_size: 0.05, lot_size: 0.1 })
       projection.reference.cooldown = 19
       projection.context.cap = 440
       projection.protection.pilot_bps = 48
     }
     writeFileSync(
       join(home, 'profiles', id + '.json'),
-      JSON.stringify({ ...baseProfile, id, name: '信号与撮合 ' + i, components: {}, projection }),
+      JSON.stringify({
+        ...baseProfile,
+        rules: { ...baseProfile.rules, hedge: i === 2 },
+        id,
+        name: '信号与撮合 ' + i,
+        components: {},
+        projection,
+      }),
     )
   }
   const core = 'Synthetic-Core'
@@ -118,7 +131,10 @@ function source(home: string) {
     join(home, 'profiles', core + '.json'),
     JSON.stringify({ ...baseProfile, id: core, name: '普通条件策略' }),
   )
-  writeFileSync(join(home, 'library.json'), JSON.stringify({ profiles: ids, datasets: ['Synthetic'] }))
+  writeFileSync(
+    join(home, 'library.json'),
+    JSON.stringify({ profiles: ids, datasets: ['Synthetic', 'Second'] }),
+  )
 }
 
 test('实时参照和精细撮合可以独立复用，三种环境均从保存版本直接预览', async ({ page }) => {
@@ -156,7 +172,24 @@ test('实时参照和精细撮合可以独立复用，三种环境均从保存�
   await expect(page.locator('#batch-sample')).toHaveValue('10')
   await expect(page.locator('#batch-description')).toContainText('逐笔模拟成交')
   await expect(page.locator('#batch-submit')).toBeEnabled()
+  expect(detail.result).toMatchObject({ signal_source: 'account', signal_exchange: null })
+  const signal = page.locator('#batch-signal')
+  await expect(signal).toHaveValue('account')
   await shot(page, 'precision-launch')
+  const pinned = page.waitForResponse(
+    (r) =>
+      r.url().endsWith('/api/desk/runner/preview') &&
+      r.request().postDataJSON().signal_source === 'strategy',
+  )
+  await signal.selectOption('strategy')
+  expect((await (await pinned).json()).result).toMatchObject({
+    signal_source: 'strategy',
+    signal_exchange: 'gate',
+  })
+  await expect(page.locator('#batch-description')).toContainText('原始信号')
+  await page.locator('#batch-strategy').selectOption('Synthetic-Dual')
+  await expect(signal).toHaveValue('account')
+  await expect(page.locator('#batch-description')).toContainText('双向共享预算')
   for (const env of ['demo', 'live']) {
     await page.locator('#batch-mode').selectOption(env)
     await expect(page.locator('#batch-description')).toContainText('交易所回执')
@@ -193,8 +226,59 @@ test('实时参照和精细撮合可以独立复用，三种环境均从保存�
   })
   expect(job.profile.projection.context.cap).toBe(1200)
   expect(job.profile.projection.costs.simulation.capital).toBe(1000)
+  const venues = ['gate', 'bitget', 'okx', 'binance']
+  for (const exchange of venues.slice(1)) {
+    const handle = await post('accounts/save', {
+      exchange,
+      environment: 'paper',
+      label: '合成行情验证 ' + exchange,
+    })
+    expect(handle.ok()).toBeTruthy()
+    const a = await handle.json()
+    targets.push({ ...targets[0], account_id: a.id, revision: a.revision })
+  }
+  for (const position_mode of ['single', 'dual']) {
+    for (const signal_source of ['account', 'strategy']) {
+      const strategy_id = position_mode === 'dual' ? 'Synthetic-Dual' : 'Synthetic-Flow'
+      const prepared = await post('runner/prepare', {
+        direct: { ...direct, strategy_id, signal_source },
+        targets,
+      })
+      const rows = await prepared.json()
+      expect(prepared.ok(), JSON.stringify(rows)).toBe(true)
+      expect(rows.map((r: { exchange: string }) => r.exchange).sort()).toEqual([...venues].sort())
+      for (const { job_id, exchange } of rows) {
+        const snapshot = await (await page.request.get(base + '/api/desk/job?id=' + job_id)).json()
+        expect(snapshot).toMatchObject({
+          exchange,
+          profile_id: strategy_id,
+          profile: {
+            projection: { context: { venue: 'gate', cap: 1200 } },
+            rules: { hedge: position_mode === 'dual' },
+          },
+          result: {
+            position_mode,
+            signal_source,
+            signal_exchange: signal_source === 'account' ? exchange : 'gate',
+            exchange_block: null,
+            capital: 800,
+            max_notional_usdt: 1080,
+          },
+        })
+      }
+    }
+  }
   const repeat = await post('runner/preview', direct)
   expect((await repeat.json()).result).toMatchObject({ capital: 1000, max_notional_usdt: 1200 })
+  await page.locator('[data-strategy-step="4"]').click()
+  const mode = page.locator('#cmp-position')
+  await expect(mode.locator('[data-mode="single"]')).toHaveAttribute('aria-pressed', 'true')
+  await mode.locator('[data-mode="dual"]').click()
+  expect(await page.evaluate(() => readDraft().rules.hedge)).toBe(true)
+  await expect(mode.locator('[data-mode="dual"]')).toHaveAttribute('aria-pressed', 'true')
+  await shot(page, 'precision-budget')
+  await mode.locator('[data-mode="single"]').click()
+  expect(await page.evaluate(() => readDraft().rules.hedge)).toBe(false)
   await page.locator('[data-strategy-step="1"]').click()
   const reuse = page.locator('#cmp-reuse')
   await reuse.locator('.cmp-open').click()
@@ -206,9 +290,17 @@ test('实时参照和精细撮合可以独立复用，三种环境均从保存�
     return page.evaluate(() => readDraft().projection)
   }
   const first = await copy('signalClock')
+  expect(first).toMatchObject({
+    dataset: 'Synthetic',
+    context: { venue: 'gate', tick_size: 0.01, lot_size: 0.001 },
+  })
   expect(first.reference.cooldown).toBe(19)
   expect(first.context.cap).toBe(1200)
   const second = await copy('matching')
+  expect(second).toMatchObject({
+    dataset: 'Synthetic',
+    context: { venue: 'gate', tick_size: 0.01, lot_size: 0.001 },
+  })
   expect(second.reference.cooldown).toBe(19)
   expect(second.context.cap).toBe(440)
   await reuse.getByRole('button', { name: '撤销复制' }).click()
@@ -222,6 +314,10 @@ test('实时参照和精细撮合可以独立复用，三种环境均从保存�
   await reuse.locator('[data-component-key=from]').selectOption('Synthetic-Source')
   const own = await copy('matching')
   expect(own.context.cap).toBe(440)
+  expect(own).toMatchObject({
+    dataset: 'Second',
+    context: { venue: 'okx', tick_size: 0.05, lot_size: 0.1 },
+  })
   expect(own.reference.cooldown).not.toBe(19)
   const combined = await copy('signalClock')
   expect(combined.reference.cooldown).toBe(19)
@@ -240,6 +336,112 @@ test('实时参照和精细撮合可以独立复用，三种环境均从保存�
   expect(errors).toEqual([])
 })
 declare function readDraft(): {
-  rules: { groups: unknown }
+  rules: { groups: unknown; hedge: boolean }
   projection: { reference: { cooldown: number }; context: { cap: number } }
 }
+
+test('联动与分级保护可使用共享双向额度，固定分配保留原比例', async ({ page }) => {
+  await connect(page)
+  await page.goto(base + '/#strategies')
+  await page.locator('#profile-list [data-profile-id="ETH-A1"]').click()
+  await page.locator('#copy-profile').click()
+  const id = await page.locator('#p-id').inputValue()
+  await page.locator('[data-strategy-step="4"]').click()
+  await page.locator('[data-risk-tab=allocation]').click()
+  await page.locator('#stage-hedge').selectOption('dual')
+  await expect(page.locator('#stage-sharing')).toHaveValue('shared')
+  await expect(page.locator('#stage-long-pct')).toBeHidden()
+  await expect(page.locator('#stage-budget-note')).toContainText('剩余预算')
+  await expect(page.locator('#stage-exit-method option[value=bands]')).toBeEnabled()
+  await expect(page.locator('#module-field-entry option[value=adaptive]')).toBeEnabled()
+  const save = async () => {
+    const response = page.waitForResponse((r) => r.url().endsWith('/profiles/save'), { timeout: 12000 })
+    await page.locator('#save-profile').click()
+    const r = await response
+    const updated = await r.json()
+    expect(r.ok(), JSON.stringify(updated)).toBe(true)
+    return [...updated.managed_profiles, ...updated.factor_profiles].find((p) => p.id === id)
+  }
+  const saved = await save()
+  expect(saved.execution_modules.context.hedge).toBe(true)
+  expect(saved.execution_modules.context.long_pct).toBeUndefined()
+  const edit = async () => {
+    await page.reload()
+    await page.locator('#profile-list [data-profile-id="' + id + '"]').click()
+    await page.locator('[data-strategy-step="4"]').click()
+    await page.locator('[data-risk-tab=allocation]').click()
+    await expect(page.locator('#stage-hedge')).toHaveValue('dual')
+  }
+  await edit()
+  await page.locator('#stage-sharing').selectOption('split')
+  await page.locator('#stage-long-pct').fill('36')
+  await expect(page.locator('#stage-short-pct')).toHaveValue('64')
+  const split = await save()
+  expect(split.execution_modules.context.long_pct).toBe(36)
+  await edit()
+  await expect(page.locator('#stage-sharing')).toHaveValue('split')
+  await expect(page.locator('#stage-long-pct')).toHaveValue('36')
+})
+
+declare const QuantTerminal: { flow: (snapshot: unknown) => void }
+
+test('运行阶段显示共享额度和独立的多空保护线', async ({ page }) => {
+  await connect(page)
+  await page.goto(base + '/#run')
+  await expect(page.locator('#terminal-task-control')).toBeVisible()
+  await page.locator('#run-node-execution').click()
+  await page.evaluate(() =>
+    QuantTerminal.flow({
+      active: true,
+      more: [],
+      symbol: 'ETH_USDT',
+      job: {
+        direct: true,
+        exchange: 'okx',
+        sample_seconds: 10,
+        result: { realtime: true, position_mode: 'dual', signal_exchange: 'gate' },
+      },
+      task: { state: 'running', feed_state: 'streaming', follow: true },
+      activity: {
+        legs: [
+          { position: { lots: 4, avg: 100, stop: 92 } },
+          { position: { lots: 2, avg: 100, stop: 108 } },
+        ],
+        view: { fills: 2, pending: 0 },
+        requirements: {
+          source: 'projection',
+          price: 100,
+          mark: 100,
+          ts: 1704067200,
+          signal_exchange: 'gate',
+          shared_budget: { cap: 750, notional: 600, reserved_risk: 48 },
+          matching: { fallbacks: 0 },
+          allocations: [
+            { side: 'long', lots: 4, planned: 6, stop: 92, pullback: 97, target: 104 },
+            { side: 'short', lots: 2, planned: 3, stop: 108, pullback: 103, target: 96 },
+          ],
+        },
+      },
+    }),
+  )
+  const panel = page.locator('#run-stage-execution .qx-position-budget')
+  await expect(panel).toBeVisible()
+  await expect(panel.locator('meter')).toHaveJSProperty('value', 600)
+  await expect(panel.locator('meter')).toHaveJSProperty('max', 750)
+  await expect(panel).toContainText('150')
+  await expect(panel.locator('[data-side=long]')).toContainText('持有 4 手')
+  await expect(panel.locator('[data-side=long]')).toContainText('92')
+  await expect(panel.locator('[data-side=short]')).toContainText('持有 2 手')
+  await expect(panel.locator('[data-side=short]')).toContainText('108')
+  await expect(page.locator('#run-stage-data .qx-stage')).toContainText('Gate')
+  await expect(page.locator('#run-stage-data .qx-stage')).toContainText('OKX')
+  if (process.env.QX_SHOTS) {
+    await page.locator('#run-stage-execution').screenshot({
+      path: join(process.env.QX_SHOTS, 'precision-positions.png'),
+      animations: 'disabled',
+    })
+  }
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(panel.locator('.qx-position-card')).toHaveCount(2)
+  expect(await panel.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+})

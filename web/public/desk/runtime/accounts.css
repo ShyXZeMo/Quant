@@ -294,3 +294,9 @@
  .mode-path{font-size:12px;gap:5px}
  .mode-actions button{flex:auto}
 }
+
+.batch-signal-market {display:block;margin-top:4px;font-size:11px;font-weight:500;color:var(--lime)}
+#batch-launch-dialog .batch-fields:has(#batch-signal-row:not([hidden])) #batch-origin {grid-column:1/-1;grid-row:auto}
+@media(max-width:680px){
+  #batch-launch-dialog #batch-signal-row:not([hidden]) {grid-row:3;grid-column:2}
+}

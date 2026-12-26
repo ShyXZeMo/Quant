@@ -2,6 +2,7 @@
 //! feeds visible signals, prints, marks and settlements to the layered policy.
 mod account;
 mod broker;
+mod chronological;
 mod input;
 pub(crate) use input::{Chart, PARTS, bundle_hashes, bundle_ready};
 pub(crate) fn index_input(profile: &Profile, path: &Path) -> Result<usize> {
@@ -50,7 +51,7 @@ pub fn snapshot(profile: &Profile, from: i64, until: i64) -> Result<Job> {
     let spec = serde_json::from_value(json!({
         "format":strategy::STRATEGY_FORMAT,"id":profile.id,"name":profile.name,
         "symbol":market.contract,"period_secs":market.interval,"timing":"close",
-        "leverage":market.leverage,"groups":{},"sizing":{"method":"fixed","notional_usdt":market.cap},
+        "leverage":market.leverage,"hedge":cfg.hedge,"groups":{},"sizing":{"method":"fixed","notional_usdt":market.cap},
         "risk":{"max_notional_usdt":market.cap},
         "calibrated":{"policy":cfg,"until":until}
     }))?;
@@ -99,6 +100,12 @@ pub fn run(
     let (tape, rows) = input::open(dir, cfg, || progress(0, total))?;
     let stage = Staging::new(output)?;
     let report = stage.path();
+    if cfg.hedge {
+        let summary = chronological::run(job, report, d, tape, rows, |n| progress(n, total))?;
+        progress(total, total)?;
+        stage.publish(output)?;
+        return Ok(summary);
+    }
     let b = account::Balance::new(
         job.simulation.capital,
         job.simulation.maintenance_bps * 1e-4 + d.fee,

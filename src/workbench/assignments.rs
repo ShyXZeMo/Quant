@@ -165,6 +165,7 @@ pub async fn prepare(db: &Store, a: &Access, input: Prepare) -> Result<Vec<Prepa
         ensure!(
             variant.source != "public"
                 || variant.exchange == "gate"
+                || variant.signal_version.is_some()
                 || variant.sample_seconds >= 60,
             "该平台至少需要 1 分钟采样"
         );
@@ -295,6 +296,8 @@ pub(crate) async fn launch_reviewed(
         let anchor = crate::domain::fingerprint(&(
             &r.profile,
             &r.source,
+            &r.signal_version,
+            r.signal_mode(),
             &r.symbol,
             r.from,
             r.until,

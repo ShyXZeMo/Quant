@@ -1,7 +1,9 @@
 //! Follow a saved signal graph. Warm-up has no account adapter. Active paper
 //! and connected sessions then consume exactly the same ordered observations.
+mod markets;
 use super::{
     accounts::Account,
+    calibration::feed,
     calibration::online::{Clock, Close, Live},
     connected,
     dispatch::Runner,
@@ -16,7 +18,7 @@ use crate::{
         Step,
         layered::{
             Decisions,
-            stream::{Edge, Flow, Paper},
+            stream::{Edge, Flow, Paper, Portfolio, Report, Trade},
         },
     },
     exchange::{
@@ -29,6 +31,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use chrono::Utc;
+use markets::Markets;
 use tokio::time::{Duration, Instant, sleep, timeout};
 
 fn now_ms() -> i64 {
@@ -49,6 +52,41 @@ enum Broker<'a> {
     },
 }
 impl Broker<'_> {
+    /// The broker may wait for more volume or return a single confirmed
+    /// report. It never advances a strategy, wallet or another leg itself.
+    async fn execute(
+        &mut self,
+        contract: &Instrument,
+        d: &Decisions<'_>,
+        portfolio: &Portfolio,
+    ) -> Result<Option<(Report, Vec<ExternalFill>)>> {
+        for (i, t) in portfolio.pending() {
+            let f = portfolio.leg(i);
+            match self {
+                Self::Paper(p) => {
+                    if let Some(r) = p.immediate(d, f)? {
+                        return Ok(Some((r, vec![])));
+                    }
+                }
+                Self::Connected { runner, guards } => {
+                    if !runner.task.current(runner.db).await? {
+                        return Ok(None);
+                    }
+                    ensure!(
+                        now_ms() >= (t.visible * 1e3).floor() as i64,
+                        "委托请求早于可见时钟"
+                    );
+                    let fills = runner
+                        .submit_layered(contract, d, portfolio, i, guards)
+                        .await?;
+                    let actual = fills.iter().map(|r| r.receipt.clone()).collect::<Vec<_>>();
+                    let report = f.exchange_report(d, &actual, now_ms() as f64 / 1e3)?;
+                    return Ok(Some((report, fills)));
+                }
+            }
+        }
+        Ok(None)
+    }
     fn local(&self) -> Option<&Paper> {
         if let Self::Paper(p) = self {
             Some(p)
@@ -59,7 +97,7 @@ impl Broker<'_> {
 }
 
 struct Session<'a> {
-    flow: Flow,
+    flow: Portfolio,
     book: LayeredBook,
     contract: Instrument,
     d: Decisions<'a>,
@@ -68,14 +106,14 @@ struct Session<'a> {
 
 impl Session<'_> {
     fn tick(&self, at: f64) -> Bar {
-        let price = self.flow.quote;
+        let price = self.flow.primary.quote;
         Bar {
             ts: at as i64,
             open: price,
             high: price,
             low: price,
             close: price,
-            mark: Some(self.flow.mark),
+            mark: Some(self.flow.primary.mark),
             visible_at: Some(at.ceil() as i64),
             ..Default::default()
         }
@@ -121,52 +159,47 @@ impl Session<'_> {
         let mut receipts = vec![];
         loop {
             self.save(live, bar, steps, receipts).await?;
-            let Some(t) = self.flow.pending.as_ref() else {
+            let Some((report, external)) = self
+                .broker
+                .execute(&self.contract, &self.d, &self.flow)
+                .await?
+            else {
                 break;
             };
-            let fill = match &mut self.broker {
-                Broker::Paper(p) => {
-                    let Some(step) = p.instant(&self.d, &mut self.flow)? else {
-                        break;
-                    };
-                    receipts = vec![];
-                    step
-                }
-                Broker::Connected { runner, guards } => {
-                    if !runner.task.current(runner.db).await? {
-                        return Ok(());
-                    }
-                    ensure!(
-                        now_ms() >= (t.visible * 1e3).floor() as i64,
-                        "委托请求早于可见时钟"
-                    );
-                    receipts = runner
-                        .submit_layered(&self.contract, self.d.cfg, &self.flow, guards)
-                        .await?;
-                    let actual = receipts
-                        .iter()
-                        .map(|f| f.receipt.clone())
-                        .collect::<Vec<_>>();
-                    self.flow
-                        .external(&self.d, &actual, now_ms() as f64 / 1e3)?
-                }
-            };
-            steps = vec![fill];
-            steps.extend(self.flow.drain(&self.d, self.flow.last_receipt)?);
+            receipts = external;
+            steps = self.flow.accept(&self.d, report)?;
         }
         Ok(())
     }
-    async fn marks(&mut self, live: &mut Clock<'_>, raw: &mut ticks::Raw, to: i64) -> Result<()> {
-        for row in raw.marks_through(to)? {
-            if row.ms <= self.flow.start * 1000 {
+    async fn marks(&mut self, live: &mut Clock<'_>, markets: &mut Markets, to: i64) -> Result<()> {
+        let mut rows = markets
+            .execution
+            .raw
+            .marks_through(to)?
+            .into_iter()
+            .map(|m| (m, false))
+            .collect::<Vec<_>>();
+        let shared = markets.signal.is_none();
+        if let Some(signal) = &mut markets.signal {
+            rows.extend(signal.raw.marks_through(to)?.into_iter().map(|m| (m, true)));
+            rows.sort_by_key(|(m, _)| m.ms);
+        }
+        for (row, signal) in rows {
+            if row.ms <= self.flow.primary.start * 1000 {
                 continue;
             }
             let at = row.ms as f64 / 1e3;
-            let edges = live.mark(at, row.price)?;
-            let mut steps = Vec::new();
-            if let Some(liquidation) = self.flow.marked(&self.d, at, row.price)? {
-                steps.push(liquidation);
+            let edges = if signal || shared {
+                live.mark(at, row.price)?
             } else {
+                vec![]
+            };
+            let mut steps = if signal {
+                vec![]
+            } else {
+                self.flow.marked(&self.d, at, row.price)?
+            };
+            if steps.is_empty() {
                 for e in edges {
                     steps.extend(self.flow.edge(&self.d, at, e)?);
                 }
@@ -175,41 +208,51 @@ impl Session<'_> {
             if !steps.is_empty() {
                 self.settle(live, self.tick(at), steps).await?;
                 ensure!(
-                    self.flow.stats.maintenance_calls == 0,
+                    self.flow.stats().maintenance_calls == 0,
                     "模拟维持保证金不足，结束执行"
                 );
             }
         }
         Ok(())
     }
-    async fn trade(&mut self, live: &mut Clock<'_>, p: Print, boundary: bool) -> Result<()> {
+    async fn trade(
+        &mut self,
+        live: &mut Clock<'_>,
+        p: Print,
+        first: bool,
+        signal: bool,
+        shared: bool,
+    ) -> Result<()> {
         let at = p.ms as f64 / 1000.;
-        let first = boundary || !live.opened();
-        let before = self.flow.pending.as_ref().map(|t| t.order.id);
+        let before = self.flow.primary.sequence;
         let mut actions = vec![];
-        if first {
-            self.flow.quote = p.price;
+        if !signal && (first || !shared) {
+            self.flow.quote(p.price);
         }
-        if !live.opened() {
-            for edge in live.opening(at, p.price)? {
+        if (shared || signal) && !live.opened() {
+            for mut edge in live.opening(at, p.price)? {
+                if signal {
+                    self.account_prices(&mut edge, self.flow.primary.quote, self.flow.primary.mark);
+                }
                 actions.extend(self.flow.edge(&self.d, at, edge)?);
             }
         }
         actions.extend(self.flow.timeout(&self.d, at)?);
-        if let Broker::Paper(paper) = &mut self.broker
-            && let Some(id) = before
-            && self.flow.pending.as_ref().is_some_and(|t| t.order.id == id)
-            && let Some(fill) = paper.print(
-                &self.d,
-                &mut self.flow,
-                p.ms * 1000,
-                p.price,
-                p.volume,
-                first,
-            )?
+        if !signal
+            && let Broker::Paper(paper) = &mut self.broker
+            && self.flow.legs().any(|f| f.pending.is_some())
         {
-            actions.push(fill);
-            actions.extend(self.flow.drain(&self.d, at)?);
+            actions.extend(self.flow.print(
+                &self.d,
+                paper,
+                Trade {
+                    micros: p.ms * 1000,
+                    price: p.price,
+                    units: p.volume,
+                    first,
+                },
+                before,
+            )?);
         }
         if !actions.is_empty() {
             let mut bar = self.tick(at);
@@ -222,13 +265,50 @@ impl Session<'_> {
         }
         Ok(())
     }
-    async fn close(&mut self, live: &mut Clock<'_>, boundary: Option<Print>) -> Result<()> {
+    fn account_prices(&self, edge: &mut Edge, price: f64, mark: f64) {
+        if let Edge::Admit(r) = edge {
+            r.entry.quote = price;
+            r.entry.mark = mark;
+            r.stop = self.contract.round_price(r.stop, r.entry.side > 0);
+        }
+    }
+    async fn close(&mut self, live: &mut Clock<'_>, markets: &mut Markets) -> Result<()> {
+        let step = i64::from(self.d.cfg.context.interval);
+        let end = live.last() + step;
+        let execution = markets.execution.close(end)?;
+        let shared = markets.signal.is_none();
+        let observed = if let Some(s) = &mut markets.signal {
+            s.close(end)?
+        } else {
+            execution
+        };
+        let boundary = markets
+            .signal
+            .as_ref()
+            .unwrap_or(&markets.execution)
+            .next
+            .filter(|p| p.ms == end * 1000);
         let Close {
-            bar,
-            first,
-            funding,
+            mut bar,
+            mut first,
+            mut funding,
             mut edges,
-        } = live.close().await?;
+        } = live.close(observed).await?;
+        if !shared {
+            bar = execution.bar;
+            first = execution.first;
+            funding = feed::settlement(
+                &self.contract,
+                end - step,
+                end,
+                bar.mark.context("执行平台标记价格缺失")?,
+            )
+            .await?;
+        }
+        if let Some(at) = self.flow.missing_close(&self.d, bar.ts, bar.close) {
+            let price = markets::historical_close(&self.contract, at).await?;
+            self.flow.before_start(at, price)?;
+        }
         ensure!(
             now_ms() < (bar.ts + i64::from(self.d.cfg.context.interval)) * 1000,
             "补读完成时采样已过期，停止推进"
@@ -240,6 +320,11 @@ impl Session<'_> {
             ensure!(p.ms == bar.ts * 1000, "首笔成交不在收盘边界");
             edges.extend(live.opening(end, p.price)?);
         }
+        if !shared {
+            for edge in &mut edges {
+                self.account_prices(edge, bar.close, bar.mark.unwrap());
+            }
+        }
         // Independent main-frame exits are timestamped one millisecond
         // after the sample quote. Respect this ordering at a shared close.
         let mut later = vec![];
@@ -250,11 +335,15 @@ impl Session<'_> {
             }
             _ => true,
         });
-        let mut steps = self.flow.close(
+        ensure!(
+            self.flow.primary.last_close + step == bar.ts,
+            "执行平台采样没有连续收盘"
+        );
+        let mut steps = self.flow.sample(
             &self.d,
             [end, bar.close, first, bar.open],
             bar.mark.context("缺少收盘标记价格")?,
-            funding,
+            funding.map(|v| (end, v)),
             edges,
         )?;
         for e in later {
@@ -268,8 +357,8 @@ impl Session<'_> {
             steps.extend(self.flow.edge(&self.d, at, e)?);
         }
         if let Broker::Connected { runner, guards } = &self.broker
-            && self.flow.balance.lots != 0
-            && self.flow.pending.is_none()
+            && self.flow.positions() != [0, 0]
+            && self.flow.legs().all(|f| f.pending.is_none())
         {
             runner
                 .check_layered(&self.contract, self.d.cfg, &self.flow, guards)
@@ -277,7 +366,7 @@ impl Session<'_> {
         }
         self.settle(live, bar, steps).await?;
         ensure!(
-            self.flow.stats.maintenance_calls == 0,
+            self.flow.stats().maintenance_calls == 0,
             "模拟维持保证金不足，结束执行"
         );
         Ok(())
@@ -312,7 +401,14 @@ pub(super) async fn execute(
         .instrument(&run.exchange, &run.symbol)
         .await?;
     let mut live = Live::prepare(db, &task.workspace, &run).await?;
-    let cfg = live.program().profile.execution_modules.clone();
+    let signal = if run.signal_exchange() == run.exchange {
+        contract.clone()
+    } else {
+        Source::Public
+            .instrument(run.signal_exchange(), &run.symbol)
+            .await?
+    };
+    let cfg = live.bind_markets(&signal, &contract, run.signal_mode())?;
     let m = &cfg.context;
     verify_contract(&contract, m)?;
     let step = i64::from(m.interval);
@@ -332,16 +428,13 @@ pub(super) async fn execute(
     if !task.current(db).await? {
         return Ok(());
     }
-    let mut ticks = ticks::raw(&contract, m.interval)?;
-    let seen = timeout(Duration::from_secs(35), ticks.recv())
-        .await
-        .context("实时逐笔连接超时")??;
+    let mut markets = Markets::new(&contract, &signal, m.interval).await?;
     let broker = if task.remote {
         let runner = connected::runner(db, task, access, account, &run, m.leverage).await?;
         runner
             .prepare_settings(
                 &run.symbol,
-                PositionMode::required(false),
+                PositionMode::required(cfg.hedge),
                 m.leverage,
                 d.cfg.costs.simulation.capital,
             )
@@ -356,12 +449,24 @@ pub(super) async fn execute(
     if !task.feed(db, Some("aligning")).await? {
         return Ok(());
     }
-    let start = (now_ms().max(seen.ms) / 1000 / step + 1) * step;
-    until(start * 1000 + ticks::CLOSE_LAG_MS).await;
+    let start = markets.start(step);
+    let mut flow = {
+        let mut activation =
+            std::pin::pin!(activate(&d, &mut live, &mut markets, &contract, start));
+        loop {
+            tokio::select! {
+                result = &mut activation => break result?,
+                _ = sleep(Duration::from_millis(400)) => {
+                    if !task.current(db).await? {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+    };
     if !task.current(db).await? {
         return Ok(());
     }
-    let mut flow = live.arm(start).await?;
     book.restore(&mut flow).await?;
     ensure!(
         now_ms() < (start + step) * 1000,
@@ -380,7 +485,29 @@ pub(super) async fn execute(
         contract,
         broker,
     };
-    follow(db, task, &mut session, &mut live, &mut ticks).await
+    follow(db, task, &mut session, &mut live, &mut markets).await
+}
+
+async fn activate(
+    d: &Decisions<'_>,
+    live: &mut Live,
+    markets: &mut Markets,
+    contract: &Instrument,
+    start: i64,
+) -> Result<Portfolio> {
+    let step = i64::from(d.cfg.context.interval);
+    let (previous, mark, signal_mark) = markets.align(start, step).await?;
+    let lookback = if d.cfg.pullback_rules.is_empty() {
+        0
+    } else {
+        i64::from(d.cfg.allocation.lookback_secs)
+    };
+    let (seed, rows) = tokio::try_join!(
+        live.arm(start, signal_mark),
+        feed::prior(contract, start, step, lookback, previous)
+    )?;
+    let start_mark = if markets.signal.is_none() { seed } else { mark };
+    Portfolio::new(d, Flow::new(d, start, start_mark, rows)?)
 }
 
 async fn follow(
@@ -388,9 +515,8 @@ async fn follow(
     task: &Task,
     s: &mut Session<'_>,
     live: &mut Clock<'_>,
-    ticks: &mut ticks::Raw,
+    markets: &mut Markets,
 ) -> Result<()> {
-    let mut held: Option<Print> = None;
     let mut checked = Instant::now();
     loop {
         if checked.elapsed() >= Duration::from_millis(400) {
@@ -399,11 +525,11 @@ async fn follow(
             }
             checked = Instant::now();
         }
-        if ready(s, live, ticks, &mut held).await? {
+        if ready(s, live, markets).await? {
             if !task.current(db).await? {
                 return Ok(());
             }
-            finish(s, live, ticks, &mut held).await?;
+            finish(s, live, markets).await?;
             if !task.feed(db, Some("streaming")).await? {
                 return Ok(());
             }
@@ -411,73 +537,65 @@ async fn follow(
     }
 }
 
-async fn ready(
-    s: &mut Session<'_>,
-    live: &mut Clock<'_>,
-    ticks: &mut ticks::Raw,
-    held: &mut Option<Print>,
-) -> Result<bool> {
+async fn ready(s: &mut Session<'_>, live: &mut Clock<'_>, markets: &mut Markets) -> Result<bool> {
     let step = i64::from(s.d.cfg.context.interval);
     let end = (live.last() + step) * 1000;
-    if held.is_none() {
-        *held = ticks.poll(Duration::from_millis(200)).await?;
-    }
+    markets.read().await?;
     ensure!(now_ms() < end + step * 1000, "实时采样已过期，停止推进");
-    if let Some(p) = *held
-        && p.ms < end
-    {
-        *held = None;
-        if p.ms < s.flow.start * 1000 {
-            return Ok(false);
+    if let Some((p, signal)) = markets.next() {
+        if p.ms >= end {
+            // The successor proves this window complete; never use its
+            // price before the observed close.
+            ensure!(
+                std::iter::once(&markets.execution)
+                    .chain(&markets.signal)
+                    .all(|b| b.next.is_some_and(|p| p.ms < end + step * 1000)),
+                "逐笔成交跨过了整个采样窗口，不能推断缺失的首价"
+            );
+            until(end + ticks::CLOSE_LAG_MS).await;
+            return Ok(true);
         }
         ensure!(
             p.ms >= live.last() * 1000,
             "收盘后收到上一周期的成交，需重新校验"
         );
         until(p.ms).await;
-        s.marks(live, ticks, p.ms).await?;
-        s.trade(live, p, false).await?;
-        return Ok(false);
-    }
-    // A wall-clock delay alone says nothing about packets in flight.
-    // Raw verifies contiguous trade IDs and monotone exchange times. Hold
-    // the successor as proof the previous window is complete. Its price
-    // cannot influence any earlier decision.
-    if let Some(next) = held.as_ref() {
-        ensure!(
-            next.ms < end + step * 1000,
-            "逐笔成交跨过了整个采样窗口，不能推断缺失的首价"
-        );
-        until(end + ticks::CLOSE_LAG_MS).await;
-        return Ok(true);
-    }
-
-    let clock = now_ms().min(end - 1);
-    if live.opened() {
-        s.marks(live, ticks, clock).await?;
-    }
-    let at = clock as f64 / 1e3;
-    if let Some(exit) = s.flow.timeout(&s.d, at)? {
-        s.settle(live, s.tick(at), vec![exit]).await?;
+        s.marks(live, markets, p.ms).await?;
+        let shared = markets.signal.is_none();
+        let b = if signal {
+            markets.signal.as_mut().unwrap()
+        } else {
+            &mut markets.execution
+        };
+        let first = b.first.is_none();
+        b.next = None;
+        b.push(p, end / 1000)?;
+        s.trade(live, p, first, signal, shared).await?;
+    } else {
+        let mut clock = now_ms().min(end - 1);
+        if let Some(next) = std::iter::once(&markets.execution)
+            .chain(&markets.signal)
+            .filter_map(|s| s.next.map(|p| p.ms))
+            .min()
+        {
+            clock = clock.min(next);
+        }
+        if live.opened() {
+            s.marks(live, markets, clock).await?;
+        }
+        let at = clock as f64 / 1e3;
+        let exits = s.flow.timeout(&s.d, at)?;
+        if !exits.is_empty() {
+            s.settle(live, s.tick(at), exits).await?;
+        }
     }
     Ok(false)
 }
 
-async fn finish(
-    s: &mut Session<'_>,
-    live: &mut Clock<'_>,
-    ticks: &mut ticks::Raw,
-    held: &mut Option<Print>,
-) -> Result<()> {
+async fn finish(s: &mut Session<'_>, live: &mut Clock<'_>, markets: &mut Markets) -> Result<()> {
     let end = (live.last() + i64::from(s.d.cfg.context.interval)) * 1000;
-    s.marks(live, ticks, end - 1).await?;
-    ticks.check_mark(end)?;
-    let boundary = held.take_if(|p| p.ms == end);
-    s.close(live, boundary).await?;
-    if let Some(p) = boundary {
-        s.trade(live, p, true).await?;
-    }
-    Ok(())
+    s.marks(live, markets, end - 1).await?;
+    s.close(live, markets).await
 }
 
 #[cfg(test)]
@@ -485,20 +603,33 @@ pub(super) async fn verify_public_stream(mut live: Live, count: i64) -> Result<(
     // No user workspace, private client, executor or task is created.
     let temp = tempfile::tempdir()?;
     let db = Store::open(temp.path()).await?;
-    let cfg = live.program().profile.execution_modules.clone();
+    let m = &live.program().profile.execution_modules.context;
+    let venue = std::env::var("QX_PUBLIC_VENUE").unwrap_or_else(|_| m.venue.clone());
+    let signal = std::env::var("QX_PUBLIC_SIGNAL").unwrap_or_else(|_| venue.clone());
+    let contract = Source::Public.instrument(&venue, &m.contract).await?;
+    let signal = Source::Public.instrument(&signal, &m.contract).await?;
+    let cfg = live.bind_markets(
+        &signal,
+        &contract,
+        if std::env::var("QX_PUBLIC_SIGNAL").is_ok() {
+            super::replay::SignalSource::Strategy
+        } else {
+            Default::default()
+        },
+    )?;
     let d = Decisions::new(&cfg)?;
     let m = &cfg.context;
     let step = i64::from(m.interval);
-    let contract = Source::Public.instrument(&m.venue, &m.contract).await?;
     verify_contract(&contract, m)?;
     live.warm((Utc::now().timestamp() - 2) / step * step)
         .await?;
-    let mut ticks = ticks::raw(&contract, m.interval)?;
-    let seen = timeout(Duration::from_secs(40), ticks.recv()).await??;
-    let start = (now_ms().max(seen.ms) / 1000 / step + 1) * step;
-    until(start * 1000 + ticks::CLOSE_LAG_MS).await;
-    let flow = live.arm(start).await?;
-    assert!(flow.pending.is_none() && flow.active.is_none());
+    let mut markets = Markets::new(&contract, &signal, m.interval).await?;
+    let start = markets.start(step);
+    let flow = activate(&d, &mut live, &mut markets, &contract, start).await?;
+    assert!(
+        flow.legs()
+            .all(|f| f.pending.is_none() && f.active.is_none())
+    );
     let key = Identity {
         workspace: "audit".into(),
         account: "audit-paper".into(),
@@ -515,16 +646,15 @@ pub(super) async fn verify_public_stream(mut live: Live, count: i64) -> Result<(
         broker: Broker::Paper(Paper::default()),
     };
     let mut live = live.clock()?;
-    let mut held = None;
     for i in 1..=count {
-        while !ready(&mut s, &mut live, &mut ticks, &mut held).await? {}
-        finish(&mut s, &mut live, &mut ticks, &mut held).await?;
-        assert_eq!(s.flow.last_close, start + i * step);
-        assert_eq!(s.flow.last_close, live.last());
-        assert_eq!(s.flow.samples, i as u64);
+        while !ready(&mut s, &mut live, &mut markets).await? {}
+        finish(&mut s, &mut live, &mut markets).await?;
+        assert_eq!(s.flow.primary.last_close, start + i * step);
+        assert_eq!(s.flow.primary.last_close, live.last());
+        assert_eq!(s.flow.primary.samples, i as u64);
         eprintln!(
             "verified public interval {i}, close lag {} ms",
-            now_ms() - s.flow.last_close * 1000
+            now_ms() - s.flow.primary.last_close * 1000
         );
     }
     Ok(())

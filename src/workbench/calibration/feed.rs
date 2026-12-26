@@ -14,9 +14,11 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+mod funding;
+pub(super) mod observed;
+use funding::rates;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct FeedSpec {
     pub trade_volume: f64,
@@ -27,6 +29,7 @@ pub(super) struct FeedSpec {
 pub(super) struct Batch {
     pub start: i64,
     pub bars: Vec<Bar>,
+    pub openings: Option<Vec<f64>>,
     pub marks: Vec<Bar>,
     pub funding: Vec<(i64, f64)>,
 }
@@ -78,97 +81,18 @@ async fn range(inst: &Instrument, step: u32, start: i64, end: i64) -> Result<Vec
     complete(&rows, i64::from(step), start, end).with_context(source)?;
     Ok(rows)
 }
-async fn marks(inst: &Instrument, start: i64, end: i64) -> Result<Vec<Bar>> {
-    let feed = Feed::new(inst, 10)?;
+async fn marks(inst: &Instrument, interval: u32, start: i64, end: i64) -> Result<Vec<Bar>> {
+    let feed = Feed::new(inst, interval)?;
     let mut cursor = start;
     let mut rows = vec![];
     while cursor < end {
-        let to = (cursor + feed.page_size() * 10).min(end);
-        let url = feed
-            .url(cursor, to)
-            .replace("?contract=", "?contract=mark_");
-        let body = quotes::window(url, to).await?;
-        rows.extend(feed.decode(&body, cursor, to)?);
+        let to = (cursor + feed.mark_limit() * i64::from(interval)).min(end);
+        let body = quotes::window(feed.mark_url(cursor, to), to).await?;
+        rows.extend(feed.decode_marks(&body, cursor, to)?);
         cursor = to;
     }
-    complete(&rows, 10, start, end)?;
+    complete(&rows, i64::from(interval), start, end)?;
     Ok(rows)
-}
-// The schedule can roll before the historical rate is published. In
-// either order require a row for the actual boundary, never the forecast.
-#[derive(Debug, PartialEq)]
-enum FundingWindow {
-    Between,
-    History,
-    Due(i64),
-}
-fn funding_window(contract: &Value, start: i64, end: i64) -> Result<FundingWindow> {
-    let next = contract["funding_next_apply"]
-        .as_f64()
-        .context("缺少下次结算时间")?;
-    let period = contract["funding_interval"]
-        .as_i64()
-        .context("缺少资金费周期")?;
-    ensure!(
-        next.fract() == 0.
-            && (1.0..=253402300799.).contains(&next)
-            && (1..=86400).contains(&period),
-        "资金费计划无效"
-    );
-    let next = next as i64;
-    let last = if next <= end { next } else { next - period };
-    Ok(if start < last && last <= end {
-        FundingWindow::Due(last)
-    } else if next > end && start >= next - period {
-        FundingWindow::Between
-    } else {
-        FundingWindow::History
-    })
-}
-
-async fn rates(inst: &Instrument, start: i64, end: i64) -> Result<Vec<(i64, f64)>> {
-    let contract = quotes::gate_contract(&inst.symbol).await?;
-    let expected = match funding_window(&contract, start, end)? {
-        FundingWindow::Between => return Ok(vec![]),
-        FundingWindow::Due(t) => Some(t),
-        FundingWindow::History => None,
-    };
-    let url = format!(
-        "https://api.gateio.ws/api/v4/futures/usdt/funding_rate?contract={}&limit=50",
-        inst.symbol
-    );
-    // A minute-long cache could hide the settlement at the exact
-    // boundary and never expose it to the next open-left interval.
-    let raw = quotes::fetch(url, if expected.is_some() { 1 } else { 3 }).await?;
-    let list: Vec<Value> = serde_json::from_slice(&raw)?;
-    let mut out = Vec::new();
-    let mut covered = false;
-    for item in list {
-        let t = item["t"].as_i64().context("资金费率缺少结算时点")?;
-        let rate = item["r"]
-            .as_f64()
-            .or_else(|| item["r"].as_str()?.parse().ok())
-            .context("资金费率无效")?;
-        ensure!((-1.0..=1.0).contains(&rate), "资金费率越界");
-        if t <= start {
-            covered = true;
-        }
-        if t > start && t <= end {
-            out.push((t, rate));
-        }
-    }
-    out.sort_by_key(|x| x.0);
-    ensure!(
-        covered && out.windows(2).all(|v| v[0].0 < v[1].0),
-        "资金费率未覆盖更新区间或重复"
-    );
-    if let Some(due) = expected {
-        ensure!(
-            out.iter().any(|(t, _)| *t == due),
-            "本期资金费尚未发布，不能跳过该次结算"
-        );
-    }
-    Ok(out)
 }
 fn last<const N: usize>(rows: &[[f64; N]], start: i64) -> i64 {
     rows.last().map_or(start, |r| r[0] as i64)
@@ -184,19 +108,29 @@ async fn prices(
     until: i64,
     delay: u32,
 ) -> Result<()> {
-    ensure!(
-        spec.price_venue.as_deref() == Some("binance"),
-        "数据源尚未启用组合价格的增量行情"
-    );
-    let main = contract(&index.symbol, "binance", 1.)?;
-    let peer = contract(
-        index.reference.as_ref().context("缺少计价参照")?,
-        "binance",
-        1.,
-    )?;
+    let venue = spec
+        .price_venue
+        .as_deref()
+        .context("数据源尚未启用组合价格的增量行情")?;
+    let main = contract(&index.symbol, venue, 1.)?;
+    let peer = contract(index.reference.as_ref().context("缺少计价参照")?, venue, 1.)?;
     let from = start - i64::from(delay);
     let five = from / 300 * 300 - 289 * 300;
     let to = until / 300 * 300;
+    // The account feed already fetched these closed five-minute bars for
+    // indicator warm-up. Reuse only a contiguous same-market extension.
+    if venue == index.venue {
+        let after = last(&m.asset, five) as f64;
+        let start = m.five.partition_point(|r| r[0] <= after);
+        let mut previous = after;
+        for bar in &m.five[start..] {
+            if bar[0] != previous + 300. || bar[0] > to as f64 {
+                break;
+            }
+            m.asset.push([bar[0], bar[1], bar[2], bar[3], bar[4]]);
+            previous = bar[0];
+        }
+    }
     let (a, b, c) = tokio::try_join!(
         range(&main, 300, last(&m.asset, five), to),
         range(&peer, 300, last(&m.relative, five), to),
@@ -213,13 +147,9 @@ async fn prices(
     let feed = Feed::new(&main, 300)?;
     let mut cursor = last(&m.quoted, five);
     while cursor < to {
-        let hi = (cursor + feed.page_size() * 300).min(to);
-        let url = feed.url(cursor, hi).replace(
-            "https://fapi.binance.com/fapi/v1/",
-            "https://api.binance.com/api/v3/",
-        );
-        let raw = quotes::window(url, hi).await?;
-        let rows = feed.decode(&raw, cursor, hi)?;
+        let hi = (cursor + feed.page_size().min(900) * 300).min(to);
+        let raw = quotes::window(feed.spot_url(cursor, hi), hi).await?;
+        let rows = feed.spot_bars(&raw, cursor, hi)?;
         complete(&rows, 300, cursor, hi).context("组合价格的现货收盘尚未发布")?;
         m.quoted.extend(rows.into_iter().map(quote));
         cursor = hi;
@@ -273,11 +203,12 @@ pub(super) async fn gather(
     until: i64,
 ) -> Result<Batch> {
     let cfg = index.refresh.as_ref().context("此数据源未开通增量行情")?;
+    let step = i64::from(index.interval);
     ensure!(
-        index.venue == "gate" && index.interval == 10,
-        "该数据源没有对应的增量采样器"
+        native(&index.venue, index.interval),
+        "该周期须从连续逐笔和标记价实时生成，不允许用分钟线推测"
     );
-    ensure!(until > previous && until % 10 == 0, "未到下一个收盘时点");
+    ensure!(until > previous && until % step == 0, "未到下一个收盘时点");
     let start = if until - previous > 94000 {
         (until - 86400) / 300 * 300
     } else {
@@ -286,26 +217,54 @@ pub(super) async fn gather(
     if start > previous {
         *m = Market::default();
     }
-    let inst = contract(&index.symbol, "gate", cfg.trade_volume)?;
-    let base = contract(&index.symbol, "gate", cfg.source_volume)?;
+    let inst = contract(&index.symbol, &index.venue, cfg.trade_volume)?;
+    let (bars, marks, funding, ()) = tokio::try_join!(
+        range(&inst, index.interval, start, until),
+        marks(&inst, index.interval, start - step, until),
+        rates(&inst, start, until),
+        auxiliary(index, c, m, start, until, start > previous)
+    )?;
+    Ok(Batch {
+        start,
+        openings: None,
+        bars,
+        marks,
+        funding,
+    })
+}
+
+pub(super) fn capable(venue: &str, step: u32) -> bool {
+    venue.parse::<crate::exchange::venue::Venue>().is_ok() && matches!(step, 10 | 60 | 300)
+}
+pub(in crate::workbench) fn native(venue: &str, step: u32) -> bool {
+    capable(venue, step) && (step >= 60 || venue == "gate")
+}
+
+/// Prime only the slower, confirmed inputs when a venue does not publish
+/// subminute klines. The fast clock begins with the next full WS window.
+pub(super) async fn auxiliary(
+    index: &Index,
+    c: &Compiled,
+    m: &mut Market,
+    start: i64,
+    until: i64,
+    prime: bool,
+) -> Result<()> {
+    let cfg = index.refresh.as_ref().context("数据源没有增量配置")?;
+    let base = contract(&index.symbol, &index.venue, cfg.source_volume)?;
     let warmup = i64::try_from(c.plan.strategy.warmup.max(c.plan.strategy.clean_warmup))? + 64;
     let period = i64::from(c.plan.strategy.period_secs);
-    let preload = if start > previous {
+    let preload = if prime {
         ((warmup * period / 300).max(600) + 24).min(9400)
     } else {
         60
     };
     ensure!(
-        start == previous || warmup * period / 300 <= preload,
+        !prime || warmup * period / 300 <= preload,
         "预热超过公开行情覆盖范围"
     );
     let first = last(&m.five, start / 300 * 300 - preload * 300);
-    let (bars, marks, funding, five) = tokio::try_join!(
-        range(&inst, 10, start, until),
-        marks(&inst, start - 10, until),
-        rates(&inst, start, until),
-        range(&base, 300, first, until / 300 * 300)
-    )?;
+    let five = range(&base, 300, first, until / 300 * 300).await?;
     m.five.extend(
         five.into_iter()
             .map(|b| [b.ts as f64, b.open, b.high, b.low, b.close, b.volume]),
@@ -314,13 +273,23 @@ pub(super) async fn gather(
     if let Some(PriceModel::Ensemble { delay_secs, .. }) = &c.recipe.price {
         prices(index, m, cfg, start, until, *delay_secs).await?;
     }
-    Ok(Batch {
-        start,
-        bars,
-        marks,
-        funding,
-    })
+    Ok(())
 }
+
+pub(in crate::workbench) async fn settlement(
+    inst: &Instrument,
+    start: i64,
+    end: i64,
+    mark: f64,
+) -> Result<Option<f64>> {
+    let due = rates(inst, start, end).await?;
+    match due.as_slice() {
+        [] => Ok(None),
+        [(at, r)] if *at == end => Ok(Some(mark * r)),
+        _ => anyhow::bail!("资金费结算时点与标记价格未对齐"),
+    }
+}
+
 fn compact<const N: usize>(rows: &mut Vec<[f64; N]>, cut: i64) {
     let left = rows.partition_point(|r| r[0] < cut as f64);
     rows.drain(..left);
@@ -335,12 +304,20 @@ pub(super) fn retain(m: &mut Market, now: i64) {
     }
 }
 
-pub(super) async fn prior(index: &Index, until: i64, step: i64, lookback: i64) -> Result<Vec<Bar>> {
-    let spec = index.refresh.as_ref().context("数据源没有增量配置")?;
-    let inst = contract(&index.symbol, &index.venue, spec.trade_volume)?;
+pub(in crate::workbench) async fn prior(
+    inst: &Instrument,
+    until: i64,
+    step: i64,
+    lookback: i64,
+    observed: f64,
+) -> Result<std::collections::VecDeque<[f64; 2]>> {
     let n = (lookback + step - 1) / step + 1;
     ensure!(n * step <= 94000, "回踩观察期超出实时采样可覆盖的范围");
-    range(&inst, index.interval, until - n * step, until).await
+    if !native(&inst.exchange, step as u32) {
+        return Ok([[until as f64, observed]].into());
+    }
+    let bars = range(inst, step as u32, until - n * step, until).await?;
+    Ok(bars.into_iter().map(|b| [b.ts as f64, b.close]).collect())
 }
 
 /// Only retry reads, never a transition of the learning cursor or an order.
@@ -352,6 +329,7 @@ pub(super) async fn settled(
     m: &mut Market,
     start: i64,
     end: i64,
+    observed: Option<Bar>,
 ) -> Result<Batch> {
     use tokio::time::{Duration, Instant, sleep, timeout_at};
     let mut last = None;
@@ -364,7 +342,30 @@ pub(super) async fn settled(
             sleep(Duration::from_millis(delay)).await;
         }
         let limit = deadline.min(Instant::now() + Duration::from_millis(3200));
-        match timeout_at(limit, gather(index, c, m, start, end)).await {
+        let collect = async {
+            if let Some(bar) = observed {
+                let spec = index.refresh.as_ref().context("数据源没有增量配置")?;
+                let inst = contract(&index.symbol, &index.venue, spec.trade_volume)?;
+                ensure!(
+                    bar.ts == end && start + i64::from(index.interval) == end && bar.mark.is_some(),
+                    "逐笔采样窗口不完整"
+                );
+                bar.validate(index.interval)?;
+                let (funding, ()) = tokio::try_join!(
+                    rates(&inst, start, end),
+                    auxiliary(index, c, m, start, end, false)
+                )?;
+                return Ok(Batch {
+                    start,
+                    bars: vec![bar],
+                    openings: None,
+                    marks: vec![],
+                    funding,
+                });
+            }
+            gather(index, c, m, start, end).await
+        };
+        match timeout_at(limit, collect).await {
             Ok(Ok(batch)) => return Ok(batch),
             Ok(Err(err))
                 if err.is::<crate::market::collector::Throttled>()
@@ -378,20 +379,4 @@ pub(super) async fn settled(
     }
     Err(last.unwrap_or_else(|| anyhow::anyhow!("本次收盘数据补读已超时")))
         .context("无法取得完整收盘数据")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{FundingWindow::*, funding_window};
-    use serde_json::json;
-    #[test]
-    fn funding_boundary_is_required_before_and_after_the_schedule_rolls() {
-        let cfg = |t| json!({"funding_next_apply":t,"funding_interval":3600});
-        for next in [7200, 10800] {
-            assert_eq!(funding_window(&cfg(next), 7190, 7200).unwrap(), Due(7200));
-        }
-        assert_eq!(funding_window(&cfg(10800), 7200, 7210).unwrap(), Between);
-        assert_eq!(funding_window(&cfg(10800), 3600, 3610).unwrap(), History);
-        assert!(funding_window(&json!({}), 7190, 7200).is_err());
-    }
 }

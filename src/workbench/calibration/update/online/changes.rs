@@ -7,20 +7,21 @@ use anyhow::{Result, ensure};
 pub(super) struct Changes {
     pub ready: bool,
     price: bool,
-    observed: Option<(i64, usize)>,
+    observed: [Option<(i64, usize)>; 2],
     output: Vec<Edge>,
     pub recent: Signals,
 }
 impl Changes {
     pub fn seed(c: &Cursor, price: bool, recent: Signals) -> Self {
+        let mut observed = [None; 2];
+        for p in c.references() {
+            observed[usize::from(p.order.side < 0)] = Some((p.order.pulse.at, p.releases.len()));
+        }
         Self {
             ready: true,
             price,
             recent,
-            observed: c
-                .current
-                .as_ref()
-                .map(|p| (p.order.pulse.at, p.releases.len())),
+            observed,
             output: vec![],
         }
     }
@@ -34,7 +35,8 @@ impl Sink for Changes {
     }
     fn changed(&mut self, p: &Projection) -> Result<()> {
         let id = p.order.pulse.at;
-        let seen = match self.observed {
+        let leg = usize::from(p.order.side < 0);
+        let seen = match self.observed[leg] {
             Some((key, seen)) => {
                 ensure!(key == id && seen <= p.releases.len(), "参照时钟发生跳变");
                 seen
@@ -55,12 +57,12 @@ impl Sink for Changes {
                 cumulative: item.cumulative,
             });
         }
-        self.observed = Some((id, p.releases.len()));
+        self.observed[leg] = Some((id, p.releases.len()));
         Ok(())
     }
     fn decision(&mut self, p: Projection) -> Result<()> {
         self.changed(&p)?;
-        self.observed = None;
+        self.observed[usize::from(p.order.side < 0)] = None;
         Ok(())
     }
 }

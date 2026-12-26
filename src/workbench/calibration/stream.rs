@@ -89,9 +89,16 @@ impl Sink for Ledger {
 }
 impl Ledger {
     pub fn complete(mut self, cursor: &Cursor, price: bool, until: i64) -> Vec<Decision> {
-        if let Some(p) = &cursor.current {
+        for p in cursor.references() {
             self.0.push(Decision::from(p));
         }
+        // Opposite sides may finish in reverse order. At equal times
+        // the order of admissions, not the later exits, determines priority.
+        self.0.sort_by(|a, b| {
+            a.stop_at
+                .total_cmp(&b.stop_at)
+                .then_with(|| a.entry.id.cmp(&b.entry.id))
+        });
         self.0.retain(|r| r.stop_at < until as f64);
         for row in &mut self.0 {
             if !price {

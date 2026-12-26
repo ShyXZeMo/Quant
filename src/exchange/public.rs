@@ -6,7 +6,10 @@ use serde_json::Value;
 use super::venue::Venue;
 mod heartbeat;
 mod live;
+mod marks;
+mod spot;
 pub(crate) use heartbeat::Heartbeat;
+pub(crate) mod precision;
 pub(crate) mod trades;
 
 pub struct Feed {

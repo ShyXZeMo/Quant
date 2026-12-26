@@ -88,9 +88,9 @@ Windows x64 在构建后运行
 
 ```powershell
 python tools/package.py windows
-python tools/smoke.py dist/QuantXZeMo-Windows-x64-v0.3.22
-python tools/runner_check.py --binary dist/QuantXZeMo-Windows-x64-v0.3.22/QuantXZeMo.exe
-python tools/restart_check.py dist/QuantXZeMo-Windows-x64-v0.3.22
+python tools/smoke.py dist/QuantXZeMo-Windows-x64-v0.3.23
+python tools/runner_check.py --binary dist/QuantXZeMo-Windows-x64-v0.3.23/QuantXZeMo.exe
+python tools/restart_check.py dist/QuantXZeMo-Windows-x64-v0.3.23
 ```
 
 Linux x64 安装目标工具链和 musl 编译工具后运行
@@ -99,7 +99,7 @@ Linux x64 安装目标工具链和 musl 编译工具后运行
 rustup target add x86_64-unknown-linux-musl
 cargo build --release --locked --target x86_64-unknown-linux-musl
 python tools/package.py linux
-python tools/smoke.py dist/QuantXZeMo-Linux-x64-v0.3.22
+python tools/smoke.py dist/QuantXZeMo-Linux-x64-v0.3.23
 ```
 
 对比外部 SHA-256 与包内 `SHA256SUMS`。解压源码到新目录，再次构建，检查编译时依赖、静态资源和相对链接。跨版本测试可给 `tools/smoke.py` 追加 `--previous <旧版程序>`。签名与安装验证流程见[软件更新](updates.md)。模拟环境的回执不能证明真实交易所允许某个账户交易，也不能保证收益。
@@ -125,4 +125,4 @@ cargo test --locked --release --lib compare_saved_admissions -- --ignored --noca
 cargo test --locked --release --lib compare_streaming_execution -- --ignored --nocapture
 ```
 
-`public_signal_clock` 是另一个默认跳过的可选验证。它连接公开行情、用临时模拟账本检查实时窗口，不需要交易所凭据。通过 `QX_PUBLIC_INTERVALS` 指定观察窗口个数。公开行情受网络、交易所发布时间与限流影响，不能替代离线一致性检查。
+`public_signal_clock` 是另一个默认跳过的可选验证。它连接公开行情、用临时模拟账本检查实时窗口，不需要交易所凭据。通过 `QX_PUBLIC_VENUE` 选择执行平台，`QX_PUBLIC_INTERVALS` 指定观察窗口个数。需要对照时再设置 `QX_PUBLIC_SIGNAL`。使用 `public_minute_clock_with_dual_positions` 或 `public_five_minute_clock_with_dual_positions` 可以用内置合成规则单独核对公开的 1 分钟或 5 分钟收盘。这两项不需要本机研究数据，默认跳过。公开行情受网络、交易所发布时间与限流影响，不能替代离线一致性检查。

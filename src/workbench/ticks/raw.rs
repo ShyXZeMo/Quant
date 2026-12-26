@@ -2,9 +2,9 @@
 //! latest-value channel. A short disconnect can be repaired only with a
 //! verified overlap of the same public contract. No cross-venue substitution.
 use super::{Instrument, Print, Receiver, channel};
+use crate::exchange::public::{Feed, precision::Mark};
 use crate::workbench::quotes;
 use anyhow::{Context, Result, ensure};
-use serde_json::Value;
 use std::{collections::VecDeque, time::Duration};
 use tokio::{
     sync::broadcast,
@@ -20,7 +20,7 @@ pub(in crate::workbench) struct Raw {
     checked: Instant,
     marks: broadcast::Receiver<Mark>,
     head: Option<Mark>,
-    latest_mark: i64,
+    latest_mark: Option<Mark>,
 }
 
 pub(in crate::workbench) fn raw(inst: &Instrument, step: u32) -> Result<Raw> {
@@ -34,37 +34,8 @@ pub(in crate::workbench) fn raw(inst: &Instrument, step: u32) -> Result<Raw> {
         checked: Instant::now(),
         marks: tx.marks.subscribe(),
         head: None,
-        latest_mark: 0,
+        latest_mark: None,
     })
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(in crate::workbench) struct Mark {
-    pub ms: i64,
-    pub price: f64,
-}
-
-pub(super) fn mark(symbol: &str, bytes: &[u8], now: i64) -> Result<Option<Mark>> {
-    let v: Value = serde_json::from_slice(bytes)?;
-    ensure!(
-        v["error"].is_null() && v["event"] != "error",
-        "交易所拒绝标记价订阅"
-    );
-    if v["event"] != "update" || v["channel"] != "futures.tickers" {
-        return Ok(None);
-    }
-    let rows = v["result"].as_array().context("标记价格缺少报价")?;
-    let row = rows
-        .iter()
-        .find(|row| row["contract"] == symbol)
-        .context("标记价格合约不匹配")?;
-    let ms = v["time_ms"].as_i64().context("标记价格缺少时间戳")?;
-    let price = numeric(&row["mark_price"])?;
-    ensure!(
-        (1e-12..=1e12).contains(&price) && (now - 15000..=now + 2000).contains(&ms),
-        "标记价格过期或无效"
-    );
-    Ok(Some(Mark { ms, price }))
 }
 
 impl Raw {
@@ -86,19 +57,23 @@ impl Raw {
                 self.head = Some(row);
                 break;
             }
-            ensure!(row.ms >= self.latest_mark, "实时标记价时钟倒退");
-            self.latest_mark = row.ms;
+            ensure!(
+                self.latest_mark.is_none_or(|old| row.ms >= old.ms),
+                "实时标记价时钟倒退"
+            );
+            self.latest_mark = Some(row);
             out.push(row);
         }
         Ok(out)
     }
-    pub fn check_mark(&self, end: i64) -> Result<()> {
+    pub fn check_mark(&self, end: i64) -> Result<Mark> {
+        let mark = self.latest_mark.context("标记价格订阅尚无有效报价")?;
         ensure!(
-            self.latest_mark > 0 && (1..=15000).contains(&(end - self.latest_mark)),
+            (1..=15000).contains(&(end - mark.ms)),
             "标记价格订阅缺少最近更新，收盘时间 {end}，最近一次更新时间 {}",
-            self.latest_mark
+            mark.ms
         );
-        Ok(())
+        Ok(mark)
     }
 
     pub async fn recv(&mut self) -> Result<Print> {
@@ -112,13 +87,12 @@ impl Raw {
         if self.ready.is_empty() {
             match timeout(wait, self.stream.recv()).await {
                 Ok(Ok(Some(p))) => {
-                    if let Some(a) = self.last
-                        && self.contract.exchange == "gate"
-                    {
+                    if let Some(a) = self.last {
                         if p.id <= a.id {
+                            ensure!(p.id != a.id || p == a, "同一成交编号的数据发生变化");
                             return Ok(None);
                         }
-                        if p.id != a.id + 1 {
+                        if self.contract.exchange != "bitget" && p.id != a.id + 1 {
                             self.repair(a, Some(p)).await?;
                         } else {
                             self.ready.push_back(p);
@@ -152,14 +126,8 @@ impl Raw {
         }
     }
     async fn repair(&mut self, anchor: Print, required: Option<Print>) -> Result<()> {
-        ensure!(
-            self.contract.exchange == "gate",
-            "逐笔连接中断，不能跳过成交记录"
-        );
-        let url = format!(
-            "https://api.gateio.ws/api/v4/futures/usdt/trades?contract={}&limit=1000",
-            self.contract.symbol
-        );
+        let feed = Feed::new(&self.contract, 60)?;
+        let url = feed.recovery_url(anchor)?;
         let mut last = None;
         for delay in [0, 220, 600] {
             if delay > 0 {
@@ -171,7 +139,7 @@ impl Raw {
                 } else {
                     quotes::live_tail(url.clone()).await?.into()
                 };
-                overlap(&self.contract, &bytes, anchor, required)
+                feed.recover(&bytes, anchor, required)
             })
             .await;
             match result {
@@ -181,7 +149,8 @@ impl Raw {
                     return Ok(());
                 }
                 Ok(Err(e))
-                    if e.downcast_ref::<reqwest::Error>().is_some() && !quotes::temporary(&e) =>
+                    if e.is::<crate::market::collector::Throttled>()
+                        || (e.is::<reqwest::Error>() && !quotes::temporary(&e)) =>
                 {
                     return Err(e);
                 }
@@ -193,77 +162,10 @@ impl Raw {
     }
 }
 
-fn numeric(v: &Value) -> Result<f64> {
-    v.as_f64()
-        .or_else(|| v.as_str()?.parse().ok())
-        .filter(|n| n.is_finite())
-        .context("补读的逐笔数值无效")
-}
-fn overlap(
-    inst: &Instrument,
-    bytes: &[u8],
-    anchor: Print,
-    required: Option<Print>,
-) -> Result<Vec<Print>> {
-    let rows: Vec<Value> = serde_json::from_slice(bytes)?;
-    let index = rows
-        .iter()
-        .position(|v| v["id"].as_u64() == Some(anchor.id))
-        .context("公开成交未覆盖最后一次逐笔记录")?;
-    let mut next = anchor.id;
-    let mut matched = required.is_none();
-    let mut out = vec![];
-    let mut time = anchor.ms;
-    for row in rows[..=index].iter().rev() {
-        let id = row["id"].as_u64().context("缺少补读成交编号")?;
-        ensure!(
-            id == next && row["contract"] == inst.symbol,
-            "补读成交编号或合约不连续"
-        );
-        next = next.checked_add(1).context("成交编号越界")?;
-        if row["is_internal"] == true {
-            ensure!(id != anchor.id, "补读锚点为内部成交");
-            continue;
-        }
-        // Some Gate REST responses encode seconds with a fractional part
-        // even in create_time_ms. The socket always uses integer milliseconds.
-        let v = numeric(&row["create_time_ms"])?;
-        let ms = if v < 1e11 {
-            (v * 1000.).round() as i64
-        } else {
-            v.floor() as i64
-        };
-        let price = numeric(&row["price"])?;
-        let volume = numeric(&row["size"])?.abs() * inst.contract_size;
-        ensure!(
-            price > 0. && volume > 0. && volume.is_finite() && ms >= time,
-            "补读成交价格、数量或时间无效"
-        );
-        let print = Print {
-            id,
-            ms,
-            price,
-            volume,
-        };
-        if id == anchor.id {
-            ensure!(print == anchor, "逐笔重叠记录发生变化");
-        } else {
-            if let Some(p) = required.filter(|p| p.id == id) {
-                ensure!(print == p, "补读与实时成交不一致");
-                matched = true;
-            }
-            out.push(print);
-        }
-        time = ms;
-    }
-    ensure!(matched, "最新成交仍未发布，无法核实中间成交");
-    Ok(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{Value, json};
     fn instrument() -> Instrument {
         Instrument {
             exchange: "gate".into(),
@@ -274,21 +176,59 @@ mod tests {
         }
     }
 
-    #[test]
-    fn future_or_stale_marks_cannot_validate_a_close() -> Result<()> {
-        let end = 1700000000000;
-        let (tx, marks) = broadcast::channel(8);
-        let mut raw = Raw {
+    fn reader(stream: broadcast::Receiver<Option<Print>>, marks: broadcast::Receiver<Mark>) -> Raw {
+        Raw {
             _keep: tokio::sync::watch::channel(None).1,
-            stream: broadcast::channel(1).1,
+            stream,
             contract: instrument(),
             ready: VecDeque::new(),
             last: None,
             checked: Instant::now(),
             marks,
             head: None,
-            latest_mark: 0,
+            latest_mark: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn alignment_drains_quotes_and_keeps_the_first_future_print() -> Result<()> {
+        let (tx, ticks) = broadcast::channel(256);
+        let (marks, rx) = broadcast::channel(4);
+        let end = 1700000000000;
+        let raw = reader(ticks, rx);
+        let producer = async {
+            for id in 1..=200 {
+                let p = Print {
+                    id,
+                    price: id as f64,
+                    volume: 1.,
+                    ms: end - (200 - id as i64) * 10,
+                };
+                marks.send(Mark {
+                    ms: p.ms,
+                    price: p.price + 0.5,
+                })?;
+                tx.send(Some(p))?;
+                tokio::task::yield_now().await;
+            }
+            Ok::<_, anyhow::Error>(())
         };
+        let consumer = async {
+            let mut s = super::super::Stream::from_raw(raw).await?;
+            assert_eq!(s.align(end / 1000).await?, (199., 199.5));
+            assert_eq!(s.next.unwrap().id, 200);
+            assert_eq!(s.raw.marks_through(end)?[0].price, 200.5);
+            Ok::<_, anyhow::Error>(())
+        };
+        tokio::try_join!(producer, consumer)?;
+        Ok(())
+    }
+
+    #[test]
+    fn future_or_stale_marks_cannot_validate_a_close() -> Result<()> {
+        let end = 1700000000000;
+        let (tx, marks) = broadcast::channel(8);
+        let mut raw = reader(broadcast::channel(1).1, marks);
         let quote = |ms| Mark { ms, price: 100. };
         tx.send(quote(end - 15001))?;
         tx.send(quote(end))?;
@@ -305,6 +245,7 @@ mod tests {
     #[test]
     fn verifies_both_overlap_edges_size_precision_and_all_intervening_ids() {
         let i = instrument();
+        let feed = Feed::new(&i, 60).unwrap();
         let p = |id| Print {
             id,
             price: 100.,
@@ -314,15 +255,69 @@ mod tests {
         let row = |id| json!({"contract":i.symbol,"id":id,"create_time_ms":1700000000.123,"size":"-0.1","price":"100"});
         let bytes = |v: Vec<Value>| serde_json::to_vec(&v).unwrap();
         let valid = bytes(vec![row(3), row(2), row(1)]);
-        assert_eq!(overlap(&i, &valid, p(1), Some(p(3))).unwrap(), [p(2), p(3)]);
+        assert_eq!(
+            feed.recover(&valid, p(1), Some(p(3))).unwrap(),
+            [p(2), p(3)]
+        );
         for bad in [
             vec![row(3), row(1)],
             vec![row(2), row(1)],
             vec![row(3), row(2)],
             vec![row(3), row(2), row(2), row(1)],
         ] {
-            assert!(overlap(&i, &bytes(bad), p(1), Some(p(3))).is_err());
+            assert!(feed.recover(&bytes(bad), p(1), Some(p(3))).is_err());
         }
-        assert!(overlap(&i, &valid, Print { price: 99., ..p(1) }, Some(p(3))).is_err());
+        assert!(
+            feed.recover(&valid, Print { price: 99., ..p(1) }, Some(p(3)))
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "public-only network probe for the four derivatives venues"]
+    async fn verified_ticks_and_marks() -> Result<()> {
+        use crate::workbench::tape::Source;
+        use chrono::Utc;
+        let mut all = tokio::task::JoinSet::new();
+        for venue in ["gate", "okx", "bitget", "binance"] {
+            all.spawn(async move {
+                let inst = Source::Public.instrument(venue, "ETH_USDT").await?;
+                let mut r = raw(&inst, 10)?;
+                let start = Instant::now();
+                let mut count = 0;
+                let mut marks = 0;
+                let mut prev = None;
+                while start.elapsed() < Duration::from_secs(24) {
+                    if let Some(p) = r.poll(Duration::from_millis(200)).await? {
+                        ensure!(
+                            prev.is_none_or(|a: Print| a.ms <= p.ms && a.id < p.id),
+                            "逐笔乱序"
+                        );
+                        prev = Some(p);
+                        count += 1;
+                    }
+                    let end = Utc::now().timestamp_millis();
+                    marks += r.marks_through(end)?.len();
+                    if count > 2 && marks >= 3 && start.elapsed() >= Duration::from_secs(4) {
+                        r.check_mark(end + 1)?;
+                        r.repair(prev.unwrap(), None).await?;
+                        eprintln!(
+                            "{venue} {count} prints, {marks} marks, {} verified beyond overlap",
+                            r.ready.len()
+                        );
+                        return Ok::<(), anyhow::Error>(());
+                    }
+                }
+                anyhow::bail!("{venue}: {count} prints and {marks} marks");
+            });
+        }
+        let mut failed = vec![];
+        while let Some(job) = all.join_next().await {
+            if let Err(e) = job? {
+                failed.push(format!("{e:#}"));
+            }
+        }
+        ensure!(failed.is_empty(), "{failed:?}");
+        Ok(())
     }
 }
