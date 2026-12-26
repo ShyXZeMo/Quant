@@ -108,7 +108,7 @@ const StrategyComponents=(()=>{
     if(!items.length&&!p)return;
     const card=node("div","cmp-summary"),top=node("div","cmp-top");
     const fresh=p&&p.auto_update;
-    top.append(node("strong",null,"模型与样本"),node("span","cmp-badge",!p?"随策略计算":fresh?"后台增量":"随回测计算"));
+    top.append(node("strong",null,"模型与样本"),node("span","cmp-badge",!p?"随策略计算":fresh?"后台增量":"随任务更新"));
     const cells=node("div","cmp-metrics");card.append(top,cells);
     for(const [k,win] of items){
       const stats=status?.progress?.[k],tile=node("div","cmp-metric");
@@ -116,6 +116,13 @@ const StrategyComponents=(()=>{
       tile.append(node("small",null,names[k]),node("strong",null,stats?stats.samples.toLocaleString("zh-CN")+" 条":mode));
       if(stats)tile.append(node("small",null,mode+" · "+date(stats.cutoff)));
       cells.append(tile);
+    }
+    if(p){
+      const live=realtime();
+      const mode=node("div","cmp-metric");
+      mode.append(node("small",null,"信号与撮合"),node("strong",null,live.enabled?"实时 · "+live.context.interval+" 秒":"历史归档"),
+        node("small",null,live.enabled?"回测 / 模拟 / 实盘":"仅回测"));
+      cells.append(mode);
     }
     if(status?.message)card.append(note(status.message));
     if(status?.as_of)card.append(note("已计算至 "+date(status.as_of)+" UTC · 新增 "+status.appended.toLocaleString("zh-CN")+" 根 · 历史撮合截至 "+date(status.archive_until)+" UTC"));
@@ -127,6 +134,17 @@ const StrategyComponents=(()=>{
     if(status?.retry)card.append(note(status.retry.message,true));
     if(state.dirty&&status)card.append(note("以上为已保存版本。新参数在保存或回测后生效。"));
     host.append(card);
+  }
+  // A new draft can inherit the instrument precision of this workspace's
+  // saved profiles when they agree. Never edit an existing binding implicitly.
+  function instrumentSource(source){
+    const catalog=state.profiles;
+    const matches=[...catalog.factor_profiles,...catalog.managed_profiles,...catalog.profiles]
+      .filter(p=>p.projection?.dataset===source.id).map(p=>p.projection.context)
+      .filter(m=>m.venue===source.venue&&m.contract===source.symbol&&m.interval===source.interval);
+    const [m]=matches;
+    if(!m||matches.some(v=>v.lot_size!==m.lot_size||v.tick_size!==m.tick_size))return source;
+    return {...source,lot_size:m.lot_size,tick_size:m.tick_size};
   }
   function binding(){
     const {panel,grid,choice,note,refresh}=ui;
@@ -143,7 +161,7 @@ const StrategyComponents=(()=>{
         Object.assign(p.context,{venue:selected.venue,contract:selected.symbol,interval:selected.interval});refresh("binding");
       })),
       source?note(date(source.start)+" 至 "+date(source.until)+" UTC · 信号按策略自动生成"):note("数据源不可用",true)
-    ],!!p,on=>{p=on?ComponentExecution.create(compatible[0],factorEdit||base):null;}));
+    ],!!p,on=>{p=on?ComponentExecution.create(instrumentSource(compatible[0]),factorEdit||base):null;}));
   }
   function render(){
     layout=signature();
@@ -238,16 +256,23 @@ const StrategyComponents=(()=>{
     for(const host of Object.values(slots))host.disabled=locked;
     $("strategy-detail").classList.toggle("cmp-precision",!!p);
     if(p){
-      $("activate-profile").disabled=true;
+      $("paper-symbol").disabled=true;
       txt("strategy-backtest","打开精细回测 ↗");
       $("strategy-backtest").disabled=locked||!state.researchPortal||!state.user?.id;
       const err=issue();
-      txt("factor-replay-note",err||"按所选工作区行情生成信号。回测区间可在回测页调整。");
+      txt("factor-replay-note",err||"使用已核验的逐笔行情回放，区间可在回测页调整。");
     }
   }
   function reuse(pending){
     ui.reuse={...pending};
     ui.expanded.add("reuse");render();
   }
-  return {load,apply,sync,validate,status,issue,reuse,precise:()=>!!p};
+  function realtime(){
+    if(!p)return null;
+    const source=sources().find(row=>row.id===p.dataset);
+    const checked=state.dirty||state.isNew?null:state.profiles?.component_status?.[state.draft?.id];
+    const enabled=checked?.realtime??source?.realtime??false;
+    return {enabled,context:p.context,reason:enabled?"":checked?.realtime_block||"此数据源缺少实时采样。请选择支持增量行情的数据源。"};
+  }
+  return {load,apply,sync,validate,status,issue,reuse,precise:()=>!!p,realtime};
 })();

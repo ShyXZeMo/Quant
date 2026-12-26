@@ -306,6 +306,12 @@ function explainLaunchMode(){
     txt("launch-mode-note","历史配置仅供查阅。");return;
   }
   const mode=$("launch-mode").value;
+  const live=StrategyComponents.realtime();
+  if(live){
+    const m=live.context;
+    txt("launch-mode-note",live.reason||[QuantDesk.platform(m.venue),m.contract,m.interval+" 秒实时信号",mode==="paper"?"逐笔模拟成交":"交易所成交回执"].join(" · "));
+    return;
+  }
   const tip=mode==="paper"?"":QuantLaunch.strategyHint({rules:ruleModel(),
     execution_modules:modulesOn()?{context:{long_pct:$("stage-hedge").value==="dual"}}:null});
   const note=mode==="paper"?"可同时选择多个平台和账户。确认前不会启动任务。":
@@ -316,8 +322,10 @@ $("launch-mode").addEventListener("change",explainLaunchMode);
 function strategyLaunchControls(demo,disabled){
   const profile=state.draft, locked=!!state.profileBusy||!profile||state.readOnly;
   for(const field of all("[data-factor-step]"))field.disabled=locked||demo||profile?.id==="baseline";
-  const blocked=demo||StrategyComponents.precise()||!!ruleModel()?.events?.archive||!!profile?.a1_full;
-  $("paper-symbol").disabled=locked;
+  const blocked=demo||!!ruleModel()?.events?.archive||!!profile?.a1_full;
+  const live=StrategyComponents.realtime();
+  disabled=disabled||live?.enabled===false;
+  $("paper-symbol").disabled=locked||!!live;
   $("launch-mode").disabled=locked||blocked||disabled;
   $("activate-profile").hidden=blocked;
   $("activate-profile").disabled=locked||blocked||disabled||!!state.profileConflict;

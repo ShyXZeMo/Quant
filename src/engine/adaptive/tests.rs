@@ -29,6 +29,7 @@ async fn example(step: u32) -> Result<Job> {
         research_settings: Default::default(),
         sample_seconds: step,
         rolling_snapshot: false,
+        signal_version: None,
         evaluation_ms: None,
     };
     let source = Source::Sample;

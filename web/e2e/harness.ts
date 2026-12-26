@@ -10,6 +10,11 @@ const bin =
   resolve('../target/debug/quantxzemo' + (process.platform === 'win32' ? '.exe' : ''))
 let server: ChildProcess, root: string
 export let base: string
+export function learningRoot(workspace: string) {
+  if (typeof workspace !== 'string' || !/^[A-Za-z0-9_-]+$/.test(workspace))
+    throw Error('Invalid test workspace')
+  return join(root, 'workspaces', workspace, 'learning')
+}
 export function startWorkspace(mcpOrigin = '') {
   test.beforeAll(async () => {
     root = mkdtempSync(join(tmpdir(), 'qx-e2e-'))

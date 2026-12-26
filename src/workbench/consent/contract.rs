@@ -53,7 +53,7 @@ impl Review {
                     "账户或策略已变化，或当前执行端不接受该环境"
                 );
                 connected::validate(&account, target, &run)?;
-                let (plan, sim) = run.compile()?;
+                let (plan, sim) = run.execution()?;
                 let mut api = connected::client(db, a, &account)?;
                 api.use_margin(&run.profile)?;
                 rows.push((

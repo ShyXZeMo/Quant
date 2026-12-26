@@ -27,6 +27,18 @@ struct LedgerImage<'a> {
     shadow_confirmation: Confirmation,
 }
 
+mod layered;
+pub(crate) use layered::{Book, simulated_receipts};
+
+struct Image<'a> {
+    scope: &'a str,
+    state: String,
+    history: &'a str,
+    events: &'a str,
+    paused_at: Option<i64>,
+    pending: Vec<(i64, bool)>,
+}
+
 pub(super) struct Ledger {
     pub db: SqlitePool,
     _exclusive: File,
@@ -160,15 +172,45 @@ impl Ledger {
         decisions: &[(Bar, Step, Vec<ExternalFill>)],
         streaming: bool,
     ) -> Result<()> {
+        let row = Image {
+            scope: &image.scope,
+            state: to_string(&LedgerImage {
+                engine: &image.state,
+                shadow_confirmation: Confirmation::default(),
+            })?,
+            history: &image.history,
+            events: &image.events,
+            paused_at: image.paused_at,
+            pending: image
+                .state
+                .account
+                .orders()
+                .map(|o| (o.id as i64, o.filled == 0))
+                .collect(),
+        };
+        self.save_image(row, view, decisions, |_, b, s| {
+            decision_key(b, s, streaming)
+        })
+        .await
+    }
+
+    async fn save_image(
+        &self,
+        image: Image<'_>,
+        view: &View,
+        decisions: &[(Bar, Step, Vec<ExternalFill>)],
+        key: impl Fn(usize, &Bar, &Step) -> i64,
+    ) -> Result<()> {
         let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
         // A paper batch contains at most 256 input events. Persist every
         // decision, receipt, order change and its final checkpoint atomically.
         if !decisions.is_empty() {
             let values = decisions
                 .iter()
-                .map(|(bar, step, _)| {
+                .enumerate()
+                .map(|(i, (bar, step, _))| {
                     Ok((
-                        decision_key(bar, step, streaming),
+                        key(i, bar, step),
                         bar.visible(),
                         to_string(bar)?,
                         to_string(step)?,
@@ -180,8 +222,8 @@ impl Ledger {
                 row.push_bind(ts).push_bind(seen).push_bind(b).push_bind(s);
             });
             query.build().execute(&mut *tx).await?;
-            for (bar, step, receipts) in decisions {
-                let key = decision_key(bar, step, streaming);
+            for (i, (bar, step, receipts)) in decisions.iter().enumerate() {
+                let key = key(i, bar, step);
                 save_fills(&mut tx, key, receipts).await?;
                 for &id in &step.cancelled {
                     let updated = sqlx::query(
@@ -198,14 +240,10 @@ impl Ledger {
                     .execute(&mut *tx).await?;
                 }
             }
-            for order in image.state.account.orders() {
+            for (id, unfilled) in image.pending {
                 sqlx::query("UPDATE intents SET status=? WHERE id=? AND status='unknown'")
-                    .bind(if order.filled == 0 {
-                        "pending"
-                    } else {
-                        "partial"
-                    })
-                    .bind(order.id as i64)
+                    .bind(if unfilled { "pending" } else { "partial" })
+                    .bind(id)
                     .execute(&mut *tx)
                     .await?;
             }
@@ -222,14 +260,11 @@ impl Ledger {
               state=excluded.state,view=excluded.view,history=excluded.history,
               events=excluded.events,paused_at=excluded.paused_at",
         )
-        .bind(&image.scope)
-        .bind(to_string(&LedgerImage {
-            engine: &image.state,
-            shadow_confirmation: Confirmation::default(),
-        })?)
+        .bind(image.scope)
+        .bind(image.state)
         .bind(to_string(view)?)
-        .bind(&image.history)
-        .bind(&image.events)
+        .bind(image.history)
+        .bind(image.events)
         .bind(image.paused_at)
         .execute(&mut *tx)
         .await?;
@@ -311,7 +346,19 @@ impl Store {
         };
         let view: View = serde_json::from_str(&view)?;
         ensure!(view.key == key, "模拟记录不属于当前工作区");
-        let state: Engine = serde_json::from_str(&state)?;
+        // The trade desk needs only these fields. A layered journal has its
+        // own typed state and must never deserialize as a bar engine.
+        #[derive(serde::Deserialize)]
+        struct Summary {
+            latest: Option<Value>,
+            account: Balances,
+        }
+        #[derive(serde::Deserialize)]
+        struct Balances {
+            legs: Value,
+            stats: Value,
+        }
+        let state: Summary = serde_json::from_str(&state)?;
         let rows:Vec<(i64,String)>=sqlx::query_as("SELECT ts,step FROM decisions WHERE ts<? AND
             (json_extract(step,'$.signal') IS NOT NULL OR json_array_length(step,'$.fills')>0 OR json_array_length(step,'$.orders')>0)
             ORDER BY ts DESC LIMIT 151").bind(before.unwrap_or(i64::MAX)).fetch_all(&mut *tx).await?;

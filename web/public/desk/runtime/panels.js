@@ -19,7 +19,7 @@ const QuantTerminal = (()=>{
   const steps=m=>{
     if(!m.more.length)return m.activity?.steps||[];
     const rows=new Map();
-    for(const s of [...m.more,...(m.activity?.steps||[])])rows.set(s.observed_ms??s.point.ts*1000,s);
+    for(const s of [...m.more,...(m.activity?.steps||[])])rows.set([s.observed_ms??s.point.ts*1000,s.orders?.[0]?.id,s.fills?.[0]?.order_id,s.signal?.side].join("/"),s);
     return [...rows.values()].sort((a,b)=>(b.observed_ms??b.point.ts*1000)-(a.observed_ms??a.point.ts*1000));
   };
   const inputs=p=>p?.rules||p?.decision_rules||{};
@@ -84,6 +84,7 @@ const QuantTerminal = (()=>{
     if(m.task?.state!=="running"||!key||m.runnerOnline===false||m.task.error)return null;
     const rate=m.job?.evaluation_ms,step=m.job?.sample_seconds,at=m.activity?.view?.last_ts;
     const close=at&&step?"下次收盘 "+clock(at+step):"仍按基础 K 线收盘评估";
+    if(m.job?.result?.realtime&&key==="streaming")return {key,label:step+" 秒",detail:"逐笔确认首价 · "+step+" 秒收盘评估"};
     const state={
       connecting:["连接中","正在连接逐笔行情 · "+close],
       aligning:["补齐中","当前逐笔窗口不完整 · "+close],
@@ -255,6 +256,13 @@ const QuantTerminal = (()=>{
     if(!m.active)return runLabel(t);
     if(t.error)return t.error;
     if(!v)return t.state==="starting"?"正在预热指标":"等待首次采样";
+    if(v.source==="projection"){
+      if(v.matching?.pending)return "等待"+E.action(v.matching.pending)+"回执";
+      if(v.allocation?.wait_until)return "延后退出中";
+      if(v.allocation?.lots)return "持仓监控";
+      if(v.reference)return "跟踪参照仓位";
+      return "等待入场信号";
+    }
     if(v.liquidating||v.paused)return "风控暂停开仓";
     if(v.long.pending||v.short.pending)return "等待委托回执";
     if(v.flagged)return "异常影线过滤";
@@ -278,6 +286,15 @@ const QuantTerminal = (()=>{
     const head=el("div",null,"qx-requirement-time");
     head.append(el("span",m.task?conditionState(m):"入场规则"),el("time",v?clock(v.ts)+" · "+num(v.price):""));
     list.append(head);
+    if(v?.source==="projection"){
+      const r=v.reference,x=v.recent;
+      const side=n=>n===1?"做多":n===-1?"做空":"—";
+      list.append(facts(market?[["采样收盘",num(v.price)],["标记价",num(v.mark)],["最近候选",clock(x?.at)],
+        ["候选方向",side(x?.side)],["方向样本",num(v.progress?.direction?.samples)],["恢复样本",num(v.progress?.recovery?.samples)]]:
+        [["候选信号",num(v.progress?.signals)],["筛选通过",num(v.progress?.selected)],["确认入场",num(v.progress?.accepted)],
+        ["参照方向",side(r?.side)],["参照起点",clock(r?.at)],["保护价",num(r?.stop)]]));
+      return list;
+    }
     const sides=["long","short"];
     const same=market&&(!v||v.long.market===v.short.market&&JSON.stringify(v.long.market_checks)===JSON.stringify(v.short.market_checks));
     for(const side of same?["long"]:sides){
@@ -337,11 +354,20 @@ const QuantTerminal = (()=>{
     if(s)menu.value=key(s);
     menu.onchange=()=>callbacks.selectCandidate(menu.value);
     const waiting=conditionState(m),stamp=a?.requirements?clock(a.requirements.ts):title;
-    stage("regime",e?E.passes(e.market):"市场过滤",s?decisionTime(s):stamp,
+    const precise=!!r.realtime,allocation=a?.requirements?.allocation;
+    if(precise)stage("regime","实时信号",stamp,requirements(m,g,true),tools(m));
+    else stage("regime",e?E.passes(e.market):"市场过滤",s?decisionTime(s):stamp,
       e?E.checks(g?.market,e.market_checks,e.market,"市场过滤"):requirements(m,g,true),e?E.indicators(s,{...p,computed:r.indicators}):tools(m));
     stage("signal",s?dir(s.side):waiting,s?E.label(s):stamp,...(s?[menu,E.details(s,{...p,computed:r.indicators},g)]:[requirements(m,g,false),tools(m)]));
     const ord=e?.order;
-    stage("execution",ord?"已生成委托":s?"未委托":m.activity?.view?.pending?"回执核对中":"暂无新委托",ord?"#"+ord.id:s?E.label(s):waiting,
+    if(precise)stage("execution",waiting,t?.remote?"交易所回执":"逐笔撮合",
+      facts([["已确认手数",num(allocation?.lots??0)],["计划手数",num(allocation?.planned??ord?.plan_lots)],
+        ["风险预算",num(allocation?.budget??ord?.risk_budget)],["下次回踩价",num(allocation?.pullback)],
+        ["保护止损",num(allocation?.stop)],["净收益目标价",num(allocation?.target)],
+        ["已减手数",num(allocation?.released??0)],["延后截止",clock(allocation?.wait_until)],
+        [t?.remote?"已确认成交":"模拟首价补位",num(t?.remote?a?.view?.fills:a?.requirements?.matching?.fallbacks)]]),
+      positions(m),tools(m));
+    else stage("execution",ord?"已生成委托":s?"未委托":m.activity?.view?.pending?"回执核对中":"暂无新委托",ord?"#"+ord.id:s?E.label(s):waiting,
       facts([["信号时间",clock(s?.ts)],["下单手数",num(ord?.lots)],["合约乘数",num(r.instrument?.contract_size)],["每手张数",num(r.instrument?.lot_size)],
         ["滑点",r.simulation?r.simulation.slippage_bps+" bp":"—"],["杠杆",r.leverage+"×"],["仓位公式",p?.rules?.risk?.size],
         ["止损距离",pct(ord?.stop_pct)],["止盈距离",pct(ord?.take_pct)],["委托原因",ord?E.reason(ord.reason):s?E.label(s):"—"]]),

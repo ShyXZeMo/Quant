@@ -149,6 +149,7 @@ const QuantLaunch=(()=>{
     const busy=model.tasks.some(t=>t.account_id===a.id&&(t.remote||t.symbol===report.symbol)&&["running","starting","reconcile"].includes(t.state));
     const fresh=QuantAccounts.isFresh(a);
     const reason=busy?"已有运行中或待对账任务":
+      r.realtime&&report.exchange!==a.exchange?"策略数据源要求 "+QuantDesk.platform(report.exchange):
       !local()&&report.source!=="public"?"需要公开行情回测":
       report.source==="public"&&report.sample_seconds<60&&a.exchange!=="gate"?"该平台请使用 1 分钟或更长采样":
       !local()&&!fresh?"":
@@ -225,7 +226,7 @@ const QuantLaunch=(()=>{
     const id=get("strategy").value;
     const saved=state.profiles&&libraryProfiles(state.profiles).find(p=>p.id===id);
     const snapshot=detail?.profile;
-    const history=snapshot?.projection||snapshot?.execution_modules?.calibrated;
+    const history=snapshot?.execution_modules?.calibrated||snapshot?.projection&&!detail?.direct;
     get("block-title").textContent=history?"当前配置仅支持历史回测":
       lookupError?"无法读取本次启动参数":"当前策略不能提交交易所";
     get("block-reason").textContent=problem;
@@ -254,8 +255,8 @@ const QuantLaunch=(()=>{
     if(p){
       targets=model.accounts.filter(a=>a.environment===mode.value&&(!resume()||a.id===r.account_id)).map(row);
       if(real())loadLimits(r.symbol);
-      if(instant()&&direct()&&!targets.length){
-        const exchange=QuantDesk.venue();
+      if(instant()&&direct()&&(!targets.length||p.realtime&&!targets.some(t=>t.a.exchange===r.exchange))){
+        const exchange=p.realtime?r.exchange:QuantDesk.venue();
         targets.push(row({id:"new-paper",exchange,environment:"paper",label:"默认模拟",provisional:true}));
       }
       if(targets.length===1&&!targets[0].check.disabled){

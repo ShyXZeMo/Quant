@@ -131,7 +131,7 @@ pub(super) fn validate(account: &Account, target: &Start, run: &Research) -> Res
                 .is_some_and(|t| (0..=180).contains(&(Utc::now().timestamp() - t))),
         "账户核验已过期，请刷新"
     );
-    let (plan, sim) = run.compile()?;
+    let (plan, sim) = run.execution()?;
     check_budget(account, sim.capital)?;
     let required = PositionMode::required(plan.strategy.hedge);
     let actual = snapshot["mode"].as_str().unwrap_or_default();
@@ -143,7 +143,7 @@ pub(super) fn validate(account: &Account, target: &Start, run: &Research) -> Res
     } else {
         required.check(actual)?;
     }
-    if let Some(reason) = strategy_block(&plan.strategy) {
+    if let Some(reason) = run.exchange_block(&plan.strategy) {
         anyhow::bail!("{reason}");
     }
     check_flat(account)
@@ -168,24 +168,35 @@ pub(super) async fn run(
     job: Job,
     run: Research,
 ) -> Result<()> {
+    runner(db, task, a, account, &run, job.strategy.leverage)
+        .await?
+        .execute(job, run)
+        .await
+}
+
+pub(super) async fn runner<'a>(
+    db: &'a Store,
+    task: &'a Task,
+    a: &'a Access,
+    account: Account,
+    run: &Research,
+    leverage: u16,
+) -> Result<super::dispatch::Runner<'a>> {
     let mut api = client(db, a, &account)?;
     api.use_margin(&run.profile)?;
     if account.environment == "live" {
         let permit = super::consent::Permit::for_task(db, task, &account).await?;
         // Re-check frozen launches made before the current contract limits.
-        super::contracts::limits::check(&account.exchange, &run.symbol, job.strategy.leverage)
-            .await?;
+        super::contracts::limits::check(&account.exchange, &run.symbol, leverage).await?;
         api.authorize(permit);
     }
-    super::dispatch::Runner {
+    Ok(super::dispatch::Runner {
         db,
         task,
         access: a,
         account,
         api,
-    }
-    .execute(job, run)
-    .await
+    })
 }
 
 pub(super) fn lock(db: &Store, id: &str) -> Result<std::fs::File> {
@@ -286,6 +297,7 @@ mod tests {
                 until: 1790899200,
                 sample_seconds: 60,
                 rolling_snapshot: false,
+                signal_version: None,
                 evaluation_ms: None,
                 research_settings: Default::default(),
             };

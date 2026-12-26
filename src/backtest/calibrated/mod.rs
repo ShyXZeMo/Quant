@@ -17,8 +17,11 @@ mod journal;
 mod series;
 pub(crate) use series::Series;
 mod session;
+#[cfg(test)]
+mod stream_audit;
 
 use super::Summary;
+use crate::engine::layered::path::History;
 use crate::{
     config::{JOB_FORMAT, Job},
     engine::layered::Decisions,
@@ -27,7 +30,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::json;
-use session::{History, Session};
+use session::Session;
 use std::path::Path;
 
 pub fn snapshot(profile: &Profile, from: i64, until: i64) -> Result<Job> {

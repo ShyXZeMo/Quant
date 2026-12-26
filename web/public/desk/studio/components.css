@@ -52,8 +52,8 @@
 .cmp-metrics {grid-template-columns:repeat(auto-fit,minmax(min(100%,145px),1fr))}
 .cmp-metric {display:grid;gap:6px;align-content:start;padding:12px;background:var(--panel);border-radius:9px}
 .cmp-metric strong {font:600 17px var(--mono)}
-#strategy-detail.cmp-precision :is(#position-workspace,#factor-step-4,#sizing-settings,#performance-panel,.review-path[aria-labelledby="execution-title"],.task-review,.local-paper-history,#module-permission) {display:none!important}
-#strategy-detail.cmp-precision .review-paths {grid-template-columns:minmax(0,1fr)}
+#strategy-detail.cmp-precision :is(#position-workspace,#factor-step-4,#sizing-settings,#performance-panel,.task-review,.local-paper-history,#module-permission) {display:none!important}
+
 @container (width < 540px){
   .cmp-top {gap:5px;padding:12px;flex-wrap:wrap}
   .cmp-caption {flex:1 1 148px}

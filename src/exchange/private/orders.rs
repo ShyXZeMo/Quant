@@ -40,6 +40,29 @@ pub(super) fn decimal(n: f64) -> Result<String> {
     Ok(trimmed.to_owned())
 }
 impl Request {
+    /// A protective target must never fall back to an unbounded market
+    /// reduction. Gate accepts a positive price with tif=ioc and reduce_only.
+    pub(crate) fn net_exit(
+        i: &Instrument,
+        mode: PositionMode,
+        margin: MarginMode,
+        o: &Order,
+        client: &str,
+        price: f64,
+    ) -> Result<Self> {
+        ensure!(
+            i.exchange == "gate"
+                && mode == PositionMode::required(false)
+                && o.reason == crate::engine::Reason::NetTarget
+                && o.action == crate::engine::Action::Close,
+            "当前账户不支持只减仓保护限价"
+        );
+        let mut request = Self::order(i, mode, margin, o, client, price)?;
+        let price = i.round_price(price, !o.buy());
+        request.body["price"] = json!(decimal(price)?);
+        Ok(request)
+    }
+
     pub(crate) fn order(
         i: &Instrument,
         mode: PositionMode,

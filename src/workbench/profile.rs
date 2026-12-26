@@ -29,7 +29,7 @@ pub(crate) fn compile(p: &Value, symbol: &str, settings: &Settings) -> Result<(P
     );
     ensure!(
         p.get("projection").is_none(),
-        "精细撮合需要配套的历史行情，不能直接提交交易所"
+        "精细撮合请从已保存的策略直接运行，或使用对应数据源回测"
     );
     let mut base = p.clone();
     let components = base.as_object_mut().and_then(|m| m.remove("components"));

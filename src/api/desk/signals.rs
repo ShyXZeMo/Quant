@@ -105,6 +105,7 @@ async fn compute(tape: Source, q: Input, preview: bool) -> Result<Value> {
         end: String::new(),
         revision: None,
         rolling_snapshot: false,
+        signal_version: None,
         evaluation_ms: None,
         research_settings: Settings::default(),
         source: tape.key().into(),

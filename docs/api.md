@@ -80,7 +80,7 @@
 | GET /accounts | 当前工作区的账户和 runner_online。owner_confirmation 表示当前所有者可核对实盘任务，不代表已授权。live_enabled 是旧部署标记，不作为启动依据。密钥和凭据引用不返回 |
 | POST /accounts/save | label、exchange、environment。编辑须带 id、revision。外部凭据只接受对应环境的 credentials 对象，包含 key、secret 和平台要求的 passphrase |
 | POST /accounts/remove、/accounts/verify | id、revision。核验会调用外部账户接口 |
-| POST /runner/preview | 传 strategy_id、revision、symbol、sample_seconds、source（public 或 sample），可选 evaluation_ms（20 或 200，仅用于公开盘中策略），读取已保存策略的参数，不读取私有账户 |
+| POST /runner/preview | 传 strategy_id、revision、symbol、sample_seconds、source（public 或 sample），可选 evaluation_ms（20 或 200，仅用于公开盘中策略），读取已保存策略的参数，不读取私有账户。精细撮合使用 `source=public` 和策略绑定的合约、采样。可运行时结果含 `realtime=true`，服务器绑定信号版本，客户端无法指定历史信号序列 |
 | GET /runner/limits | 按 `exchange` 和 `symbol` 查询主网公开的合约杠杆范围。返回 `exchange`、`symbol` 和 `limits`（整数 `min`、`max`）。`limits=null` 表示没有统一公开范围，须按账户档位核验。该接口不读取私有账户 |
 | POST /runner/prepare | 从报告启动传 job_id，直接运行传 direct 对象（字段同 preview），另传 targets。每户传 account_id、revision，可加 initial_usdt、leverage、max_notional_usdt、fixed_notional_usdt。返回每户的 job_id。直接启动的编号以 direct- 开头，绑定账户版本，使用该编号启动时必须传对应账户和 follow=true。按报告准备交易所账户时，缺省预算采用 result.strategy_capital 所指的原策略资金。本地固定回放沿用报告的 result.capital。交易所账户逐户检查可用余额，主网还检查最终杠杆，有一户超限时整批不创建。本步不启动交易 |
 | POST /runner/review | 所有者核对交易所任务时提交 inspect_settings=true 和 targets，每项为 account_id、revision、job_id、follow。返回 180 秒内一次有效的 review_id，绑定当前登录会话和完整目标列表，此时没有交易任务 |

@@ -1,6 +1,8 @@
 //! Commit the client id before sending. There is deliberately no retry path
 //! for POST. Any ambiguous outcome reserves the account for reconciliation.
+mod layered;
 mod mode;
+mod route;
 use super::{
     accounts::Account,
     connected::save_snapshot,
@@ -21,6 +23,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use chrono::Utc;
+use route::Route;
 use serde_json::json;
 use tokio::time::{Duration, sleep};
 
@@ -90,15 +93,15 @@ impl Runner<'_> {
 
     async fn submit(
         &self,
-        s: &Session,
+        s: &impl Route,
         order: &Order,
         mark: f64,
         guards: &mut Guards,
         pending: &mut Vec<ExternalFill>,
     ) -> Result<()> {
-        let job = s.job();
-        let instrument = &job.instrument;
-        let mode = PositionMode::required(job.strategy.hedge);
+        let job = s.terms();
+        let instrument = job.instrument;
+        let mode = job.mode;
         let sequence = i64::try_from(order.id)?
             .checked_mul(2)
             .context("委托序号越界")?;
@@ -116,22 +119,26 @@ impl Runner<'_> {
         let opening = order.action.increase();
         if opening {
             self.api
-                .verify_leverage(&instrument.symbol, job.strategy.leverage, mode)
+                .verify_leverage(&instrument.symbol, job.leverage, mode)
                 .await?;
             self.api.verify_no_ordinary_orders().await?;
             guards.verify(&self.api, instrument, mode).await?;
             let funds = self.snapshot().await?;
             verify_inventory(s, pending, &funds)?;
             let notional = limit * order.remaining() as f64 * instrument.units();
-            let required =
-                notional * (1. / f64::from(job.strategy.leverage) + job.simulation.fee());
+            let required = notional * (1. / f64::from(job.leverage) + job.simulation.fee());
             ensure!(required <= funds.available, "可用保证金或持仓模式变化");
             ensure!(
-                now() - order.visible_at <= i64::from(job.data.interval_secs).min(30),
+                now() - order.visible_at <= i64::from(job.step).min(30),
                 "开仓信号已过期"
             );
         }
-        let request = Request::order(instrument, mode, self.api.margin, order, &tag, limit)?;
+        let request = match job.exit {
+            Some(price) => {
+                Request::net_exit(instrument, mode, self.api.margin, order, &tag, price)?
+            }
+            None => Request::order(instrument, mode, self.api.margin, order, &tag, limit)?,
+        };
         let id = self.send(sequence, request).await?;
         let mut fills = Vec::new();
         for delay in [120, 240, 480, 750, 1000] {
@@ -344,14 +351,9 @@ fn order_batch(mode: PositionMode, orders: &mut [Order]) -> Result<()> {
     Ok(())
 }
 
-fn verify_inventory(s: &Session, fills: &[ExternalFill], snapshot: &Snapshot) -> Result<()> {
-    let job = s.job();
-    inventory(
-        &job.instrument,
-        PositionMode::required(job.strategy.hedge),
-        s.exposure_after(fills)?,
-        snapshot,
-    )
+fn verify_inventory(s: &impl Route, fills: &[ExternalFill], snapshot: &Snapshot) -> Result<()> {
+    let job = s.terms();
+    inventory(job.instrument, job.mode, s.exposure_after(fills)?, snapshot)
 }
 
 fn inventory(

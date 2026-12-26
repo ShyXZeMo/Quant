@@ -148,7 +148,7 @@ pub(crate) fn library(db: &Store, ws: &str) -> Value {
             Some(json!({
                 "id":id,"venue":m.venue,"symbol":m.symbol,"interval":m.interval,
                 "reference":m.reference,"start":m.start,"until":m.until,
-                "refresh":m.refresh.is_some(),"prices":!m.models.is_empty(),
+                "refresh":m.refresh.is_some(),"realtime":m.refresh.is_some()&&m.interval==10&&m.venue=="gate","prices":!m.models.is_empty(),
                 "labels":m.files.contains_key("outcomes.bin")
             }))
         })

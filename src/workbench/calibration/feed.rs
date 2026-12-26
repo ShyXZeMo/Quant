@@ -1,6 +1,7 @@
 //! Public observations for incremental calibration only. No signed client,
 //! API keys, account, order or sample-feed fallback. New 10s observations
 //! cannot be inserted into an immutable tick-verified historical report.
+pub(super) mod klines;
 use super::{
     Compiled,
     dataset::{Index, Market},
@@ -61,8 +62,20 @@ async fn range(inst: &Instrument, step: u32, start: i64, end: i64) -> Result<Vec
     if start == end {
         return Ok(Vec::new());
     }
-    let rows = quotes::recent(inst, step, start, end).await?;
-    complete(&rows, i64::from(step), start, end)?;
+    let source = || format!("{} {} {} 秒行情未就绪", inst.exchange, inst.symbol, step);
+    if end - start == i64::from(step) && start % i64::from(step) == 0 {
+        // As in the ordinary close clock, a late native 5m can be
+        // reconstructed only from all five verified same-contract minutes.
+        return Ok(vec![
+            quotes::closed(inst, step, start)
+                .await
+                .with_context(source)?,
+        ]);
+    }
+    let rows = quotes::recent(inst, step, start, end)
+        .await
+        .with_context(source)?;
+    complete(&rows, i64::from(step), start, end).with_context(source)?;
     Ok(rows)
 }
 async fn marks(inst: &Instrument, start: i64, end: i64) -> Result<Vec<Bar>> {
@@ -81,12 +94,52 @@ async fn marks(inst: &Instrument, start: i64, end: i64) -> Result<Vec<Bar>> {
     complete(&rows, 10, start, end)?;
     Ok(rows)
 }
+// The schedule can roll before the historical rate is published. In
+// either order require a row for the actual boundary, never the forecast.
+#[derive(Debug, PartialEq)]
+enum FundingWindow {
+    Between,
+    History,
+    Due(i64),
+}
+fn funding_window(contract: &Value, start: i64, end: i64) -> Result<FundingWindow> {
+    let next = contract["funding_next_apply"]
+        .as_f64()
+        .context("缺少下次结算时间")?;
+    let period = contract["funding_interval"]
+        .as_i64()
+        .context("缺少资金费周期")?;
+    ensure!(
+        next.fract() == 0.
+            && (1.0..=253402300799.).contains(&next)
+            && (1..=86400).contains(&period),
+        "资金费计划无效"
+    );
+    let next = next as i64;
+    let last = if next <= end { next } else { next - period };
+    Ok(if start < last && last <= end {
+        FundingWindow::Due(last)
+    } else if next > end && start >= next - period {
+        FundingWindow::Between
+    } else {
+        FundingWindow::History
+    })
+}
+
 async fn rates(inst: &Instrument, start: i64, end: i64) -> Result<Vec<(i64, f64)>> {
+    let contract = quotes::gate_contract(&inst.symbol).await?;
+    let expected = match funding_window(&contract, start, end)? {
+        FundingWindow::Between => return Ok(vec![]),
+        FundingWindow::Due(t) => Some(t),
+        FundingWindow::History => None,
+    };
     let url = format!(
         "https://api.gateio.ws/api/v4/futures/usdt/funding_rate?contract={}&limit=50",
         inst.symbol
     );
-    let raw = quotes::fetch(url, 60).await?;
+    // A minute-long cache could hide the settlement at the exact
+    // boundary and never expose it to the next open-left interval.
+    let raw = quotes::fetch(url, if expected.is_some() { 1 } else { 3 }).await?;
     let list: Vec<Value> = serde_json::from_slice(&raw)?;
     let mut out = Vec::new();
     let mut covered = false;
@@ -109,6 +162,12 @@ async fn rates(inst: &Instrument, start: i64, end: i64) -> Result<Vec<(i64, f64)
         covered && out.windows(2).all(|v| v[0].0 < v[1].0),
         "资金费率未覆盖更新区间或重复"
     );
+    if let Some(due) = expected {
+        ensure!(
+            out.iter().any(|(t, _)| *t == due),
+            "本期资金费尚未发布，不能跳过该次结算"
+        );
+    }
     Ok(out)
 }
 fn last<const N: usize>(rows: &[[f64; N]], start: i64) -> i64 {
@@ -161,7 +220,7 @@ async fn prices(
         );
         let raw = quotes::window(url, hi).await?;
         let rows = feed.decode(&raw, cursor, hi)?;
-        complete(&rows, 300, cursor, hi)?;
+        complete(&rows, 300, cursor, hi).context("组合价格的现货收盘尚未发布")?;
         m.quoted.extend(rows.into_iter().map(quote));
         cursor = hi;
     }
@@ -273,5 +332,66 @@ pub(super) fn retain(m: &mut Market, now: i64) {
     }
     for data in [&mut m.asset, &mut m.minute, &mut m.quoted, &mut m.relative] {
         compact(data, now - 174000);
+    }
+}
+
+pub(super) async fn prior(index: &Index, until: i64, step: i64, lookback: i64) -> Result<Vec<Bar>> {
+    let spec = index.refresh.as_ref().context("数据源没有增量配置")?;
+    let inst = contract(&index.symbol, &index.venue, spec.trade_volume)?;
+    let n = (lookback + step - 1) / step + 1;
+    ensure!(n * step <= 94000, "回踩观察期超出实时采样可覆盖的范围");
+    range(&inst, index.interval, until - n * step, until).await
+}
+
+/// Only retry reads, never a transition of the learning cursor or an order.
+/// Lookback buffers are append-only and each range begins after its own
+/// watermark, so a late reference candle cannot duplicate earlier input.
+pub(super) async fn settled(
+    index: &Index,
+    c: &Compiled,
+    m: &mut Market,
+    start: i64,
+    end: i64,
+) -> Result<Batch> {
+    use tokio::time::{Duration, Instant, sleep, timeout_at};
+    let mut last = None;
+    let deadline = Instant::now() + Duration::from_millis(7800);
+    for delay in [0, 250, 650, 1000, 1450, 1900] {
+        if Instant::now() + Duration::from_millis(delay) >= deadline {
+            break;
+        }
+        if delay != 0 {
+            sleep(Duration::from_millis(delay)).await;
+        }
+        let limit = deadline.min(Instant::now() + Duration::from_millis(3200));
+        match timeout_at(limit, gather(index, c, m, start, end)).await {
+            Ok(Ok(batch)) => return Ok(batch),
+            Ok(Err(err))
+                if err.is::<crate::market::collector::Throttled>()
+                    || (err.is::<reqwest::Error>() && !quotes::temporary(&err)) =>
+            {
+                return Err(err);
+            }
+            Ok(Err(err)) => last = Some(err),
+            Err(_) => last = Some(anyhow::anyhow!("收盘数据补读超时")),
+        }
+    }
+    Err(last.unwrap_or_else(|| anyhow::anyhow!("本次收盘数据补读已超时")))
+        .context("无法取得完整收盘数据")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FundingWindow::*, funding_window};
+    use serde_json::json;
+    #[test]
+    fn funding_boundary_is_required_before_and_after_the_schedule_rolls() {
+        let cfg = |t| json!({"funding_next_apply":t,"funding_interval":3600});
+        for next in [7200, 10800] {
+            assert_eq!(funding_window(&cfg(next), 7190, 7200).unwrap(), Due(7200));
+        }
+        assert_eq!(funding_window(&cfg(10800), 7200, 7210).unwrap(), Between);
+        assert_eq!(funding_window(&cfg(10800), 3600, 3610).unwrap(), History);
+        assert!(funding_window(&json!({}), 7190, 7200).is_err());
     }
 }

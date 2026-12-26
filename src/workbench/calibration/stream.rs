@@ -25,7 +25,8 @@ pub struct Decision {
     pub unfinished: bool,
 }
 
-impl From<&Projection> for Decision {
+use crate::engine::layered::path::Reference;
+impl From<&Projection> for Reference {
     fn from(p: &Projection) -> Self {
         let a = p.order;
         let s = a.pulse;
@@ -55,6 +56,23 @@ impl From<&Projection> for Decision {
             stop: p.stop,
             stop_at: p.start,
             units: p.units as i64,
+        }
+    }
+}
+
+impl From<&Projection> for Decision {
+    fn from(p: &Projection) -> Self {
+        let Reference {
+            entry,
+            stop,
+            stop_at,
+            units,
+        } = p.into();
+        Self {
+            entry,
+            stop,
+            stop_at,
+            units,
             releases: p.releases.clone(),
             unfinished: !p.done(),
         }
@@ -118,7 +136,7 @@ pub(super) fn scan(
     p: &Pipeline,
     source: &Sources,
     cursor: &mut Cursor,
-    out: &mut Ledger,
+    out: &mut impl Sink,
     tick: &mut impl FnMut(u64) -> Result<()>,
 ) -> Result<()> {
     let index = &data.index;
@@ -203,11 +221,8 @@ pub(super) fn scan(
         while let Some([u, y]) = marks.through(ts)? {
             cursor.mark(p, u, y, out)?;
         }
-        cursor.quote(p, t, close, out)?;
-        if let Some(k) = source.candles.get(five).filter(|k| k[0] == ts) {
-            cursor.commit(p, *k, out)?;
-            five += 1;
-        }
+        let candle = source.candles.get(five).copied().filter(|k| k[0] == ts);
+        five += usize::from(candle.is_some());
         let bar = Bar {
             ts: t,
             open,
@@ -218,7 +233,7 @@ pub(super) fn scan(
             mark: Some(cursor.mark),
             ..Default::default()
         };
-        cursor.advance(p, source, bar, first, out)?;
+        cursor.sample(p, source, bar, first, candle, out)?;
         if i + 1 >= checked + 32768 {
             tick((i + 1 - checked) as u64)?;
             checked = i + 1;

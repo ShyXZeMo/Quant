@@ -47,6 +47,7 @@ impl NetPosition {
     }
 }
 
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Passive {
     pub level: f64,
     pub posted: f64,

@@ -51,6 +51,10 @@ pub struct Request {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Research {
+    /// Bound by the server, never supplied in a launch request. A live model
+    /// graph cannot silently follow a replaced dataset after review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signal_version: Option<String>,
     /// Only affects new public intrabar events, never historical input.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evaluation_ms: Option<u32>,
@@ -181,6 +185,7 @@ impl Research {
                 sample_seconds: request.sample_seconds.unwrap_or(opts.context.interval),
                 source: String::new(),
                 rolling_snapshot: request.rolling_snapshot,
+                signal_version: None,
                 evaluation_ms: None,
                 from,
                 until,
@@ -213,6 +218,7 @@ impl Research {
                 sample_seconds: request.sample_seconds.unwrap_or(cfg.context.interval),
                 source: String::new(),
                 rolling_snapshot: request.rolling_snapshot,
+                signal_version: None,
                 evaluation_ms: None,
                 from,
                 until,
@@ -252,6 +258,7 @@ impl Research {
             sample_seconds: step,
             source: source.key().into(),
             rolling_snapshot: request.rolling_snapshot,
+            signal_version: None,
             evaluation_ms: None,
             from,
             until,
@@ -350,6 +357,34 @@ impl Research {
             self.sample_seconds,
             &self.source,
         ))
+    }
+
+    /// Launch metadata only. The regular bar engine still rejects frozen
+    /// instruction sets and projected recipes, so neither can be accidentally
+    /// executed as its unfiltered trigger strategy.
+    pub(crate) fn execution(&self) -> Result<(Plan, crate::config::Simulation)> {
+        if super::calibration::selected(&self.profile) {
+            let c = super::calibration::online::program(self)?;
+            let cfg = c.profile.execution_modules;
+            let mut plan = c.plan;
+            plan.strategy.risk.max_notional_usdt = Some(cfg.context.cap);
+            plan.strategy.leverage = cfg.context.leverage;
+            return Ok((plan, cfg.costs.simulation));
+        }
+        ensure!(self.signal_version.is_none(), "实时信号与策略不匹配");
+        self.compile()
+    }
+
+    pub(crate) fn exchange_block(&self, s: &crate::strategy::Strategy) -> Option<&'static str> {
+        if self.signal_version.is_some() && super::calibration::selected(&self.profile) {
+            // A compiled reference supplies an absolute stop on each side.
+            // A missing/invalid stop cannot admit an order in the flow.
+            if s.hedge || s.events.is_some() || !s.references.is_empty() {
+                return Some("精细撮合需要可连续跟随的单向信号");
+            }
+            return None;
+        }
+        super::connected::strategy_block(s)
     }
 
     pub fn compile(&self) -> Result<(Plan, crate::config::Simulation)> {

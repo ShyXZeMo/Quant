@@ -10,7 +10,7 @@ pub(crate) struct Rules {
     pullback: Vec<Node>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Choices {
     pub plan_share: f64,
     pub pilot_lots: u32,

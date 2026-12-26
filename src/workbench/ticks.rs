@@ -1,5 +1,5 @@
 //! Shared public trade fan-out. Feed every trade to the OHLCV accumulator,
-//! let each consumer read only the latest complete snapshot at its own pace.
+//! publish coalesced candles for the UI and ordered prints for fill windows.
 //! A partial window after (re)connecting is usable for display only.
 use super::replay::Research;
 use crate::{
@@ -16,7 +16,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    sync::watch,
+    sync::{broadcast, watch},
     time::{self, Instant},
 };
 use tokio_tungstenite::{
@@ -28,7 +28,12 @@ const WINDOWS: [u32; 8] = [10, 60, 300, 900, 1800, 3600, 14400, 86400];
 const MAX_AGE_MS: i64 = 2000;
 pub(super) const CLOSE_LAG_MS: i64 = 180;
 type Producer = watch::Sender<Option<Arc<Snapshot>>>;
-type Channels = HashMap<String, Weak<Producer>>;
+struct Channel {
+    latest: Producer,
+    prints: broadcast::Sender<Option<Print>>,
+    marks: broadcast::Sender<raw::Mark>,
+}
+type Channels = HashMap<String, Weak<Channel>>;
 static CHANNELS: LazyLock<Mutex<Channels>> = LazyLock::new(Default::default);
 
 pub(super) fn cadence(run: &Research, strategy: &Strategy) -> Option<u32> {
@@ -164,39 +169,67 @@ impl Pending {
 
 pub(super) type Receiver = watch::Receiver<Option<Arc<Snapshot>>>;
 pub(super) fn subscribe(inst: &Instrument, step: u32) -> Result<Receiver> {
+    Ok(channel(inst, step, false)?.0)
+}
+
+mod raw;
+pub(super) use raw::{Raw, raw};
+
+fn channel(inst: &Instrument, step: u32, precision: bool) -> Result<(Receiver, Arc<Channel>)> {
     let feed = Feed::new(inst, 60)?;
-    let key = fingerprint(inst)?;
+    let key = fingerprint(&(inst, precision))?;
     let mut channels = CHANNELS.lock().unwrap();
     channels.retain(|_, tx| tx.strong_count() > 0);
     if let Some(tx) = channels
         .get(&key)
         .and_then(Weak::upgrade)
-        .filter(|tx| tx.receiver_count() != 0)
+        .filter(|tx| tx.latest.receiver_count() != 0)
     {
-        return Ok(tx.subscribe());
+        return Ok((tx.latest.subscribe(), tx));
     }
     ensure!(channels.len() < 128, "逐笔行情订阅过多");
     let (tx, rx) = watch::channel(None);
-    let tx = Arc::new(tx);
+    let hub = Arc::new(Channel {
+        latest: tx,
+        prints: broadcast::channel(if precision { 16384 } else { 1 }).0,
+        marks: broadcast::channel(if precision { 2048 } else { 1 }).0,
+    });
+    let tx = hub.clone();
     channels.insert(key, Arc::downgrade(&tx));
     let gate = inst.exchange == "gate";
+    let symbol = inst.symbol.clone();
     tokio::spawn(async move {
         let mut delay = 1;
         loop {
             let began = Instant::now();
-            tokio::select! {_=tx.closed()=>break,_=socket(&feed,&tx,gate,step)=>{}}
-            tx.send_replace(None);
+            let _exit = tokio::select! {
+                _ = tx.latest.closed() => break,
+                result = socket(&feed, &tx.latest, &tx.prints, gate, step, precision.then_some((symbol.as_str(), &tx.marks))) => result,
+            };
+            #[cfg(test)]
+            if precision && let Err(error) = _exit {
+                eprintln!("public socket reconnect: {error}");
+            }
+            tx.latest.send_replace(None);
+            let _ = tx.prints.send(None);
             if began.elapsed() >= Duration::from_secs(25) {
                 delay = 1;
             }
-            tokio::select! {_=tx.closed()=>break,_=time::sleep(Duration::from_secs(delay))=>{}}
+            tokio::select! {_=tx.latest.closed()=>break,_=time::sleep(Duration::from_secs(delay))=>{}}
             delay = (2 * delay).min(20);
         }
     });
-    Ok(rx)
+    Ok((rx, hub))
 }
 
-async fn socket(feed: &Feed, tx: &Producer, gate: bool, step: u32) -> Result<()> {
+async fn socket(
+    feed: &Feed,
+    tx: &Producer,
+    prints: &broadcast::Sender<Option<Print>>,
+    gate: bool,
+    step: u32,
+    marks: Option<(&str, &broadcast::Sender<raw::Mark>)>,
+) -> Result<()> {
     let (url, subscription) = feed.trades_socket(Utc::now().timestamp());
     let mut req = url.into_client_request()?;
     if gate {
@@ -214,12 +247,22 @@ async fn socket(feed: &Feed, tx: &Producer, gate: bool, step: u32) -> Result<()>
     if let Some(sub) = subscription {
         ws.send(Message::Text(sub.to_string().into())).await?;
     }
+    if let Some((symbol, _)) = marks {
+        ensure!(gate, "暂无对应的实时标记价格订阅");
+        let request = serde_json::json!({"time":Utc::now().timestamp(),"channel":"futures.tickers","event":"subscribe","payload":[symbol]});
+        ws.send(Message::Text(request.to_string().into())).await?;
+    }
     let mut accumulator = None;
     let mut bootstrap = true;
     let mut publish_after = 0;
     let mut pending = Pending::default();
     let mut heartbeat = Heartbeat::new(feed);
-    let mut deadline = Instant::now() + Duration::from_secs(40);
+    // A half-open socket may still receive control frames or trades. In
+    // precision mode renew the deadline only on a fresh mark. This leaves
+    // time to reconnect and verify the overlapping trades before a close
+    // has to reject a missing mark.
+    let idle = Duration::from_secs(if marks.is_some() { 5 } else { 40 });
+    let mut deadline = Instant::now() + idle;
     loop {
         let wake = pending.publish_due(Utc::now().timestamp_millis(), tx);
         let incoming = tokio::select! {
@@ -229,11 +272,22 @@ async fn socket(feed: &Feed, tx: &Producer, gate: bool, step: u32) -> Result<()>
             msg=ws.next()=>msg
         };
         let Some(item) = incoming else { break };
-        deadline = Instant::now() + Duration::from_secs(40);
+        if marks.is_none() {
+            deadline = Instant::now() + idle;
+        }
         match item? {
             Message::Text(text) if text == "pong" => heartbeat.pong(),
             Message::Text(text) => {
                 let now = Utc::now().timestamp_millis();
+                if let Some((symbol, tx)) = marks
+                    && text.contains("futures.tickers")
+                {
+                    if let Some(row) = raw::mark(symbol, text.as_bytes(), now)? {
+                        deadline = Instant::now() + idle;
+                        let _ = tx.send(row);
+                    }
+                    continue;
+                }
                 let batch = feed.trades(text.as_bytes())?;
                 let stream = accumulator.get_or_insert_with(|| Accumulator::new(now));
                 let Some(&first) = batch.first() else {
@@ -250,7 +304,10 @@ async fn socket(feed: &Feed, tx: &Producer, gate: bool, step: u32) -> Result<()>
                 }
                 let mut changed = false;
                 for trade in batch {
-                    changed |= stream.push(trade, now)?;
+                    if stream.push(trade, now)? {
+                        changed = true;
+                        let _ = prints.send(Some(trade));
+                    }
                 }
                 if changed && stream.latest.ms > publish_after {
                     pending.push(stream.latest.clone());
@@ -499,6 +556,7 @@ mod tests {
         let mut job: crate::config::Job =
             crate::domain::decode(include_bytes!("../../examples/rising.json"))?;
         let mut run = Research {
+            signal_version: None,
             evaluation_ms: None,
             exchange: "gate".into(),
             profile: serde_json::Value::Null,
@@ -575,8 +633,9 @@ mod tests {
                 inst.exchange = venue.to_owned();
                 let feed = Feed::new(&inst, 60)?;
                 let (tx, mut rx) = watch::channel(None);
+                let raw = broadcast::channel(8).0;
                 let result = tokio::select! {
-                    r=socket(&feed,&tx,venue=="gate",60)=>r,
+                    r=socket(&feed,&tx,&raw,venue=="gate",60,None)=>r,
                     r=rx.changed()=>r.map_err(anyhow::Error::from),
                     _=time::sleep(Duration::from_secs(20))=>Err(anyhow::anyhow!("timeout"))
                 };

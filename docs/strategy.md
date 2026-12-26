@@ -69,7 +69,7 @@ ts,open,high,low,close,volume,liquidity_lots
 | `risk.max_holding_secs`、`risk.exit_on_opposite` | 持仓时限及反向退出 |
 | `risk.daily_loss_pct`、`risk.loss_limit`、`risk.cooldown_secs` | 日亏、连亏与同向冷却限制 |
 
-策略顶层的 `components` 用于[校准与条件动作](components.md)，`execution_modules` 用于联动分仓，`performance_risk` 用于绩效暂停与预警。变更参数时请核对实际启用的执行方式。精细撮合仍需匹配的数据源，仅用于研究。
+策略顶层的 `components` 用于[校准与条件动作](components.md)，`execution_modules` 用于联动分仓，`performance_risk` 用于绩效暂停与预警。变更参数时请核对实际启用的执行方式。精细撮合需要匹配的数据源。选择支持增量采样的行情源后可从保存版本直接运行，旧指令归档仅供回测。
 
 ## 组合规则
 

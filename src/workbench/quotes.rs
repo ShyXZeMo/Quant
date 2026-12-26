@@ -50,7 +50,8 @@ pub(super) async fn live_tail(url: String) -> Result<Vec<u8>> {
     collector::get(client, &url).await
 }
 
-// Only idempotent public archive downloads use the longer deadline and retry.
+// Only idempotent public reads may be retried. A peer may close a pooled
+// connection mid-response without surfacing an underlying io::Error.
 // Never turn a ban, permission failure or malformed price data into a data gap.
 pub(super) fn temporary(error: &anyhow::Error) -> bool {
     use std::io::ErrorKind;
@@ -58,7 +59,7 @@ pub(super) fn temporary(error: &anyhow::Error) -> bool {
         if let Some(status) = e.status() {
             return matches!(status.as_u16(), 408 | 500 | 502 | 503 | 504);
         }
-        if e.is_timeout() {
+        if e.is_timeout() || e.is_connect() || e.is_request() || e.is_body() {
             return true;
         }
     }

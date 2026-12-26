@@ -153,7 +153,7 @@ pub async fn prepare(db: &Store, a: &Access, input: Prepare) -> Result<Vec<Prepa
     let mut c = db.app.acquire().await?;
     let mut variants = vec![];
     let source = Source::open(db, a, &original.source)?;
-    let (plan, sim) = original.compile()?;
+    let (plan, sim) = original.execution()?;
     if report.is_none() {
         direct::supported(&plan.strategy)?;
     }
@@ -177,7 +177,7 @@ pub async fn prepare(db: &Store, a: &Access, input: Prepare) -> Result<Vec<Prepa
             "切换平台时请先在目标平台重建凯利样本"
         );
         if account.environment != "paper"
-            && let Some(reason) = super::connected::strategy_block(&plan.strategy)
+            && let Some(reason) = original.exchange_block(&plan.strategy)
         {
             anyhow::bail!("{reason}");
         }
@@ -199,7 +199,7 @@ pub async fn prepare(db: &Store, a: &Access, input: Prepare) -> Result<Vec<Prepa
             variant.research_settings.initial_usdt = None;
         }
         target.apply(&mut variant, &plan.strategy, &sim);
-        let (compiled, simulation) = variant.compile()?;
+        let (compiled, simulation) = variant.execution()?;
         if account.environment != "paper" {
             super::connected::check_budget(&account, simulation.capital)?;
         }
@@ -328,7 +328,7 @@ pub(crate) async fn launch_reviewed(
             "本地归档仅支持固定回放"
         );
         if target.follow {
-            let (plan, _) = r.compile()?;
+            let (plan, _) = r.execution()?;
             ensure!(
                 plan.strategy.events.is_none(),
                 "历史事件因子没有持续更新来源，只能在覆盖区间固定回放"

@@ -188,7 +188,10 @@ impl Task {
             "账户交易环境已变更"
         );
         let (run, job) = if self.direct {
-            super::direct::start_job(db, &a, self, &account).await?
+            match super::direct::start_job(db, &a, self, &account).await? {
+                (run, Some(job)) => (run, job),
+                (run, None) => return super::layered::execute(db, self, &a, account, run).await,
+            }
         } else {
             self.report_job(db, &a).await?
         };

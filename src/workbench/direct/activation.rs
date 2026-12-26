@@ -63,7 +63,7 @@ pub(in crate::workbench) async fn start_job(
     a: &Access,
     task: &Task,
     account: &Account,
-) -> Result<(Research, Job)> {
+) -> Result<(Research, Option<Job>)> {
     let (Json(mut run),cached):(Json<Research>,Option<Json<Job>>)=sqlx::query_as(
         "SELECT metadata,initial_job FROM desk_direct WHERE workspace=? AND id=? AND account_id=? AND revision=?")
         .bind(&a.workspace).bind(&task.job_id).bind(&account.id).bind(account.revision)
@@ -77,10 +77,21 @@ pub(in crate::workbench) async fn start_job(
             && (!task.remote || run.source == "public"),
         "启动行情来源不正确"
     );
+    if super::super::calibration::selected(&run.profile) {
+        ensure!(cached.is_none(), "实时信号不能使用固定回测快照");
+        let (plan, _) = run.execution()?;
+        super::supported(&plan.strategy)?;
+        if task.remote
+            && let Some(reason) = run.exchange_block(&plan.strategy)
+        {
+            anyhow::bail!("{reason}")
+        }
+        return Ok((run, None));
+    }
     if let Some(Json(job)) = cached {
         ensure!(!task.remote, "交易所任务不得使用历史预热快照");
         run.until = job.data.trade_from.context("本地账本缺少启动时刻")?;
-        return Ok((run, job));
+        return Ok((run, Some(job)));
     }
     let source = Source::open(db, a, &run.source)?;
     let (plan, simulation) = run.compile()?;
@@ -126,5 +137,5 @@ pub(in crate::workbench) async fn start_job(
             .execute(&db.app).await?;
         ensure!(saved.rows_affected() == 1, "任务已停止或启动快照已变更");
     }
-    Ok((run, job))
+    Ok((run, Some(job)))
 }

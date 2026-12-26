@@ -26,7 +26,11 @@
 
 用 `strategy_get` 读取统一配置。顶层 `margin_mode` 为 `isolated`（逐仓）或 `crossed`（全仓）。旧配置可能只有 `bitget_margin_mode`，保存时两个字段不能共存。全仓使用共享保证金，停止任务不会自动还原交易所设置。
 
-策略编辑接受指定可选模块的新增和删除。可指定 `/rules/scores/direction`、`/rules/allocation`、`/rules/reductions`、`/components/screen/direction` 等路径，传完整配置启用，传 JSON 的 `null` 移除。关联字段要在一次编辑中同步调整，例如删除回踩追加时一起核对 `/rules/max_adds`。编译完整草稿后再保存。精细撮合数据源及自动更新权限不随组件复制。
+对启用了精细撮合的策略，`strategy_list` 会返回 `venue`、`sample_seconds` 和 `realtime`。无法实时运行时，查看 `realtime_block`。在保存草稿时可分别调整 `/projection/reference`、`/projection/allocation`、`/projection/risk` 和 `/projection/protection`。先用 `strategy_check` 核对依赖，再保存。
+
+选用保存版本直接运行，平台、合约和采样需匹配。历史归档或报告不授予实时运行权限。插件授权范围和交易所设置变更流程保持不变。
+
+策略编辑接受指定可选模块的新增和删除。可指定 `/rules/scores/direction`、`/rules/allocation`、`/rules/reductions`、`/components/screen/direction` 等路径，传完整配置启用，传 JSON 的 `null` 移除。关联字段要在一次编辑中同步调整，例如删除回踩追加时一起核对 `/rules/max_adds`。编译完整草稿后再保存。复制策略不会复制工作区的私有行情文件、模型或授权。
 
 新历史回测未指定期初权益时按 10 USDT 计算。生成报告不会改写已保存策略的启动金额。实盘请求仍须明确指定每个账户的预算、杠杆与名义上限，服务端逐户检查可用余额。查询运行状态时，`feed_state` 表示逐笔行情的阶段，`error` 单独返回任务错误。
 

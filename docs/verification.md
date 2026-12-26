@@ -88,9 +88,9 @@ Windows x64 在构建后运行
 
 ```powershell
 python tools/package.py windows
-python tools/smoke.py dist/QuantXZeMo-Windows-x64-v0.3.21
-python tools/runner_check.py --binary dist/QuantXZeMo-Windows-x64-v0.3.21/QuantXZeMo.exe
-python tools/restart_check.py dist/QuantXZeMo-Windows-x64-v0.3.21
+python tools/smoke.py dist/QuantXZeMo-Windows-x64-v0.3.22
+python tools/runner_check.py --binary dist/QuantXZeMo-Windows-x64-v0.3.22/QuantXZeMo.exe
+python tools/restart_check.py dist/QuantXZeMo-Windows-x64-v0.3.22
 ```
 
 Linux x64 安装目标工具链和 musl 编译工具后运行
@@ -99,7 +99,7 @@ Linux x64 安装目标工具链和 musl 编译工具后运行
 rustup target add x86_64-unknown-linux-musl
 cargo build --release --locked --target x86_64-unknown-linux-musl
 python tools/package.py linux
-python tools/smoke.py dist/QuantXZeMo-Linux-x64-v0.3.21
+python tools/smoke.py dist/QuantXZeMo-Linux-x64-v0.3.22
 ```
 
 对比外部 SHA-256 与包内 `SHA256SUMS`。解压源码到新目录，再次构建，检查编译时依赖、静态资源和相对链接。跨版本测试可给 `tools/smoke.py` 追加 `--previous <旧版程序>`。签名与安装验证流程见[软件更新](updates.md)。模拟环境的回执不能证明真实交易所允许某个账户交易，也不能保证收益。
@@ -113,3 +113,16 @@ python tools/smoke.py dist/QuantXZeMo-Linux-x64-v0.3.21
 ## 组件时间与执行一致性
 
 `cargo test --lib` 覆盖标签严格到期、跨月剔除、窗口左端保留、持仓分组权重、规则求值顺序、逐笔信号去重、按成交减仓、断点恢复、缺失行情和工作区隔离。合成撮合只用指标与价格生成决策。更换费用应复用信号，改变方向规则应重新生成决策。浏览器测试还验证组件可以随工作台保存、回测并按阶段复用。
+
+## 逐笔执行对照
+
+常规测试使用合成信号、临时账本和构造的回执。浏览器用例 `web/e2e/layered.spec.ts` 在隔离工作区检查数据源、模块复制和三种环境的启动预览，不提交运行任务。
+
+持有自己的行情与预先生成的精细报告时，可单独指定 `QX_AUDIT_DATA` 为含 `market.json` 和对应生成缓存的目录，`QX_AUDIT_PROFILE` 为相应的工作台策略文件，`QX_AUDIT_REPORT` 为含 `job.json`、`execution.jsonl` 的报告目录。以下两项离线验证分别检查逐步发布的信号、分仓委托和最终结算。
+
+```sh
+cargo test --locked --release --lib compare_saved_admissions -- --ignored --nocapture
+cargo test --locked --release --lib compare_streaming_execution -- --ignored --nocapture
+```
+
+`public_signal_clock` 是另一个默认跳过的可选验证。它连接公开行情、用临时模拟账本检查实时窗口，不需要交易所凭据。通过 `QX_PUBLIC_INTERVALS` 指定观察窗口个数。公开行情受网络、交易所发布时间与限流影响，不能替代离线一致性检查。

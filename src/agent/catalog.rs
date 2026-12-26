@@ -25,8 +25,9 @@ pub(super) struct Search {
 }
 
 pub(super) fn symbol(p: &Value) -> &str {
-    p["rules"]["contract"]
+    p["projection"]["context"]["contract"]
         .as_str()
+        .or_else(|| p["rules"]["contract"].as_str())
         .or_else(|| p["execution_modules"]["context"]["contract"].as_str())
         .unwrap_or("ETH_USDT")
 }
@@ -35,7 +36,7 @@ fn brief(p: &Value) -> Value {
     let kind = if crate::workbench::calibrated::selected(p) {
         "calibrated_replay"
     } else if crate::workbench::calibration::selected(p) {
-        "precision_replay"
+        "layered"
     } else if p["execution_modules"].is_object() {
         "staged"
     } else if rules.is_object() {
@@ -50,6 +51,7 @@ pub(super) async fn list(ctx: &Context<'_>, q: Search) -> Result<Value> {
     let query = q.filter.unwrap_or_default().to_lowercase();
     let mut rows = Vec::new();
     let aliases = c.equivalents();
+    let status = crate::workbench::calibration::status(ctx.db, &ctx.access().workspace, &c);
     for p in c
         .factor_profiles
         .iter()
@@ -69,7 +71,17 @@ pub(super) async fn list(ctx: &Context<'_>, q: Search) -> Result<Value> {
                 .is_some_and(|v| v.to_lowercase().contains(&query))
         }) || symbol(p).to_lowercase().contains(&query)
         {
-            rows.push(brief(p));
+            let mut row = brief(p);
+            if let Some(m) = p.pointer("/projection/context") {
+                let s = &status[p["id"].as_str().unwrap_or("")];
+                row["venue"] = m["venue"].clone();
+                row["sample_seconds"] = m["interval"].clone();
+                row["realtime"] = json!(s["realtime"] == true);
+                if let Some(reason) = s.get("realtime_block") {
+                    row["realtime_block"] = reason.clone();
+                }
+            }
+            rows.push(row);
         }
     }
     Ok(
@@ -149,6 +161,19 @@ fn optional_module(path: &str) -> bool {
             | "/rules/risk/loss_limit"
             | "/rules/risk/cooldown_secs"
             | "/rules/risk/exit_on_opposite"
+            | "/projection"
+            | "/projection/context"
+            | "/projection/reference"
+            | "/projection/training_rules"
+            | "/projection/extension"
+            | "/projection/entry_rules"
+            | "/projection/pullback_rules"
+            | "/projection/allocation"
+            | "/projection/allocation/deep_pullback"
+            | "/projection/risk"
+            | "/projection/protection"
+            | "/projection/costs"
+            | "/projection/auto_update"
             | "/execution_modules"
             | "/execution_modules/allocation/deep_pullback"
             | "/execution_modules/sizing"

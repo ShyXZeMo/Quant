@@ -36,11 +36,11 @@ const ComponentExecution=(()=>{
       }));
     }
     data.append(panel("costs","精细撮合",context.contract+" · "+context.interval+" 秒 · "+p.dataset,()=>[
-      note("只用于回测。按采样时点生成信号，参与撮合的成交记录和模型保存在当前工作区。"),
+      note("回测和本地模拟按逐笔成交量撮合。交易所账户以实际回执计价。"),
       grid(input(context,"lot_size","每手数量",positive),input(context,"tick_size","报价最小变动",positive),input(p,"max_open_delay_secs","首笔成交最大延迟 · 秒",integer)),
       costFields(p.costs.simulation),
       grid(input(p.costs.simulation,"latency_secs","委托延迟 · 秒",{...integer,optional:true}),input(p.costs,"limit_buffer_bps","限价缓冲 · bp",positive),input(p.costs,"fill_window_secs","成交窗口 · 秒",integer)),
-      grid(toggle(p,"sample_closes","评估主周期收盘"),toggle(p.costs,"allow_open_fallback","缺逐笔时允许首价估算"),
+      grid(toggle(p,"sample_closes","评估主周期收盘"),toggle(p.costs,"allow_open_fallback","模拟成交不足时允许首价估算"),
         source?.refresh&&toggle(p,"auto_update","后台增量校准")),
     ]));
     size.append(panel("limits","开仓与风险预算",context.leverage+"× · 名义上限 "+context.cap+" USDT",()=>[

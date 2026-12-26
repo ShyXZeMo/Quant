@@ -14,7 +14,7 @@ impl Runner<'_> {
         PositionMode::from_snapshot(&snapshot.mode)
     }
 
-    pub(super) async fn prepare_settings(
+    pub(in crate::workbench) async fn prepare_settings(
         &self,
         symbol: &str,
         to: PositionMode,

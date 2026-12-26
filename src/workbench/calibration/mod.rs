@@ -4,6 +4,7 @@ mod archive;
 mod dataset;
 mod feed;
 mod update;
+pub(crate) use update::online;
 pub use update::synchronize;
 pub(crate) use update::{status, worker};
 mod home;

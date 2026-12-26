@@ -132,9 +132,9 @@ async fn launch(ctx: &Context<'_>, q: Launch, environment: &str) -> Result<Reply
         source: q.source,
     };
     let run = direct.clone().resolve(ctx.db, ctx.access()).await?;
-    let (plan, sim) = run.compile()?;
+    let (plan, sim) = run.execution()?;
     direct::supported(&plan.strategy)?;
-    if remote && let Some(reason) = connected::strategy_block(&plan.strategy) {
+    if remote && let Some(reason) = run.exchange_block(&plan.strategy) {
         anyhow::bail!("{reason}")
     }
     let mut unique = HashSet::new();
@@ -155,8 +155,9 @@ async fn launch(ctx: &Context<'_>, q: Launch, environment: &str) -> Result<Reply
             "实盘请逐户明确分配资金、杠杆和名义金额上限"
         );
         let mut variant = run.clone();
+        variant.exchange = a.exchange.clone();
         t.apply(&mut variant, &plan.strategy, &sim);
-        let (p, s) = variant.compile()?;
+        let (p, s) = variant.execution()?;
         if live {
             let fixed = t
                 .fixed_notional_usdt

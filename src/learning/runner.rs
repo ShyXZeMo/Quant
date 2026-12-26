@@ -184,6 +184,11 @@ pub struct Progress {
 /// these outputs. Replaying an earlier cutoff cannot discover future fills.
 pub trait Sink {
     fn decision(&mut self, p: Projection) -> Result<()>;
+    /// Incremental consumers can observe a live reference before its final exit.
+    /// The observer may copy an admission or a newly visible reduction only.
+    fn changed(&mut self, _: &Projection) -> Result<()> {
+        Ok(())
+    }
     fn signal(&mut self, _: &Impulse) {}
     fn closed(&mut self, _: usize, _: &Holding) {}
     fn probability(&mut self, _: usize, _: &Holding, _: f64, _: f64) {}
@@ -300,6 +305,8 @@ impl Cursor {
     fn flush(&mut self, out: &mut impl Sink) -> Result<()> {
         if self.current.as_ref().is_some_and(Projection::done) {
             out.decision(self.current.take().unwrap())?;
+        } else if let Some(p) = &self.current {
+            out.changed(p)?;
         }
         Ok(())
     }
@@ -445,6 +452,9 @@ impl Cursor {
             opened.order = a;
             self.current = Projection::new(&opened, lane, &p.management, &p.exits)?;
             self.progress.accepted += u64::from(self.current.is_some());
+            if let Some(active) = &self.current {
+                out.changed(active)?;
+            }
         }
         Ok(())
     }
@@ -518,6 +528,26 @@ impl Cursor {
             }
         }
         self.flush(out)
+    }
+
+    /// One close on the signal clock. All adapters settle funding and mark
+    /// observations before entering here. Training and execution see exactly
+    /// the same quote, optional independent main candle and sample.
+    pub fn sample(
+        &mut self,
+        p: &Pipeline,
+        data: &Sources,
+        bar: Bar,
+        first: f64,
+        candle: Option<[f64; 6]>,
+        out: &mut impl Sink,
+    ) -> Result<()> {
+        self.quote(p, bar.ts, bar.close, out)?;
+        if let Some(k) = candle {
+            ensure!(k[0] == bar.ts as f64, "主周期收盘时间不一致");
+            self.commit(p, k, out)?;
+        }
+        self.advance(p, data, bar, first, out)
     }
 
     pub fn advance(

@@ -135,12 +135,12 @@ fn select(c: &mut Catalog, input: Edit) -> Result<String> {
     }
     c.active = c.find(&id).context("找不到指定策略")?.clone();
     ensure!(
-        !crate::workbench::calibrated::selected(&c.active)
-            && !crate::workbench::calibration::selected(&c.active),
+        !crate::workbench::calibrated::selected(&c.active),
         "校准归档仅用于历史回测，请到回测页选择"
     );
-    let instrument = c.active["rules"]["contract"]
+    let instrument = c.active["projection"]["context"]["contract"]
         .as_str()
+        .or_else(|| c.active["rules"]["contract"].as_str())
         .or(input.paper_symbol.as_deref())
         .unwrap_or("ETH_USDT");
     ensure!(crate::domain::valid_id(instrument), "合约代码无效");

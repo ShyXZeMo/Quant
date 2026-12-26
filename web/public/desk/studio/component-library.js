@@ -21,7 +21,33 @@ const ComponentLibrary=(()=>{
     const value=owner(c,key)?.[key];
     return Array.isArray(value)?value.length>0:!!value;
   }
-  const caption=key=>steps.find(([k])=>k===key)?.[1]||"精细撮合";
+  const runtime={
+    signalClock:{title:"信号 · 实时参照与退出",target:"reference",keys:["reference","sample_closes","max_open_delay_secs","price_buffer_bps","extension","training_rules"]},
+    matching:{title:"撮合 · 分仓与净收益保护",target:"costs",keys:["allocation","risk","protection","costs","entry_rules","pullback_rules"]},
+    execution:{title:"撮合 · 数据源与执行参数",target:"costs"}
+  };
+  const caption=key=>runtime[key]?.title||steps.find(([k])=>k===key)?.[1]||"精细撮合";
+  function copyRuntime(stage,source,current){
+    const preset=source.projection;
+    if(stage==="execution")return {...structuredClone(preset),auto_update:false};
+    if(!runtime[stage])return structuredClone(current);
+    const m=preset.context;
+    let result=structuredClone(current);
+    if(!result){
+      const dataset=state.profiles.component_sources?.find(v=>v.id===preset.dataset);
+      if(!dataset)throw Error("当前工作区没有来源策略的数据源。");
+      result=ComponentExecution.create({...dataset,lot_size:m.lot_size,tick_size:m.tick_size},factorEdit);
+    }
+    const own=result.context;
+    if(["contract","interval","venue","tick_size","lot_size"].some(k=>own[k]!==m[k]))
+      throw Error("两个策略的合约、周期或精度不同。请先核对数据源和撮合规格。");
+    for(const key of runtime[stage].keys){
+      if(preset[key]===undefined)delete result[key];
+      else result[key]=structuredClone(preset[key]);
+    }
+    if(stage==="matching")own.cap=m.cap;
+    return result;
+  }
   const uses=(rows,pattern)=>(rows||[]).some(r=>[r.when,...Object.values(r.set)].some(v=>pattern.test(String(v))));
   // The same input catalogue powers the copy preview, dependency traversal
   // and local validation. Never read names or descriptions as expressions.
@@ -46,25 +72,25 @@ const ComponentLibrary=(()=>{
       }
     }
     if(key==="recovery"&&p)screen(p.training_rules);
-    if(key==="execution"&&p){
+    if(p&&(key==="execution"||key==="signalClock")){
       if(p.training_rules)keys.push("recovery");
       screen(p.training_rules);
+    }
+    if(p&&(key==="execution"||key==="matching")){
       sizing(p.entry_rules);sizing(p.pullback_rules);
     }
     return [...new Set(keys)];
   }
   function mix(c,p,source,stage){
     const draft=source.components||{},next=structuredClone(c);
-    const projection=structuredClone(stage==="execution"?source.projection:p);
-    // A copied data source cannot subscribe the workspace to background updates.
-    if(stage==="execution")projection.auto_update=false;
+    const projection=copyRuntime(stage,source,p);
     const chosen=new Set(stage==="all"?steps.map(([k])=>k).filter(k=>configured(draft,k)):[stage]);
     const seen=new Set(),added=[];
     function copy(key){
       if(seen.has(key))return;
       seen.add(key);
       const explicit=chosen.has(key);
-      if(key!=="execution"){
+      if(!runtime[key]){
         if(!configured(draft,key))throw Error("来源缺少"+caption(key)+"。");
         const value=owner(draft,key)[key];
         if(!explicit&&configured(next,key)){
@@ -160,7 +186,15 @@ const ComponentLibrary=(()=>{
             if(added)extra=" · 添加 "+added+" 个指标";
           }else{
             const {next,projection,added}=mix(c,p,src,stage);
-            const target=stage==="execution"?"costs":steps.find(([k])=>k===stage)?.[2];
+            if(runtime[stage]){
+              const before=snapshot(),request=JSON.stringify(pending),out=JSON.parse(before);
+              out.components=next;out.projection=projection;out.rules.leverage=projection.context.leverage;
+              const problem=await checkProjection(out,apply);
+              if(!apply.isConnected||state.profileBusy||state.profileConflict||state.readOnly||request!==JSON.stringify(pending))return;
+              if(before!==snapshot())throw Error("核对时草稿已修改，请重新复制。");
+              if(problem)throw Error("未复制 · "+problem);
+            }
+            const target=runtime[stage]?.target||steps.find(([k])=>k===stage)?.[2];
             if(target)ui.expanded.add(target);
             adopt(next,projection);ui.refresh("reuse");
             undo=()=>{adopt(c,p);ui.refresh("reuse");state.dirty=dirty;formControls();};
@@ -201,9 +235,15 @@ const ComponentLibrary=(()=>{
               "保留当前合约和账户设置，自动合并依赖指标。"+(mode.hidden?"":" 原条件组按所选方式组合。"));
           done.textContent="";return;
         }
-        const precise=pending.stage==="execution";
+        if(runtime[pending.stage]){
+          const extra=p?"保留当前数据源和杠杆。":"将使用来源数据源，另一阶段使用初始值。";
+          hint.textContent=pending.stage==="signalClock"?"复制参照仓位、确认时钟和退出规则。"+extra:
+            pending.stage==="matching"?"复制名义上限、分批预算、净收益保护和费用假设。"+extra:
+            "将替换数据源、参照仓位、分批执行与费用参数。后台更新默认关闭。";
+          done.textContent="";return;
+        }
         const price=["all","price"].includes(pending.stage)&&source().components?.price?.kind==="ensemble";
-        hint.textContent=precise?"将替换数据源、参照仓位、分批执行与费用参数。后台更新默认关闭。":
+        hint.textContent=
           (pending.stage==="all"?"覆盖来源中已启用的组件。保留其他组件、基础指标和撮合设置。":"复制所选阶段并补齐所需组件。已有依赖配置不同时保留原值并提示。")+
           (price&&!p?" 此价格评分还需要在当前策略启用匹配的精细撮合数据源。":"");
         done.textContent="";
@@ -213,7 +253,7 @@ const ComponentLibrary=(()=>{
         const entries=steps.filter(([k])=>src.components&&configured(src.components,k)).map(([k,t])=>[k,t]);
         if(entries.length>1)entries.unshift(["all","全部已启用组件"]);
         if(src.projection&&factorEdit&&!modulesOn()&&src.projection.context.contract===factorEdit.contract){
-          entries.push(["execution","撮合 · 数据源与执行参数"]);
+          entries.push(...Object.entries(runtime).map(([key,item])=>[key,item.title]));
         }
         if(factorEdit)entries.push(...RecipeLibrary.entries(src));
         if(!entries.some(([k])=>k===pending.stage))pending.stage=entries[0][0];

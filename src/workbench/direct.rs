@@ -5,7 +5,7 @@ use super::{
     accounts::{Account, uid},
     assignments::{Prepared, Start},
     catalog::Catalog,
-    connected, quotes,
+    quotes,
     replay::Research,
 };
 use crate::{
@@ -64,7 +64,8 @@ impl Direct {
             .clone();
         // The account fixes the venue during preparation. Only the execution
         // worker decides the warm-up boundary, after accepting a launch.
-        Ok(Research {
+        let mut run = Research {
+            signal_version: None,
             exchange: String::new(),
             profile,
             revision: Some(self.revision),
@@ -78,11 +79,15 @@ impl Direct {
             from: 0,
             until: 0,
             rolling_snapshot: false,
-        })
+        };
+        if super::calibration::selected(&run.profile) {
+            super::calibration::online::bind(db, &a.workspace, &mut run)?;
+        }
+        Ok(run)
     }
     pub(crate) async fn preview(self, db: &Store, a: &Access) -> Result<Value> {
         let run = self.resolve(db, a).await?;
-        let (plan, sim) = run.compile()?;
+        let (plan, sim) = run.execution()?;
         supported(&plan.strategy)?;
         let id = run.profile["id"].as_str().context("缺少策略编号")?;
         Ok(describe(&run, id, None, &plan.strategy, &sim, true))
@@ -115,7 +120,12 @@ fn describe(
         "timing":s.timing,"evaluation_ms":super::ticks::cadence(run,s),"start":"","end":"",
         "revision":run.revision,"research_settings":run.research_settings,
         "result":{"capital":sim.capital,"leverage":s.leverage,"max_notional_usdt":s.risk.max_notional_usdt,
-            "sizing":s.sizing,"position_mode":PositionMode::required(s.hedge).name(),"exchange_block":connected::strategy_block(s)}});
+            "sizing":s.sizing,"position_mode":PositionMode::required(s.hedge).name(),"exchange_block":run.exchange_block(s)}});
+    if run.signal_version.is_some() {
+        view["result"]["sizing"] = json!({"method":"layered"});
+        view["result"]["realtime"] = json!(true);
+        view["evaluation_ms"] = Value::Null;
+    }
     if detail {
         view["profile"] = run.profile.clone();
         let r = &mut view["result"];
@@ -183,7 +193,7 @@ pub(crate) async fn detail(db: &Store, a: &Access, id: &str) -> Result<Option<Va
     let Some((account, Json(run))) = row else {
         return Ok(None);
     };
-    let (plan, sim) = run.compile()?;
+    let (plan, sim) = run.execution()?;
     Ok(Some(describe(
         &run,
         id,

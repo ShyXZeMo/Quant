@@ -29,6 +29,7 @@ async fn volume_gated_entries_on_completed_bars() -> anyhow::Result<()> {
         research_settings: Default::default(),
         sample_seconds: 60,
         rolling_snapshot: false,
+        signal_version: None,
         evaluation_ms: None,
     };
     let (plan, simulation) = research.compile()?;

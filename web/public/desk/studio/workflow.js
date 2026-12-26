@@ -291,7 +291,7 @@ function renderStrategyProgress(name,stageNotes,problems){
   if(m){
     const captions=[$("paper-symbol").value+" · "+m.minutes+" 分钟",groupLeaves(m.groups.market).length+" 项共同条件",
       "做多 "+groupLeaves(m.groups.long).length+" · 做空 "+groupLeaves(m.groups.short).length,
-      stageNotes[3],StrategyComponents.precise()?"精细回测与校准":"回测 / 模拟 / 实盘"];
+      stageNotes[3],StrategyComponents.realtime()?.enabled===false?"精细回测与校准":"回测 / 模拟 / 实盘"];
     strategySteps.forEach((n,i)=>{if(!n.dataset.tone)n.querySelector(".workflow-state").textContent=captions[i];});
   }
 }

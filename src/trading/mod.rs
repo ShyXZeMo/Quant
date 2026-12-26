@@ -1,6 +1,7 @@
 //! Both simulated and venue-confirmed decisions use the same durable journal.
 pub(crate) mod connected;
 mod ledger;
+pub(crate) use ledger::{Book as LayeredBook, simulated_receipts};
 mod recording;
 mod stream;
 

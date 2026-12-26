@@ -461,3 +461,43 @@ async fn bitget_settings_require_a_live_task_even_before_reading() -> Result<()>
     assert!(error.to_string().contains("执行授权"));
     Ok(())
 }
+
+#[test]
+fn net_target_is_a_reduce_only_limit_on_both_sides() -> Result<()> {
+    let (i, mut order) = fixture(Venue::Gate);
+    let mode = PositionMode::required(false);
+    let make =
+        |o: &Order, price| Request::net_exit(&i, mode, MarginMode::Isolated, o, "net", price);
+    assert!(make(&order, 100.).is_err());
+    order.action = Action::Close;
+    order.reason = Reason::NetTarget;
+    for (side, level, lots) in [
+        (Side::Long, "100.02", "-0.005"),
+        (Side::Short, "100.01", "0.005"),
+    ] {
+        order.side = side;
+        let req = make(&order, 100.013)?;
+        assert_eq!(req.body["reduce_only"], true);
+        assert_eq!(req.body["price"], level);
+        assert_eq!(req.body["tif"], "ioc");
+        assert_eq!(req.body["size"], lots);
+        assert!(!req.protection);
+        for price in [0., -1., f64::NAN] {
+            assert!(make(&order, price).is_err())
+        }
+    }
+    assert!(
+        Request::net_exit(
+            &i,
+            PositionMode::Dual,
+            MarginMode::Isolated,
+            &order,
+            "net",
+            100.
+        )
+        .is_err()
+    );
+    let (other, _) = fixture(Venue::Binance);
+    assert!(Request::net_exit(&other, mode, MarginMode::Isolated, &order, "net", 100.).is_err());
+    Ok(())
+}

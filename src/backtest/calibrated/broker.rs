@@ -1,7 +1,7 @@
 //! Replay broker. A receipt commits the last consumed print only when accepted.
 //! A canceled increase never spends future liquidity.
 use super::input::Tape;
-use crate::engine::layered::Decisions;
+use crate::engine::layered::{Decisions, volume::Window};
 use anyhow::{Result, ensure};
 
 #[derive(Clone, Copy)]
@@ -32,25 +32,18 @@ impl Tape {
         if send >= until {
             return Ok(None);
         }
-        let start = (send * 1e6).round_ties_even();
+        let mut window = Window::new(d, send, side, units);
+        let start = window.start;
         let first = cursor.max(self.trades.lower(start)?);
-        let mut done = 0.;
-        let mut value = 0.;
-        let mut initial = 0.;
-        let window = f64::from(d.cfg.costs.fill_window_secs) * 1e6;
         for i in first..self.trades.len {
             let [stamp, mid, available] = self.trades.row(i)?;
             let now = stamp / 1e6;
-            if stamp - start > window || now >= until {
+            if stamp > window.deadline || now >= until {
                 break;
             }
-            if i == first {
-                initial = now;
-            }
-            let portion = available.min(units - done);
-            done += portion;
-            value += portion * d.execution_price(mid, side);
-            if done >= units - 1e-10 * units.min(1.) {
+            if window.print(d, stamp, mid, available)? {
+                let initial = window.first.unwrap();
+                let value = window.value;
                 if !self.covered(start / 1e6, now) {
                     break;
                 }
@@ -58,7 +51,6 @@ impl Tape {
                     self.funding.through(initial) == self.funding.through(now),
                     "合并成交跨越了资金费结算时点，需要更细的回执"
                 );
-                ensure!(value > 0., "逐笔成交价格低于最小价位");
                 return Ok(Some(Fill {
                     at: now,
                     value,
@@ -78,8 +70,7 @@ impl Tape {
                 break;
             }
             if at >= send {
-                let value = units * d.execution_price(open, side);
-                ensure!(value > 0., "补位成交价格低于最小价位");
+                let value = window.fallback(d, open)?;
                 return Ok(Some(Fill {
                     at,
                     value,

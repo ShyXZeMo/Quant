@@ -4,7 +4,11 @@ use crate::strategy::layers::{Choices, Policy, Rules};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+pub(crate) mod balance;
+pub(crate) mod path;
+pub(crate) mod stream;
 mod target;
+pub(crate) mod volume;
 pub(crate) use target::{NetPosition, Passive};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -20,6 +24,33 @@ pub(crate) struct Entry {
 }
 
 impl Entry {
+    pub fn signal(
+        &self,
+        at: f64,
+        cash: f64,
+        plan: Option<&Plan>,
+        reason: Option<&str>,
+    ) -> crate::engine::Signal {
+        use crate::{domain::Side, engine::Signal};
+        use serde_json::json;
+        Signal {
+            ts: self.at as i64,
+            visible_at: at.ceil() as i64,
+            side: if self.side > 0 {
+                Side::Long
+            } else {
+                Side::Short
+            },
+            allowed: reason.is_none(),
+            estimate: None,
+            evidence: Some(
+                json!({"source":"calibrated","id":self.id,"price":self.quote,"mark":self.mark,"atr":self.atr,"equity":cash,
+                    "features":self.features,"reason":reason.unwrap_or("校准信号通过"),
+                    "order":plan.map(|p|json!({"lots":p.first,"plan_lots":p.lots,"risk_budget":p.budget,"tags":p.choices.tags}))}),
+            ),
+        }
+    }
+
     pub fn validate(&self, cfg: &Policy) -> Result<()> {
         let fields = &cfg.calibrated.inputs;
         ensure!(
@@ -51,7 +82,7 @@ pub(crate) struct Decisions<'a> {
     pub slippage: f64,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Plan {
     pub lots: i64,
     pub first: i64,

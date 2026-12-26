@@ -5,7 +5,7 @@ use super::account::Balance;
 use crate::{
     backtest::Summary,
     config::Job,
-    domain::{Side, fingerprint},
+    domain::fingerprint,
     engine::{
         Equity, Fill, Order, Signal, Step,
         layered::{Entry, Plan},
@@ -115,18 +115,7 @@ impl Journal {
         reason: Option<&str>,
     ) -> Result<()> {
         self.signals += 1;
-        let s = Signal {
-            ts: e.at as i64,
-            visible_at: at.ceil() as i64,
-            side: if e.side > 0 { Side::Long } else { Side::Short },
-            allowed: reason.is_none(),
-            estimate: None,
-            evidence: Some(
-                json!({"source":"calibrated","id":e.id,"price":e.quote,"mark":e.mark,"atr":e.atr,"equity":b.cash,
-                    "features":e.features,"reason":reason.unwrap_or("校准信号通过"),
-                    "order":plan.map(|p|json!({"lots":p.first,"plan_lots":p.lots,"risk_budget":p.budget,"tags":p.choices.tags}))}),
-            ),
-        };
+        let s = e.signal(at, b.cash, plan, reason);
         self.emit(b.point(at, e.mark, e.quote, 0.), Some(s), None)
     }
     pub fn flush_extrema(&mut self, b: &mut Balance) -> Result<()> {

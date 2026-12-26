@@ -4,6 +4,12 @@
 
 [下载稳定版](https://github.com/ShyXZeMo/Quant/releases/latest) · [工作台](docs/workbench.md) · [安装与备份](docs/operations.md) · [软件更新](docs/updates.md) · [MCP 服务](docs/mcp-setup.md)
 
+## 0.3.22
+
+- 在策略工作台分别复用「实时参照与退出」和「分仓与净收益保护」。策略保存后可直接选择账户，启动前无需生成历史报告。[配置与限制](docs/components.md#运行精细撮合策略)
+- 支持增量行情的 Gate 10 秒合约数据源可用于本地模拟、交易所模拟和实盘。三种运行环境与精细回测共用信号、预算、分批追加和退出规则。交易所账户只记录已核实的真实回执。
+- 本次需要同步更新服务端、执行端和网页。不会自动启用交易。静态指令归档保持只读回测用途。
+
 ## 0.3.21
 
 - 策略工作台统一使用五步配置。用「定位模块」直接进入设置，从内置或已保存的策略中复用指标、信号、仓位、追加、退出和风控。相同执行配置合并显示，原 ID 和历史记录保留。[组装与复用](docs/components.md)
@@ -14,7 +20,7 @@
 
 - 在工作台的市场、信号、仓位和退出阶段添加可复用的校准组件。可以从另一条策略只复制一个阶段，保留当前策略的指标和基础条件。
 - 方向、跨合约基差、价格评分和持仓恢复拥有独立的校准时钟。支持按月、按日和最新已收盘观测更新，盘中报价复用已生效的模型。
-- 本机数据源可直接从原始行情构建信号，在后台追踪新增行情、保存断点和标注缺口。精细撮合采用可核验的逐笔归档，仅用于研究。[配置与使用](docs/components.md)
+- 本机数据源可直接从原始行情构建信号，在后台追踪新增行情、保存断点和标注缺口。历史精细撮合使用可核验的逐笔归档。[配置与使用](docs/components.md)
 
 ## 0.3.18
 
@@ -104,7 +110,7 @@ cargo run --locked -- --data ./local/data web
 
 - 在 Windows 的开发环境运行 `powershell -File tools/build-windows.ps1`，或在 Linux 运行 `sh tools/build-linux.sh`。
 - 已构建时可执行 `python tools/notices.py` 和 `python tools/package.py windows` 或 `python tools/package.py linux`。运行 `python tools/package.py source` 可单独打包源码。打包工具只拷贝发布清单的资源。
-- 验证解压后的安装包可用 `python tools/smoke.py dist/QuantXZeMo-Windows-x64-v0.3.21`，Linux 换成对应目录。
+- 验证解压后的安装包可用 `python tools/smoke.py dist/QuantXZeMo-Windows-x64-v0.3.22`，Linux 换成对应目录。
 - [代码分层与扩展](docs/architecture.md) 说明从哪里添加函数、行情或新执行能力。依赖信息和随附声明见 `THIRD_PARTY_NOTICES.txt`。
 
 ### 兼容范围

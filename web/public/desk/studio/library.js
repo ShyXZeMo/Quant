@@ -154,7 +154,7 @@ function syncProfiles(){
     btn.setAttribute("aria-controls","strategy-detail");
     btn.setAttribute("aria-pressed",String(editing));
     const running=selectedAccount()&&state.taskList?.tasks.some(r=>r.running&&r.profile_id===p.id);
-    const status=p.projection?"精细回测":QuantCalibration.is(p)?"校准回测":running?"运行中":p.id==="baseline"?"只读基线":positionFor(p)?"已保存":"待配置仓位";
+    const status=running?"运行中":p.projection?(state.profiles?.component_status?.[p.id]?.realtime?"实时信号":"精细回测"):QuantCalibration.is(p)?"校准回测":p.id==="baseline"?"只读基线":positionFor(p)?"已保存":"待配置仓位";
     const edit=PositionSizing.create(p),method=PositionSizing.resolve(edit,edit.route!=="native");
     btn.dataset.route=edit.route==="native"?edit.family:edit.route;
     btn.dataset.method=method.key;
@@ -393,8 +393,8 @@ $("activate-profile").onclick=async()=>{
   const modified=state.dirty||state.isNew;
   let draft;
   try{draft=modified?(state.draft.rules?validatedFactor():readDraft()):state.draft;}catch(error){a3Message(error.message,true);return;}
-  if(!positionFor(draft)){txt("profile-message","请先保存自定义仓位及止盈。");setStrategyStep(4,true);return;}
-  const paperSymbol=recognizedSymbol($("paper-symbol"));if(!paperSymbol){txt("profile-message","请选择可用的运行合约。");return;}
+  if(!draft.projection&&!positionFor(draft)){txt("profile-message","请先保存自定义仓位及止盈。");setStrategyStep(4,true);return;}
+  const paperSymbol=draft.projection?.context.contract||recognizedSymbol($("paper-symbol"));if(!paperSymbol){txt("profile-message","请选择可用的运行合约。");return;}
   if(modified){
     const issue=!draft.rules&&editingIssue(draft);if(issue){showEditingIssue(issue);return;}
     if(state.isNew&&getLibraryProfile(draft.id)){showEditingIssue({node:$(QuantCalibration.is(draft)?"cal-id":"p-id"),message:"该策略 ID 已存在，请更换 ID 后再启用。"});return;}

@@ -33,6 +33,7 @@ use std::{
 };
 use uuid::Uuid;
 
+pub(crate) mod online;
 const BUCKET: i64 = 300;
 const STATE_LIMIT: u64 = 256 * 1024 * 1024;
 #[derive(Serialize, Deserialize)]
@@ -196,18 +197,19 @@ impl State {
                 cursor.fund(&p, t as f64, cursor.funding + rate * mark.close);
             }
             cursor.mark(&p, t as f64, mark.close, &mut self.recent)?;
-            cursor.quote(&p, t, bar.close, &mut self.recent)?;
-            if t % 300 == 0 {
+            let candle = if t % 300 == 0 {
                 let k = source
                     .candles
                     .get(five)
-                    .filter(|k| k[0] == t as f64)
+                    .copied()
                     .context("主周期行情未就绪")?;
-                cursor.commit(&p, *k, &mut self.recent)?;
                 five += 1;
-            }
+                Some(k)
+            } else {
+                None
+            };
             bar.mark = Some(mark.close);
-            cursor.advance(&p, &source, bar, first, &mut self.recent)?;
+            cursor.sample(&p, &source, bar, first, candle, &mut self.recent)?;
         }
         cursor.refresh(&p, &source, cursor.last)?;
         feed::retain(&mut self.market, cursor.last);
@@ -354,18 +356,30 @@ pub(crate) fn status(db: &Store, ws: &str, c: &Catalog) -> Value {
         let Some(id) = p["id"].as_str() else {
             continue;
         };
-        let view = match Source::local(&dir, &super::super::calibrated::root(db, ws), p) {
-            Err(_) => json!({"message":"所选数据源或模型与当前策略不匹配，请检查数据输入。"}),
-            Ok(source) => source.overview().unwrap_or_else(|_| {
-                if !source.program.auto_update {
-                    json!({"message":"首次精细回测时生成样本与校准记录。"})
-                } else if source.bundle.index.refresh.is_none() {
-                    json!({"message":"数据源未配置增量行情，目前仅随回测计算。"})
-                } else {
-                    json!({"message":"正在等待首轮校准完成。可关闭网页，后台会继续计算。"})
-                }
-            }),
+        let source = Source::local(&dir, &super::super::calibrated::root(db, ws), p);
+        let (mut view, capability) = match source {
+            Err(_) => {
+                let message = "所选数据源或模型与当前策略不匹配，请检查数据输入。";
+                (json!({"message":message}), Err(anyhow::anyhow!(message)))
+            }
+            Ok(source) => {
+                let capability = online::capable(&source.bundle, &source.program);
+                let view = source.overview().unwrap_or_else(|_| {
+                    if capability.is_err() {
+                        json!({"message":"首次回测时生成样本与校准记录。"})
+                    } else if source.program.auto_update {
+                        json!({"message":"正在等待首轮后台校准完成。"})
+                    } else {
+                        json!({"message":"首次回测或运行时建立校准断点。"})
+                    }
+                });
+                (view, capability)
+            }
         };
+        view["realtime"] = json!(capability.is_ok());
+        if let Err(reason) = capability {
+            view["realtime_block"] = json!(reason.to_string());
+        }
         out[id] = view;
     }
     out
