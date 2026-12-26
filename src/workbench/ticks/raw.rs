@@ -1,7 +1,7 @@
 //! Loss-sensitive subscribers use a bounded ordered stream, not the chart's
 //! latest-value channel. A short disconnect can be repaired only with a
 //! verified overlap of the same public contract. No cross-venue substitution.
-use super::{Instrument, Print, Receiver, channel};
+use super::{Instrument, MarkEvent, Print, Receiver, TradeUpdate, channel};
 use crate::exchange::public::{Feed, precision::Mark};
 use crate::workbench::quotes;
 use anyhow::{Context, Result, ensure};
@@ -13,16 +13,20 @@ use tokio::{
 
 pub(in crate::workbench) struct Raw {
     _keep: Receiver,
-    stream: broadcast::Receiver<Option<Print>>,
+    stream: broadcast::Receiver<Option<TradeUpdate>>,
     contract: Instrument,
     ready: VecDeque<Print>,
     last: Option<Print>,
+    // End of a contiguous run of explicitly flagged internal IDs immediately
+    // following last. A time or sequence gap still requires an overlap.
+    internal: Option<(u64, i64)>,
     checked: Instant,
     // Unknown continuity is different from a proven sequence hole.
     // A socket restart by itself is not evidence of a lost trade.
     interrupted: Option<&'static str>,
-    marks: broadcast::Receiver<Mark>,
-    head: Option<Mark>,
+    marks: broadcast::Receiver<MarkEvent>,
+    head: Option<MarkEvent>,
+    confirmed_ms: Option<i64>,
     latest_mark: Option<Mark>,
     sealed_before: i64,
 }
@@ -35,10 +39,12 @@ pub(in crate::workbench) fn raw(inst: &Instrument, step: u32) -> Result<Raw> {
         contract: inst.clone(),
         ready: VecDeque::new(),
         last: None,
+        internal: None,
         checked: Instant::now(),
         interrupted: None,
         marks: tx.marks.subscribe(),
         head: None,
+        confirmed_ms: None,
         latest_mark: None,
         sealed_before: 0,
     })
@@ -53,7 +59,7 @@ impl Raw {
     pub fn marks_through(&mut self, through: i64) -> Result<Vec<Mark>> {
         let mut out = Vec::new();
         loop {
-            let row = if let Some(v) = self.head.take() {
+            let event = if let Some(v) = self.head.take() {
                 v
             } else {
                 match self.marks.try_recv() {
@@ -65,17 +71,31 @@ impl Raw {
             // Prints and marks are separate streams. A late update for an
             // already committed interval must neither rewrite its close nor
             // trigger a stop, timeout or signal in the following one.
+            let (MarkEvent::Quote(row) | MarkEvent::Confirmation(row)) = event;
             if row.ms < self.sealed_before {
                 continue;
             }
             if row.ms > through {
-                self.head = Some(row);
+                self.head = Some(event);
                 break;
+            }
+            if matches!(event, MarkEvent::Confirmation(_)) {
+                // A subscriber can join mid-stream or discard a late ticker
+                // from a sealed interval. Recheck against its own quote.
+                if self
+                    .latest_mark
+                    .is_some_and(|q| q.price == row.price && q.ms < row.ms)
+                    && self.confirmed_ms.is_none_or(|ms| ms < row.ms)
+                {
+                    self.confirmed_ms = Some(row.ms);
+                }
+                continue;
             }
             ensure!(
                 self.latest_mark.is_none_or(|old| row.ms >= old.ms),
                 "实时标记价时钟倒退"
             );
+            self.confirmed_ms = None;
             self.latest_mark = Some(row);
             out.push(row);
         }
@@ -92,16 +112,18 @@ impl Raw {
 
     fn check_mark(&self, end: i64) -> Result<Mark> {
         let mark = self.latest_mark.context("标记价格订阅尚无有效报价")?;
+        let observed = self.confirmed_ms.unwrap_or(mark.ms);
         ensure!(
-            (1..=15000).contains(&(end - mark.ms)),
-            "标记价格订阅缺少最近更新，收盘时间 {end}，最近一次更新时间 {}",
-            mark.ms
+            (1..=15000).contains(&(end - observed)),
+            "标记价格订阅缺少最近更新，收盘时间 {end}，最近一次核实时间 {observed}"
         );
         Ok(mark)
     }
 
     pub fn awaiting_link(&self) -> bool {
-        self.interrupted.is_some() && self.ready.is_empty()
+        // After a control event or internal ID the next market print may
+        // already be queued. Do not let the wall clock overtake that print.
+        self.ready.is_empty() && (self.interrupted.is_some() || !self.stream.is_empty())
     }
 
     pub async fn recv(&mut self) -> Result<Print> {
@@ -119,7 +141,9 @@ impl Raw {
             let message = match timeout(wait, self.stream.recv()).await {
                 Ok(msg) => msg,
                 Err(_)
-                    if self.checked.elapsed() >= Duration::from_secs(2) && self.last.is_some() =>
+                    if self.checked.elapsed() >= Duration::from_secs(2)
+                        && self.last.is_some()
+                        && self.internal.is_none() =>
                 {
                     let anchor = self.last.unwrap();
                     let feed = Feed::new(&self.contract, 60)?;
@@ -144,7 +168,20 @@ impl Raw {
                 Err(_) => return Ok(None),
             };
             match message {
-                Ok(Some(p)) => {
+                Ok(Some(TradeUpdate::Internal { id, ms })) => {
+                    ensure!(self.contract.exchange == "gate", "交易所不支持内部成交编号");
+                    if let Some(a) = self.last {
+                        ensure!(id != a.id, "同一成交编号的类型发生变化");
+                        let (prev, at) = self.internal.unwrap_or((a.id, a.ms));
+                        if prev.checked_add(1) == Some(id) && ms >= at {
+                            self.internal = Some((id, ms));
+                        } else if id > prev {
+                            self.interrupted = Some("内部成交编号或时间不连续");
+                        }
+                    }
+                    return Ok(None);
+                }
+                Ok(Some(TradeUpdate::Market(p))) => {
                     if let Some(a) = self.last {
                         if p.id <= a.id {
                             if p.id == a.id {
@@ -154,6 +191,12 @@ impl Raw {
                             return Ok(None);
                         }
                         ensure!(p.ms >= a.ms, "逐笔成交时间倒退");
+                        if let Some((id, ms)) = self.internal {
+                            ensure!(
+                                p.id > id && p.ms >= ms,
+                                "内部成交与公开成交的编号或时间冲突"
+                            );
+                        }
                         if self.needs_repair(a, p) {
                             self.repair(a, p).await?;
                         } else {
@@ -181,6 +224,7 @@ impl Raw {
     fn dequeue(&mut self) -> Result<Option<Print>> {
         if let Some(p) = self.ready.pop_front() {
             ensure!(self.last.is_none_or(|a| p.ms >= a.ms), "逐笔补读时间倒退");
+            self.internal = None;
             self.last = Some(p);
             self.checked = Instant::now();
             Ok(Some(p))
@@ -192,7 +236,7 @@ impl Raw {
         if self.contract.exchange == "bitget" {
             self.interrupted.is_some()
         } else {
-            anchor.id.checked_add(1) != Some(next.id)
+            self.internal.map_or(anchor.id, |(id, _)| id).checked_add(1) != Some(next.id)
         }
     }
 
@@ -220,6 +264,12 @@ impl Raw {
                     required.id
                 )
             })?;
+        if let Some((id, ms)) = self.internal {
+            ensure!(
+                rows.first().is_some_and(|p| p.id > id && p.ms >= ms),
+                "补读与内部成交编号冲突"
+            );
+        }
         self.ready.extend(rows);
         self.checked = Instant::now();
         Ok(())
@@ -278,17 +328,22 @@ mod tests {
         }
     }
 
-    fn reader(stream: broadcast::Receiver<Option<Print>>, marks: broadcast::Receiver<Mark>) -> Raw {
+    fn reader(
+        stream: broadcast::Receiver<Option<TradeUpdate>>,
+        marks: broadcast::Receiver<MarkEvent>,
+    ) -> Raw {
         Raw {
             _keep: tokio::sync::watch::channel(None).1,
             stream,
             contract: instrument(),
             ready: VecDeque::new(),
             last: None,
+            internal: None,
             checked: Instant::now(),
             interrupted: None,
             marks,
             head: None,
+            confirmed_ms: None,
             latest_mark: None,
             sealed_before: 0,
         }
@@ -304,6 +359,80 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn gate_internal_ids_prove_sequence_but_never_become_market_prints() -> Result<()> {
+        let (tx, ticks) = broadcast::channel(16);
+        let (_marks, rx) = broadcast::channel(1);
+        let mut raw = reader(ticks, rx);
+        let feed = Feed::new(&instrument(), 60)?;
+        let at = 1_700_000_000_233_i64;
+        let frame = json!({"channel":"futures.trades","event":"update","result":[
+            {"contract":"ETH_USDT","id":95,"create_time_ms":at+19,"price":"100","size":"0.1"},
+            {"contract":"ETH_USDT","id":94,"create_time_ms":at+7,"is_internal":true,"price":"300","size":5000},
+            {"contract":"ETH_USDT","id":93,"create_time_ms":at+6,"is_internal":true,"price":"20","size":7000},
+            {"contract":"ETH_USDT","id":92,"create_time_ms":at,"price":"100","size":"-0.1"}
+        ]});
+        let bytes = serde_json::to_vec(&frame)?;
+        let updates = feed.trades(&bytes)?;
+        let a = print(92, at);
+        let b = print(95, at + 19);
+        assert_eq!(
+            updates
+                .iter()
+                .filter_map(TradeUpdate::market)
+                .collect::<Vec<_>>(),
+            [a, b]
+        );
+        for update in updates {
+            tx.send(Some(update))?;
+        }
+        assert_eq!(raw.recv().await?, a);
+        assert!(raw.poll(Duration::ZERO).await?.is_none());
+        assert!(raw.needs_repair(a, b)); // Missing even one marker cannot pass.
+        assert!(raw.poll(Duration::ZERO).await?.is_none());
+        assert!(!raw.needs_repair(a, b));
+        assert!(raw.awaiting_link()); // The public print is already queued.
+        assert_eq!(raw.last, Some(a));
+        assert_eq!(timeout(Duration::from_millis(100), raw.recv()).await??, b);
+        assert!(raw.internal.is_none());
+        assert!(!raw.awaiting_link());
+        assert!(raw.needs_repair(b, print(97, at + 50)));
+        assert!(
+            feed.trades(frame.to_string().replace("true", "1").as_bytes())
+                .is_err()
+        );
+        assert!(
+            feed.trades(frame.to_string().replace("ETH_USDT", "BTC_USDT").as_bytes())
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn internal_notice_cannot_cover_a_hole_or_conflicting_public_print() -> Result<()> {
+        let (tx, ticks) = broadcast::channel(8);
+        let (_marks, rx) = broadcast::channel(1);
+        let mut raw = reader(ticks, rx);
+        let a = print(10, 1_700_000_000_200);
+        raw.last = Some(a);
+        for (id, ms) in [(12, a.ms + 2), (11, a.ms - 1)] {
+            tx.send(Some(TradeUpdate::Internal { id, ms }))?;
+            assert!(raw.poll(Duration::ZERO).await?.is_none());
+            assert!(raw.awaiting_link());
+            assert!(raw.needs_repair(a, print(13, a.ms + 3)));
+            assert!(raw.internal.is_none());
+        }
+        tx.send(Some(TradeUpdate::Internal {
+            id: 11,
+            ms: a.ms + 1,
+        }))?;
+        tx.send(Some(TradeUpdate::Market(print(11, a.ms + 1))))?;
+        assert!(raw.poll(Duration::ZERO).await?.is_none());
+        assert!(raw.poll(Duration::ZERO).await.is_err());
+        assert_eq!(raw.last, Some(a));
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn reconnect_with_a_quiet_consecutive_print_needs_no_rest_or_invented_fill() -> Result<()>
     {
         let (tx, ticks) = broadcast::channel(8);
@@ -311,17 +440,17 @@ mod tests {
         let mut r = reader(ticks, rx);
         let first = print(10, 1_700_000_000_083);
         let next = print(11, first.ms + 9504);
-        tx.send(Some(first))?;
+        tx.send(Some(TradeUpdate::Market(first)))?;
         assert_eq!(r.recv().await?, first);
         tx.send(None)?;
-        tx.send(Some(next))?;
+        tx.send(Some(TradeUpdate::Market(next)))?;
         assert_eq!(r.poll(Duration::ZERO).await?, None);
         assert!(r.awaiting_link());
         assert_eq!(r.last, Some(first));
         assert_eq!(timeout(Duration::from_millis(100), r.recv()).await??, next);
         assert!(!r.awaiting_link());
         tx.send(None)?;
-        tx.send(Some(Print { price: 99., ..next }))?;
+        tx.send(Some(TradeUpdate::Market(Print { price: 99., ..next })))?;
         assert!(r.poll(Duration::ZERO).await?.is_none());
         assert!(r.poll(Duration::ZERO).await.is_err());
         Ok(())
@@ -336,14 +465,14 @@ mod tests {
         r.last = Some(a);
         r.contract.exchange = "bitget".into();
         assert!(!r.needs_repair(a, print(8, a.ms)));
-        tx.send(Some(a))?;
-        tx.send(Some(print(9, a.ms)))?;
+        tx.send(Some(TradeUpdate::Market(a)))?;
+        tx.send(Some(TradeUpdate::Market(print(9, a.ms))))?;
         assert!(r.poll(Duration::ZERO).await?.is_none());
         assert!(r.awaiting_link());
         assert!(r.needs_repair(a, print(9, a.ms)));
         r.contract.exchange = "gate".into();
         assert!(r.needs_repair(a, print(9, a.ms)));
-        tx.send(Some(print(2, a.ms - 1)))?;
+        tx.send(Some(TradeUpdate::Market(print(2, a.ms - 1))))?;
         assert!(r.poll(Duration::ZERO).await?.is_none());
         assert!(r.poll(Duration::ZERO).await.is_err());
         assert_eq!(r.last, Some(a));
@@ -440,11 +569,11 @@ mod tests {
                     volume: 1.,
                     ms: end - (200 - id as i64) * 10,
                 };
-                marks.send(Mark {
+                marks.send(MarkEvent::Quote(Mark {
                     ms: p.ms,
                     price: p.price + 0.5,
-                })?;
-                tx.send(Some(p))?;
+                }))?;
+                tx.send(Some(TradeUpdate::Market(p)))?;
                 tokio::task::yield_now().await;
             }
             Ok::<_, anyhow::Error>(())
@@ -461,19 +590,80 @@ mod tests {
     }
 
     #[test]
+    fn unchanged_gate_mark_can_validate_a_quiet_close_without_triggering_a_trade() -> Result<()> {
+        use MarkEvent::{Confirmation, Quote};
+        let end = 1_700_000_000_000;
+        let (tx, marks) = broadcast::channel(8);
+        let mut raw = reader(broadcast::channel(1).1, marks);
+        let ticker = Mark {
+            ms: end - 15641,
+            price: 100.,
+        };
+        let update = Mark {
+            ms: end - 2100,
+            ..ticker
+        };
+        tx.send(Quote(ticker))?;
+        tx.send(Confirmation(update))?;
+        assert_eq!(raw.marks_through(update.ms - 1)?, [ticker]);
+        assert!(raw.check_mark(end).is_err());
+        assert!(raw.marks_through(end - 1)?.is_empty());
+        assert_eq!(raw.seal_marks(end)?, ticker);
+        assert_eq!(raw.latest_mark, Some(ticker));
+        assert_eq!(raw.check_mark(update.ms + 15000)?, ticker);
+        assert!(raw.check_mark(update.ms + 15001).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn corroboration_cannot_seed_reprice_refresh_late_or_cross_a_ticker_change() -> Result<()> {
+        use MarkEvent::{Confirmation, Quote};
+        let end = 1_700_000_000_000;
+        let (tx, marks) = broadcast::channel(16);
+        let mut raw = reader(broadcast::channel(1).1, marks);
+        let mark = |delta, price| Mark {
+            ms: end + delta,
+            price,
+        };
+        tx.send(Confirmation(mark(-12000, 100.)))?;
+        assert!(raw.marks_through(end - 12000)?.is_empty());
+        assert!(raw.check_mark(end).is_err());
+        let ticker = mark(-11000, 100.);
+        tx.send(Quote(ticker))?;
+        tx.send(Confirmation(mark(-6000, 101.)))?;
+        assert_eq!(raw.marks_through(end - 1)?, [ticker]);
+        assert_eq!(raw.seal_marks(end)?, ticker);
+        tx.send(Confirmation(mark(-1, 100.)))?;
+        tx.send(Confirmation(mark(5000, 100.)))?;
+        assert!(raw.marks_through(end + 4999)?.is_empty());
+        assert!(raw.check_mark(end + 5000).is_err());
+        assert!(raw.marks_through(end + 5000)?.is_empty());
+        assert_eq!(raw.check_mark(end + 5001)?, ticker);
+        // Independent streams can cross. A delayed primary quote is compared
+        // against the previous primary, and invalidates the earlier proof.
+        let changed = mark(4000, 101.);
+        tx.send(Quote(changed))?;
+        assert_eq!(raw.marks_through(end + 5001)?, [changed]);
+        assert!(raw.check_mark(end + 19001).is_err());
+        tx.send(Quote(mark(3999, 101.)))?;
+        assert!(raw.marks_through(end + 6000).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn future_or_stale_marks_cannot_validate_a_close() -> Result<()> {
         let end = 1700000000000;
         let (tx, marks) = broadcast::channel(8);
         let mut raw = reader(broadcast::channel(1).1, marks);
         let quote = |ms| Mark { ms, price: 100. };
-        tx.send(quote(end - 15001))?;
-        tx.send(quote(end))?;
+        tx.send(MarkEvent::Quote(quote(end - 15001)))?;
+        tx.send(MarkEvent::Quote(quote(end)))?;
         assert_eq!(raw.marks_through(end - 1)?, [quote(end - 15001)]);
         assert!(raw.check_mark(end).is_err());
         assert_eq!(raw.marks_through(end)?, [quote(end)]);
         assert!(raw.check_mark(end).is_err());
         raw.check_mark(end + 10000)?;
-        tx.send(quote(end - 1))?;
+        tx.send(MarkEvent::Quote(quote(end - 1)))?;
         assert!(raw.marks_through(end + 1).is_err());
         Ok(())
     }
@@ -485,23 +675,23 @@ mod tests {
         let (tx, ticks) = broadcast::channel(8);
         let (quotes, rx) = broadcast::channel(8);
         for (id, offset) in [(1, -200), (2, 10010)] {
-            tx.send(Some(Print {
+            tx.send(Some(TradeUpdate::Market(Print {
                 id,
                 ms: start + offset,
                 price: 99. + id as f64,
                 volume: 1.,
-            }))?;
+            })))?;
         }
         let mut stream = super::super::Stream::from_raw(reader(ticks, rx)).await?;
-        quotes.send(Mark {
+        quotes.send(MarkEvent::Quote(Mark {
             ms: start - 20,
             price: 99.,
-        })?;
+        }))?;
         stream.align(start / 1000).await?;
-        quotes.send(Mark {
+        quotes.send(MarkEvent::Quote(Mark {
             ms: start + 9999,
             price: 102.,
-        })?;
+        }))?;
         stream.raw.marks_through(start + 9999)?;
         let end = start / 1000 + 10;
         let next = stream.next.take();
@@ -535,22 +725,22 @@ mod tests {
         let (quotes, rx) = broadcast::channel(16);
         let quote = |ms, price| Mark { ms, price };
         for (id, offset) in [-50, 100, 10_000, 20_030].into_iter().enumerate() {
-            tx.send(Some(Print {
+            tx.send(Some(TradeUpdate::Market(Print {
                 id: id as u64 + 1,
                 ms: start + offset,
                 price: 100.,
                 volume: 1.,
-            }))?;
+            })))?;
         }
         let mut stream = super::super::Stream::from_raw(reader(ticks, rx)).await?;
-        quotes.send(quote(start - 10, 100.))?;
+        quotes.send(MarkEvent::Quote(quote(start - 10, 100.)))?;
         stream.align(start / 1000).await?;
         // A late seed, an exact opening mark and a future quote queued
         // ahead of delayed pre-close messages from the separate broadcast.
-        quotes.send(quote(start - 1, 5.))?;
-        quotes.send(quote(start, 101.))?;
-        quotes.send(quote(start + 9_900, 102.))?;
-        quotes.send(quote(start + 10_000, 103.))?;
+        quotes.send(MarkEvent::Quote(quote(start - 1, 5.)))?;
+        quotes.send(MarkEvent::Quote(quote(start, 101.)))?;
+        quotes.send(MarkEvent::Quote(quote(start + 9_900, 102.)))?;
+        quotes.send(MarkEvent::Quote(quote(start + 10_000, 103.)))?;
         for (i, expected) in [
             vec![quote(start, 101.), quote(start + 9_900, 102.)],
             vec![quote(start + 10_000, 103.), quote(start + 19_000, 104.)],
@@ -565,9 +755,9 @@ mod tests {
             assert_eq!(stream.raw.marks_through(end - 1)?, expected);
             let bar = stream.close(end / 1000)?.bar;
             assert_eq!(bar.mark, Some(expected.last().unwrap().price));
-            quotes.send(quote(end - 1, 1.))?;
-            quotes.send(quote(end - 130, 2.))?;
-            quotes.send(quote(end + 9_000, 104.))?;
+            quotes.send(MarkEvent::Quote(quote(end - 1, 1.)))?;
+            quotes.send(MarkEvent::Quote(quote(end - 130, 2.)))?;
+            quotes.send(MarkEvent::Quote(quote(end + 9_000, 104.)))?;
         }
         assert!(stream.raw.marks_through(start + 20_100)?.is_empty());
         assert_eq!(stream.raw.latest_mark, Some(quote(start + 19_000, 104.)));
@@ -580,16 +770,16 @@ mod tests {
         let (tx, marks) = broadcast::channel(8);
         let mut raw = reader(broadcast::channel(1).1, marks);
         let quote = |ms| Mark { ms, price: 100. };
-        tx.send(quote(end - 6_000))?;
+        tx.send(MarkEvent::Quote(quote(end - 6_000)))?;
         raw.marks_through(end - 1)?;
         raw.seal_marks(end)?;
-        tx.send(quote(end - 1))?;
+        tx.send(MarkEvent::Quote(quote(end - 1)))?;
         assert!(raw.marks_through(end + 9_999)?.is_empty());
         assert!(raw.seal_marks(end + 10_000).is_err());
         // Validation failed: this window must still accept valid updates.
-        tx.send(quote(end + 201))?;
+        tx.send(MarkEvent::Quote(quote(end + 201)))?;
         assert_eq!(raw.marks_through(end + 300)?, [quote(end + 201)]);
-        tx.send(quote(end + 200))?;
+        tx.send(MarkEvent::Quote(quote(end + 200)))?;
         assert!(raw.marks_through(end + 300).is_err());
         Ok(())
     }

@@ -4,7 +4,11 @@
 use super::replay::Research;
 use crate::{
     domain::{Bar, Instrument, fingerprint},
-    exchange::public::{Feed, Heartbeat, precision::Mark, trades::Print},
+    exchange::public::{
+        Feed, Heartbeat,
+        precision::Mark,
+        trades::{Print, TradeUpdate},
+    },
     strategy::Strategy,
 };
 use anyhow::{Result, ensure};
@@ -28,10 +32,17 @@ const WINDOWS: [u32; 8] = [10, 60, 300, 900, 1800, 3600, 14400, 86400];
 const MAX_AGE_MS: i64 = 2000;
 pub(super) const CLOSE_LAG_MS: i64 = 180;
 type Producer = watch::Sender<Option<Arc<Snapshot>>>;
+#[derive(Clone, Copy, Debug)]
+enum MarkEvent {
+    Quote(Mark),
+    // A same-price observation can only refresh the freshness proof.
+    // Never deliver it as an extra trigger to a trading strategy.
+    Confirmation(Mark),
+}
 struct Channel {
     latest: Producer,
-    prints: broadcast::Sender<Option<Print>>,
-    marks: broadcast::Sender<Mark>,
+    prints: broadcast::Sender<Option<TradeUpdate>>,
+    marks: broadcast::Sender<MarkEvent>,
 }
 type Channels = HashMap<String, Weak<Channel>>;
 static CHANNELS: LazyLock<Mutex<Channels>> = LazyLock::new(Default::default);
@@ -226,10 +237,10 @@ fn channel(inst: &Instrument, step: u32, precision: bool) -> Result<(Receiver, A
 async fn socket(
     feed: &Feed,
     tx: &Producer,
-    prints: &broadcast::Sender<Option<Print>>,
+    prints: &broadcast::Sender<Option<TradeUpdate>>,
     gate: bool,
     step: u32,
-    marks: Option<&broadcast::Sender<Mark>>,
+    marks: Option<&broadcast::Sender<MarkEvent>>,
 ) -> Result<()> {
     // OKX and Binance expose marks on distinct subscriptions. Do not let a
     // trade-only socket conceal a broken mark feed or vice versa.
@@ -244,7 +255,7 @@ async fn socket(
     }
 }
 
-async fn mark_socket(feed: &Feed, marks: &broadcast::Sender<Mark>) -> Result<()> {
+async fn mark_socket(feed: &Feed, marks: &broadcast::Sender<MarkEvent>) -> Result<()> {
     let (url, subscription) = feed.mark_socket(Utc::now().timestamp())?;
     let cfg = WebSocketConfig::default()
         .max_frame_size(Some(256 * 1024))
@@ -270,7 +281,7 @@ async fn mark_socket(feed: &Feed, marks: &broadcast::Sender<Mark>) -> Result<()>
             Message::Text(t) if t == "pong" => heartbeat.pong(),
             Message::Text(t) => {
                 if let Some(mark) = feed.mark(t.as_bytes(), Utc::now().timestamp_millis())? {
-                    let _ = marks.send(mark);
+                    let _ = marks.send(MarkEvent::Quote(mark));
                     deadline = Instant::now() + Duration::from_secs(6);
                 }
             }
@@ -285,10 +296,10 @@ async fn mark_socket(feed: &Feed, marks: &broadcast::Sender<Mark>) -> Result<()>
 async fn trade_socket(
     feed: &Feed,
     tx: &Producer,
-    prints: &broadcast::Sender<Option<Print>>,
+    prints: &broadcast::Sender<Option<TradeUpdate>>,
     gate: bool,
     step: u32,
-    marks: Option<&broadcast::Sender<Mark>>,
+    marks: Option<&broadcast::Sender<MarkEvent>>,
 ) -> Result<()> {
     let (url, subscription) = feed.trades_socket(Utc::now().timestamp());
     let mut req = url.into_client_request()?;
@@ -308,11 +319,17 @@ async fn trade_socket(
         ws.send(Message::Text(sub.to_string().into())).await?;
     }
     if marks.is_some() && gate {
-        let (_, request) = feed.mark_socket(Utc::now().timestamp())?;
+        let now = Utc::now().timestamp();
+        let (_, request) = feed.mark_socket(now)?;
         if let Some(req) = request {
             ws.send(Message::Text(req.to_string().into())).await?;
         }
+        ws.send(Message::Text(
+            feed.gate_mark_subscription(now)?.to_string().into(),
+        ))
+        .await?;
     }
+    let mut gate_quote: Option<Mark> = None;
     let mut accumulator = None;
     let mut bootstrap = marks.is_none();
     let mut publish_after = 0;
@@ -343,14 +360,27 @@ async fn trade_socket(
             Message::Text(text) if text == "pong" => heartbeat.pong(),
             Message::Text(text) => {
                 let now = Utc::now().timestamp_millis();
-                if let Some(tx) = marks.filter(|_| gate)
-                    && text.contains("futures.tickers")
-                {
-                    if let Some(row) = feed.mark(text.as_bytes(), now)? {
-                        deadline = Instant::now() + idle;
-                        let _ = tx.send(row);
+                if let Some(tx) = marks.filter(|_| gate) {
+                    if text.contains("futures.tickers") {
+                        if let Some(row) = feed.mark(text.as_bytes(), now)? {
+                            gate_quote = Some(row);
+                            deadline = Instant::now() + idle;
+                            let _ = tx.send(MarkEvent::Quote(row));
+                        }
+                        continue;
                     }
-                    continue;
+                    if text.contains("futures.candlesticks") {
+                        if let Some(row) = feed.gate_mark_confirmation(text.as_bytes(), now)
+                            && gate_quote.is_some_and(|q| q.ms < row.ms && q.price == row.price)
+                        {
+                            gate_quote = Some(row);
+                            // Allow jitter between two 10 s publications. Each
+                            // consumer still enforces its own 15 s age limit.
+                            deadline = Instant::now() + Duration::from_secs(12);
+                            let _ = tx.send(MarkEvent::Confirmation(row));
+                        }
+                        continue;
+                    }
                 }
                 let batch = feed.trades(text.as_bytes())?;
                 // The first batch of a reconnected stream was sent before we
@@ -359,10 +389,7 @@ async fn trade_socket(
                 let stream = accumulator.get_or_insert_with(|| {
                     Accumulator::new(if marks.is_some() { now - 15000 } else { now })
                 });
-                let Some(&first) = batch.first() else {
-                    continue;
-                };
-                if bootstrap {
+                if bootstrap && let Some(first) = batch.iter().find_map(TradeUpdate::market) {
                     bootstrap = false;
                     if let Ok(Some((start, rows))) =
                         feed.trade_prefix(first, step, stream.latest.since).await
@@ -372,11 +399,21 @@ async fn trade_socket(
                     }
                 }
                 let mut changed = false;
-                for trade in batch {
-                    if stream.push(trade, now)? {
-                        changed = true;
-                        let _ = prints.send(Some(trade));
+                for update in batch {
+                    match update {
+                        TradeUpdate::Market(trade) => {
+                            if !stream.push(trade, now)? {
+                                continue;
+                            }
+                            changed = true;
+                        }
+                        TradeUpdate::Internal { ms, .. } => {
+                            if marks.is_none() || !(now - 15000..=now + MAX_AGE_MS).contains(&ms) {
+                                continue;
+                            }
+                        }
                     }
+                    let _ = prints.send(Some(update));
                 }
                 if changed && stream.latest.ms > publish_after {
                     pending.push(stream.latest.clone());

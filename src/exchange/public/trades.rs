@@ -14,6 +14,23 @@ pub(crate) struct Print {
     pub volume: f64,
 }
 
+/// Gate assigns IDs to internal transfers as well as public matches. Keep
+/// their sequence evidence separate from prices, volume and execution.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum TradeUpdate {
+    Market(Print),
+    Internal { id: u64, ms: i64 },
+}
+
+impl TradeUpdate {
+    pub(crate) fn market(&self) -> Option<Print> {
+        match self {
+            Self::Market(p) => Some(*p),
+            Self::Internal { .. } => None,
+        }
+    }
+}
+
 impl Print {
     pub(super) fn validate(&self) -> Result<()> {
         ensure!(
@@ -69,7 +86,7 @@ impl Feed {
         (site.to_owned(), Some(request))
     }
 
-    pub(crate) fn trades(&self, bytes: &[u8]) -> Result<Vec<Print>> {
+    pub(crate) fn trades(&self, bytes: &[u8]) -> Result<Vec<TradeUpdate>> {
         let data: Value = serde_json::from_slice(bytes)?;
         ensure!(
             data["error"].is_null() && data["event"] != "error",
@@ -105,9 +122,10 @@ impl Feed {
             let (id, t, p, v, unit) = match self.venue {
                 Venue::Gate => {
                     ensure!(r["contract"] == format!("{b}_USDT"), "逐笔合约不一致");
-                    if r["is_internal"] == true {
-                        continue;
-                    }
+                    ensure!(
+                        r["is_internal"].is_null() || r["is_internal"].is_boolean(),
+                        "Gate 成交类型无效"
+                    );
                     ("id", "create_time_ms", "price", "size", self.contract)
                 }
                 Venue::Binance => ("a", "T", "p", "q", 1.),
@@ -119,6 +137,14 @@ impl Feed {
             };
             let id = integer(&r[id])?;
             let ms = i64::try_from(integer(&r[t])?)?;
+            if self.venue == Venue::Gate && r["is_internal"] == true {
+                ensure!(
+                    id > 0 && (1_500_000_000_000..253_402_300_799_000).contains(&ms),
+                    "Gate 内部成交编号或时间无效"
+                );
+                out.push(TradeUpdate::Internal { id, ms });
+                continue;
+            }
             let price = number(&r[p])?;
             let size = number(&r[v])?;
             ensure!(self.venue == Venue::Gate || size > 0., "成交数量无效");
@@ -130,9 +156,12 @@ impl Feed {
                 volume,
             };
             trade.validate()?;
-            out.push(trade);
+            out.push(TradeUpdate::Market(trade));
         }
-        out.sort_unstable_by_key(|p| (p.ms, p.id));
+        out.sort_unstable_by_key(|row| match *row {
+            TradeUpdate::Market(p) => (p.ms, p.id),
+            TradeUpdate::Internal { id, ms } => (ms, id),
+        });
         Ok(out)
     }
 }
@@ -170,7 +199,7 @@ mod tests {
             let payload = data.to_string();
             let ticks = f.trades(payload.as_bytes())?;
             assert_eq!(ticks.len(), 1);
-            let t = ticks[0];
+            let t = ticks[0].market().unwrap();
             assert_eq!((t.id, t.ms, t.price), (9, 1760000000123, 3111.2));
             assert_eq!(
                 t.volume,

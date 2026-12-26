@@ -10,6 +10,16 @@ pub(crate) struct Mark {
     pub price: f64,
 }
 
+impl Mark {
+    fn checked(ms: i64, price: f64, now: i64) -> Result<Self> {
+        ensure!(
+            (1e-12..=1e12).contains(&price) && (now - 15000..=now + 2000).contains(&ms),
+            "标记价格过期或无效"
+        );
+        Ok(Self { ms, price })
+    }
+}
+
 fn integer(v: &Value) -> Result<u64> {
     v.as_u64()
         .or_else(|| v.as_str()?.parse().ok())
@@ -137,6 +147,41 @@ impl Feed {
             ),
         })
     }
+    // Gate's ticker is change-driven. The independent mark_ stream also
+    // publishes the current mark when rolling into a new 10-second bucket.
+    pub(crate) fn gate_mark_subscription(&self, now: i64) -> Result<Value> {
+        ensure!(self.venue == Venue::Gate, "仅 Gate 提供此标记价订阅");
+        Ok(
+            json!({"time":now, "channel":"futures.candlesticks","event":"subscribe",
+            "payload":["10s",format!("mark_{}",self.wire_symbol()?)]}),
+        )
+    }
+
+    /// Only the current mark published by Gate can corroborate a ticker.
+    /// Do not backdate observations to the bucket start or extend a closed
+    /// bucket to the time its final notification was received.
+    pub(crate) fn gate_mark_confirmation(&self, bytes: &[u8], now: i64) -> Option<Mark> {
+        let v: Value = serde_json::from_slice(bytes).ok()?;
+        if self.venue != Venue::Gate
+            || v["channel"] != "futures.candlesticks"
+            || v["event"] != "update"
+            || !v["error"].is_null()
+            || !v["code"].is_null()
+        {
+            return None;
+        }
+        let ms = i64::try_from(integer(&v["time_ms"]).ok()?).ok()?;
+        let name = format!("10s_mark_{}", self.wire_symbol().ok()?);
+        let mut current = v["result"].as_array()?.iter().filter(|r| {
+            r["n"] == name && r["w"] == false && r["t"].as_i64() == Some(ms / 10_000 * 10)
+        });
+        let price = number(&current.next()?["c"]).ok()?;
+        if current.next().is_some() {
+            return None;
+        }
+        Mark::checked(ms, price, now).ok()
+    }
+
     pub(crate) fn mark(&self, bytes: &[u8], now: i64) -> Result<Option<Mark>> {
         let v: Value = serde_json::from_slice(bytes)?;
         ensure!(
@@ -179,12 +224,7 @@ impl Feed {
             _ => return Ok(None),
         };
         let ms = i64::try_from(integer(stamp)?)?;
-        let price = number(price)?;
-        ensure!(
-            (1e-12..=1e12).contains(&price) && (now - 15000..=now + 2000).contains(&ms),
-            "标记价格过期或无效"
-        );
-        Ok(Some(Mark { ms, price }))
+        Ok(Some(Mark::checked(ms, number(price)?, now)?))
     }
 
     // A bounded same-contract REST overlap repairs a disconnected stream.
@@ -357,6 +397,56 @@ mod tests {
         }
         Ok(())
     }
+    #[test]
+    fn only_the_current_open_gate_mark_bucket_can_confirm_a_quote() -> Result<()> {
+        let f = feed("gate");
+        let request = f.gate_mark_subscription(MS / 1000)?;
+        assert_eq!(request["payload"], json!(["10s", "mark_ETH_USDT"]));
+        assert_eq!(request["channel"], "futures.candlesticks");
+        let data = json!({"channel":"futures.candlesticks","event":"update","time_ms":MS,
+            "result":[{"n":"10s_mark_ETH_USDT","t":MS/10000*10,"w":false,"c":"1510.50"}]});
+        let read = |data: &Value, now| f.gate_mark_confirmation(data.to_string().as_bytes(), now);
+        assert_eq!(
+            read(&data, MS + 60),
+            Some(Mark {
+                ms: MS,
+                price: 1510.5
+            })
+        );
+        assert!(read(&data, MS + 15001).is_none());
+        assert!(read(&data, MS - 2001).is_none());
+        for (field, bad) in [
+            ("n", json!("10s_ETH_USDT")),
+            ("n", json!("10s_mark_BTC_USDT")),
+            ("n", json!("1m_mark_ETH_USDT")),
+            ("n", json!("10s_index_ETH_USDT")),
+            ("t", json!(MS / 10000 * 10 - 10)),
+            ("t", json!(MS / 10000 * 10 + 10)),
+            ("w", json!(true)),
+            ("w", Value::Null),
+            ("c", json!("NaN")),
+            ("c", json!("0")),
+        ] {
+            let mut msg = data.clone();
+            msg["result"][0][field] = bad;
+            assert!(read(&msg, MS).is_none());
+        }
+        let mut msg = data.clone();
+        msg["result"]
+            .as_array_mut()
+            .unwrap()
+            .push(data["result"][0].clone());
+        assert!(read(&msg, MS).is_none());
+        msg["result"][1]["w"] = json!(true);
+        assert_eq!(read(&msg, MS), read(&data, MS));
+        assert!(
+            feed("okx")
+                .gate_mark_confirmation(data.to_string().as_bytes(), MS)
+                .is_none()
+        );
+        Ok(())
+    }
+
     #[test]
     fn reconnect_verifies_timestamps_and_units_even_with_sparse_transaction_ids() -> Result<()> {
         for venue in ["okx", "binance", "bitget"] {
