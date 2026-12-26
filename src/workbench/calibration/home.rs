@@ -1,7 +1,7 @@
 //! Operator-owned directories. HTTP requests provide identifiers only.
 //! An optional local root is scoped by the full workspace digest. It is never
 //! inferred from a username, role, default account or browser session.
-use super::dataset::Index;
+use super::{dataset::Bundle, provision::Training};
 use crate::{
     domain::{decode, valid_id},
     storage::Store,
@@ -21,7 +21,7 @@ use std::{
 struct Root {
     root: PathBuf,
 }
-#[derive(Deserialize)]
+#[derive(Default, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Library {
     pub profiles: Vec<String>,
@@ -143,13 +143,20 @@ pub(crate) fn library(db: &Store, ws: &str) -> Value {
         .iter()
         .filter_map(|id| {
             let path = dir.join("datasets").join(id);
-            let data = read(&path.join("market.json"), 65536).ok()?;
-            let m: Index = decode(&data).ok()?;
+            let data=Bundle::market(&path).ok()?;
+            if !data.complete(){return None;}
+            let m=data.index;
+            let spec=read(&path.join("instrument.json"),16384).ok()
+                .and_then(|bytes|decode::<crate::domain::Instrument>(&bytes).ok())
+                .filter(|inst|inst.validate().is_ok() && inst.symbol==m.symbol && inst.exchange==m.venue);
+            let training=read(&path.join("training.json"),4096).ok()
+                .and_then(|bytes|decode::<Training>(&bytes).ok());
             Some(json!({
                 "id":id,"venue":m.venue,"symbol":m.symbol,"interval":m.interval,
                 "reference":m.reference,"start":m.start,"until":m.until,
                 "refresh":m.refresh.is_some(),"realtime":m.refresh.is_some()&&super::feed::capable(&m.venue,m.interval),"prices":!m.models.is_empty(),
-                "labels":m.files.contains_key("outcomes.bin")
+                "tick_size":spec.as_ref().map(|i|i.tick_size),"lot_size":spec.as_ref().map(|i|i.units()),
+                "training":training,"labels":m.files.contains_key("outcomes.bin")
             }))
         })
         .collect();

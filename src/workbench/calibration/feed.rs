@@ -33,7 +33,7 @@ pub(super) struct Batch {
     pub marks: Vec<Bar>,
     pub funding: Vec<(i64, f64)>,
 }
-fn contract(symbol: &str, venue: &str, volume: f64) -> Result<Instrument> {
+pub(super) fn contract(symbol: &str, venue: &str, volume: f64) -> Result<Instrument> {
     ensure!(quotes::symbol_ok(symbol), "公开合约代码无效");
     let inst = Instrument {
         symbol: symbol.to_owned(),
@@ -61,7 +61,7 @@ fn complete(rows: &[Bar], step: i64, start: i64, end: i64) -> Result<()> {
     );
     Ok(())
 }
-async fn range(inst: &Instrument, step: u32, start: i64, end: i64) -> Result<Vec<Bar>> {
+pub(super) async fn range(inst: &Instrument, step: u32, start: i64, end: i64) -> Result<Vec<Bar>> {
     if start == end {
         return Ok(Vec::new());
     }
@@ -102,10 +102,23 @@ pub(super) async fn marks(
     complete(&rows, i64::from(interval), start, end)?;
     Ok(rows)
 }
+pub(super) async fn spot(main: &Instrument, mut cursor: i64, to: i64) -> Result<Vec<Bar>> {
+    let feed = Feed::new(main, 300)?;
+    let mut out = Vec::new();
+    while cursor < to {
+        let hi = (cursor + feed.page_size().min(900) * 300).min(to);
+        let raw = quotes::window(feed.spot_url(cursor, hi), hi).await?;
+        let rows = feed.spot_bars(&raw, cursor, hi)?;
+        complete(&rows, 300, cursor, hi).context("组合价格的现货收盘尚未发布")?;
+        out.extend(rows);
+        cursor = hi;
+    }
+    Ok(out)
+}
 fn last<const N: usize>(rows: &[[f64; N]], start: i64) -> i64 {
     rows.last().map_or(start, |r| r[0] as i64)
 }
-fn quote(b: Bar) -> [f64; 5] {
+pub(super) fn quote(b: Bar) -> [f64; 5] {
     [b.ts as f64, b.open, b.high, b.low, b.close]
 }
 /// The finest public observation expires quickly. Missing intervals are
@@ -217,16 +230,9 @@ impl Candles<'_> {
         m.asset.extend(a.into_iter().map(quote));
         m.relative.extend(b.into_iter().map(quote));
         m.minute.extend(c.into_iter().map(quote));
-        let feed = Feed::new(&main, 300)?;
-        let mut cursor = last(&m.quoted, five);
-        while cursor < to {
-            let hi = (cursor + feed.page_size().min(900) * 300).min(to);
-            let raw = quotes::window(feed.spot_url(cursor, hi), hi).await?;
-            let rows = feed.spot_bars(&raw, cursor, hi)?;
-            complete(&rows, 300, cursor, hi).context("组合价格的现货收盘尚未发布")?;
-            m.quoted.extend(rows.into_iter().map(quote));
-            cursor = hi;
-        }
+        let cursor = last(&m.quoted, five);
+        m.quoted
+            .extend(spot(&main, cursor, to).await?.into_iter().map(quote));
         Ok(())
     }
 

@@ -133,6 +133,8 @@ fn configured_router(
     root
         .route("/health",get(||async{Json(json!({"ok":true,"version":crate::VERSION}))}))
         .route("/upgrade/{id}",get(upgrade::enter))
+        .route("/invite",get(||async{axum::response::Redirect::to("/#register")}))
+        .layer(Extension(crate::accounts::invitations::Registration::configured()))
         .layer(Extension(upgrade))
         .fallback_service(ServeDir::new(web).append_index_html_on_directories(true))
         // A desktop upgrade keeps the same localhost origin. Revalidate public

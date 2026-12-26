@@ -299,6 +299,19 @@ async fn copy_accounts(root: &Path, data: &Path) -> Result<()> {
     sqlx::query("INSERT INTO main.shares(owner,viewer) SELECT owner,viewer FROM original.shares")
         .execute(&mut db)
         .await?;
+    // Keep administrators and closed registration on restore. Invitation
+    // capabilities, like sessions, must never be resurrected by a backup.
+    sqlx::raw_sql(include_str!("../../migrations/desk/invitations.sql"))
+        .execute(&mut db)
+        .await?;
+    let roles:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM original.sqlite_master WHERE type='table' AND name='administrators')")
+        .fetch_one(&mut db).await?;
+    if roles {
+        sqlx::raw_sql("DELETE FROM main.administrators;
+            INSERT INTO main.administrators SELECT workspace FROM original.administrators;
+            UPDATE main.registration_policy SET required=(SELECT required FROM original.registration_policy WHERE id=1) WHERE id=1;")
+            .execute(&mut db).await?;
+    }
     db.close().await?;
     integrity(&dest).await
 }

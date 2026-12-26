@@ -35,6 +35,7 @@ use uuid::Uuid;
 
 pub(crate) mod directions;
 pub(crate) mod online;
+mod repair;
 const BUCKET: i64 = 300;
 const STATE_LIMIT: u64 = 256 * 1024 * 1024;
 #[derive(Serialize, Deserialize)]
@@ -169,17 +170,33 @@ impl State {
     }
 
     fn append(&mut self, c: &Compiled, batch: Batch) -> Result<()> {
+        let width = i64::from(c.profile.execution_modules.context.interval);
+        ensure!(
+            batch.marks.len() == batch.bars.len() + 1
+                && batch
+                    .marks
+                    .iter()
+                    .enumerate()
+                    .all(|(i, b)| b.ts == batch.start + i as i64 * width),
+            "实时标记价未连续覆盖"
+        );
+        self.advance(c, batch, width)
+    }
+
+    // Historical observers can consume a coarser, explicitly disclosed
+    // mark feed. The live entry point above always requires every sample.
+    fn advance(&mut self, c: &Compiled, batch: Batch, width: i64) -> Result<()> {
         let m = &c.profile.execution_modules.context;
-        let p = c
-            .recipe
-            .compile(&c.plan, m.lot_size, m.tick_size, i64::from(m.interval))?;
+        let p = c.recipe.compile(&c.plan, m.lot_size, m.tick_size, width)?;
         let source = self.market.sources();
         let cursor = &mut self.cursor;
         let mut rates = batch.funding.into_iter().peekable();
         ensure!(
             batch.start >= cursor.last
                 && !batch.bars.is_empty()
-                && batch.marks.len() == batch.bars.len() + 1,
+                && batch.marks.first().is_some_and(|b| b.ts == batch.start)
+                && batch.marks.last().map(|b| b.ts) == batch.bars.last().map(|b| b.ts)
+                && batch.marks.windows(2).all(|w| w[0].ts < w[1].ts),
             "更新区间不连续"
         );
         if batch.start > cursor.last {
@@ -207,12 +224,10 @@ impl State {
                 .is_none_or(|v| v.len() == batch.bars.len()),
             "缺少窗口首笔时间"
         );
-        for (i, (mut bar, mark)) in batch.bars.into_iter().zip(&batch.marks[1..]).enumerate() {
+        let mut marks = batch.marks[1..].iter().peekable();
+        for (i, mut bar) in batch.bars.into_iter().enumerate() {
             let t = bar.ts;
-            ensure!(
-                t == cursor.last + p.step && t == mark.ts,
-                "行情或标记价未连续覆盖"
-            );
+            ensure!(t == cursor.last + p.step, "行情未连续覆盖");
             let first = batch
                 .openings
                 .as_ref()
@@ -227,12 +242,14 @@ impl State {
                 t as f64, bar.close, first, bar.open, bar.high, bar.low, bar.volume,
             ];
             cursor.opening(&p, &source, row, &mut journal)?;
-            while rates.peek().is_some_and(|(at, _)| *at <= t) {
-                let (at, rate) = rates.next().unwrap();
-                ensure!(at == t, "费率结算时点与标记价未对齐");
-                cursor.fund(&p, t as f64, cursor.funding + rate * mark.close);
+            while let Some(mark) = marks.next_if(|b| b.ts <= t) {
+                while rates.peek().is_some_and(|(at, _)| *at <= mark.ts) {
+                    let (at, rate) = rates.next().unwrap();
+                    ensure!(at == mark.ts, "费率结算时点与标记价未对齐");
+                    cursor.fund(&p, at as f64, cursor.funding + rate * mark.close);
+                }
+                cursor.mark(&p, mark.ts as f64, mark.close, &mut journal)?;
             }
-            cursor.mark(&p, t as f64, mark.close, &mut journal)?;
             let candle = if t % 300 == 0 {
                 let k = source
                     .candles
@@ -244,9 +261,13 @@ impl State {
             } else {
                 None
             };
-            bar.mark = Some(mark.close);
+            bar.mark = Some(cursor.mark);
             cursor.sample(&p, &source, bar, first, candle, &mut journal)?;
         }
+        ensure!(
+            rates.next().is_none() && marks.next().is_none(),
+            "剩余标记价或费率超出时段"
+        );
         cursor.refresh(&p, &source, cursor.last)?;
         feed::retain(&mut self.market, cursor.last);
         Ok(())
@@ -275,7 +296,16 @@ impl Source {
         let dir = self.cache.join(&key);
         let base: Stamp = decode(&home::read(&dir.join("status.json"), 65536)?)?;
         let mut result = if let Some(head) = Head::read(&dir, &key)? {
-            head.view(&base)
+            let mut view = head.view(&base);
+            let holes = head.missing(base.source.until)?;
+            if !holes.is_empty() {
+                let at = Head::read(&dir.join("history"), &key)
+                    .ok()
+                    .flatten()
+                    .map_or(base.source.until, |v| v.at);
+                view["history_repair"] = json!(repair::status(&dir, &holes, at));
+            }
+            view
         } else {
             json!({"as_of":base.source.until,"archive_until":base.source.until,"progress":base.progress,"appended":0,"gaps":[]})
         };
@@ -354,6 +384,12 @@ impl Source {
             let _lock = lock;
             this.bundle
                 .models(&this.program, &mut state.market, batch.start)?;
+            if batch.start > state.cursor.last
+                && let Some(anchor) = head.as_ref()
+                && let Err(e) = repair::anchor(&dir, anchor)
+            {
+                eprintln!("保存历史补算断点失败 {e:#}");
+            }
             state.append(&this.program, batch)?;
             ensure!(state.cursor.last == until, "未覆盖目标校准日");
             let result = persist(&dir, &key, &state, head.as_ref())?.view(&base);
@@ -407,8 +443,27 @@ pub(crate) fn status(db: &Store, ws: &str, c: &Catalog) -> Value {
         let source = Source::local(&dir, &super::super::calibrated::root(db, ws), p);
         let (mut view, capability) = match source {
             Err(_) => {
-                let message = "所选数据源或模型与当前策略不匹配，请检查数据输入。";
-                (json!({"message":message}), Err(anyhow::anyhow!(message)))
+                let key = p["projection"]["dataset"].as_str().unwrap_or_default();
+                let message = if !home::open(&dir)
+                    .is_ok_and(|index| index.datasets.iter().any(|id| id == key))
+                {
+                    "本工作区没有原数据源。可在数据输入中选择或生成独立版本。"
+                } else if Bundle::market(&dir.join("datasets").join(key)).is_err() {
+                    "原数据源的行情清单缺失或无效。可生成新版本后自行切换。"
+                } else {
+                    "请核对所选版本的平台、合约、参照合约、采样周期和价格模型。"
+                };
+                (
+                    json!({"message":message,"source_issue":message}),
+                    Err(anyhow::anyhow!(message)),
+                )
+            }
+            Ok(source) if !source.bundle.complete() => {
+                let message = "原数据源的行情或价格模型文件不完整。可生成新版本后自行切换。";
+                (
+                    json!({"message":message,"source_issue":message}),
+                    Err(anyhow::anyhow!(message)),
+                )
             }
             Ok(source) => {
                 let capability = online::capable(&source.bundle, &source.program);
@@ -484,9 +539,17 @@ async fn cycle(db: &Store, feeds: &mut feed::observed::Recorders) -> Result<()> 
 }
 
 pub(crate) async fn worker(db: Store) {
+    tokio::join!(
+        refresh_worker(&db),
+        repair::worker(&db),
+        super::provision::worker(&db)
+    );
+}
+
+async fn refresh_worker(db: &Store) {
     let mut feeds = feed::observed::Recorders::default();
     loop {
-        if let Err(e) = cycle(&db, &mut feeds).await {
+        if let Err(e) = cycle(db, &mut feeds).await {
             eprintln!("校准服务暂缓 {e:#}");
         } else {
             feeds.sweep();

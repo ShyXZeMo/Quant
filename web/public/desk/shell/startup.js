@@ -11,7 +11,7 @@ async function boot() {
     $("workspace-user-dialog").addEventListener("cancel",e=>e.preventDefault());
     state.returnToResearch=entry==="research-login";
     openWorkspaceUser();
-    if(state.access.can_claim_legacy)chooseAuthTab("register");
+    if(entry==="register"||state.access.can_claim_legacy)chooseAuthTab("register");
     return;
   }
   const archive=QuantDesk.archive();

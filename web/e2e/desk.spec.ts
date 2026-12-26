@@ -2,7 +2,12 @@ import { expect, test, type Page } from '@playwright/test'
 import { base, fits, password, shot, startWorkspace } from './harness'
 
 import { syntheticTape } from './calibrated'
-import { checkProjectionCopy, checkTemplateCombinations, chooseVariant } from './composition'
+import {
+  checkSourcePreparation,
+  checkProjectionCopy,
+  checkTemplateCombinations,
+  chooseVariant,
+} from './composition'
 
 startWorkspace()
 let serial = 0
@@ -282,6 +287,10 @@ test('回测、开仓依据、交易运行和三类流水使用同一份结果',
   for (const step of ['data', 'regime', 'signal', 'execution', 'monitor']) {
     await page.locator('#run-node-' + step).click()
     await expect(page.locator('#run-stage-' + step)).toBeVisible()
+    if (step === 'signal') {
+      await expect(page.locator('#run-stage-signal .flow-path').first()).toBeVisible()
+      await shot(page, 'signal-decision')
+    }
   }
   await page.locator('#terminal-fills-title').click()
   await expect(page.locator('#activity-table')).toContainText('现金余额')
@@ -292,6 +301,7 @@ test('回测、开仓依据、交易运行和三类流水使用同一份结果',
   await page.setViewportSize({ width: 390, height: 844 })
   await page.locator('#terminal-flow-title').click()
   await page.locator('#run-node-signal').click()
+  await shot(page, 'signal-mobile')
   await fits(page)
   expect(errors).toEqual([])
 })
@@ -504,7 +514,12 @@ test('四平台五个账户分别补跑回测、批量启动和切换流水', as
   await expect(frozen).toContainText('回测依据 · 1 分钟采样')
   await page.setViewportSize({ width: 390, height: 844 })
   await page.locator('#terminal-list-toggle[aria-expanded=false]').click()
-  await expect(page.locator('#terminal-list-close')).toBeInViewport({ ratio: 1 })
+  const rail = page.locator('.terminal-rail')
+  const toggle = page.locator('#terminal-list-toggle')
+  await expect(rail).toBeInViewport({ ratio: 0.98 })
+  await shot(page, 'rail-mobile')
+  const railBox = (await rail.boundingBox())!
+  expect((await toggle.boundingBox())!.x).toBeGreaterThanOrEqual(railBox.x + railBox.width)
   await page.locator('.rail-account .rail-account-add').first().click()
   await expect(page.locator('#batch-submit')).toBeInViewport()
   const body = await page.locator('#batch-scroll').boundingBox()
@@ -513,9 +528,15 @@ test('四平台五个账户分别补跑回测、批量启动和切换流水', as
   expect(await page.locator('#batch-scroll').evaluate((node) => node.scrollTop)).toBe(0)
   await fits(page)
   await page.locator('#batch-close').click()
-  await page.locator('#terminal-list-toggle[aria-expanded=false]').click()
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true')
   await page.locator('.rail-account').filter({ hasText: '趋势策略5' }).locator('.rail-task-link').click()
-  await expect(page.locator('#terminal-list-toggle')).toHaveAttribute('aria-expanded', 'false')
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+  await fits(page)
+  await page.reload()
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+  await toggle.click()
+  await expect(rail).toBeHidden()
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false')
   await expect(page.locator('#qx-run-symbol')).toContainText('币安')
   await expect(page.locator('#terminal-account-error')).toBeEmpty()
   expect(errors).toEqual([])
@@ -2523,6 +2544,12 @@ test('因子策略可以逐阶段添加校准组件，复用原来的复制与�
   expect(result.components.screen).toEqual(find('T-Components').components.screen)
   expect(result.components.recovery).toBeUndefined()
   expect(result.components.price).toBeUndefined()
+  expect(errors).toEqual([])
+})
+
+test('服务器缺少精细数据源时可观察训练进度，完成后保留原选择', async ({ page }) => {
+  const errors = await register(page)
+  await checkSourcePreparation(page, base)
   expect(errors).toEqual([])
 })
 

@@ -233,9 +233,12 @@
 .rail-account-actions{display:flex;gap:6px;align-items:center;margin-top:6px}
 #terminal-accounts .rail-account-actions .rail-account-add{margin:0}
 .rail-account-actions .wallet-action{width:32px;padding:0}
+@media(min-width:961px){
+ .rail-account-actions .rail-account-add::before{content:"＋ "}
+}
 #terminal-accounts .rail-account-toggle .venue-mark{width:26px;height:26px;border-radius:7px;grid-row:1/3}
 #terminal-accounts .rail-account-toggle .qx-icon{width:17px;height:17px}
-@media(min-width:961px),(max-width:620px){
+@media(min-width:961px){
  #terminal-accounts .rail-account-toggle{grid-template-columns:8px 26px minmax(0,1fr);gap:3px 7px;padding-inline:4px}
  .rail-account .rail-account-heading strong{font-size:13px}
 }

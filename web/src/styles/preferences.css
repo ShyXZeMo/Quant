@@ -288,6 +288,7 @@
   }
   .pref-nav {
     display: flex;
+    flex-wrap: wrap;
     padding: 9px 0 0;
   }
   .pref-nav button {

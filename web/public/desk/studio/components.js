@@ -15,7 +15,7 @@ const StrategyComponents=(()=>{
   function signature(){
     if(!editable||!factorEdit)return "";
     const m=factorEdit;
-    return JSON.stringify([modulesOn(),m.hedge,m.contract,modulesOn()&&$("stage-sharing").value,m.risk.trailing,!!m.execution?.lots,!!m.execution?.setup,
+    return JSON.stringify([sources().map(s=>s.id),modulesOn(),m.hedge,m.contract,modulesOn()&&$("stage-sharing").value,m.risk.trailing,!!m.execution?.lots,!!m.execution?.setup,
       m.indicator_library.map(d=>[d.id,d.name])]);
   }
   function slot(key,step,risk){
@@ -31,6 +31,7 @@ const StrategyComponents=(()=>{
     return slots[key];
   }
   function load(profile){
+    SourcePreparation.reset();
     editable=!!profile&&!profile.demo_atr&&!profile.a1_full&&!QuantCalibration.is(profile)&&(profile.id!=="baseline"||state.isNew);
     c=structuredClone(profile?.components||{});
     c.screen??={};c.screen.rules??=[];
@@ -41,6 +42,7 @@ const StrategyComponents=(()=>{
       if(factorEdit){renderRules();scheduleRuleFeed();}
       render();a3Message("");formControls();
     });
+    if(p&&!sources().some(s=>s.id===p.dataset))ui.expanded.add("binding");
     slot("reuse",1);slot("position",4);slot("data",1);slot("market",2);slot("entry",3);
     for(const key of ["size","allocation","stop","take","exit","performance"])slot(key,4,key);
     slot("cost",5);slot("verify",5);
@@ -63,7 +65,7 @@ const StrategyComponents=(()=>{
   function issue(){
     if(!editable)return null;
     if(p&&modulesOn())return "精细分仓使用自己的成交假设，请先切回基础执行或关闭精细分仓。";
-    if(p&&!sources().some(s=>s.id===p.dataset))return "本工作区尚未启用所选的行情数据源。";
+    if(p&&!compatibleSources().some(s=>s.id===p.dataset))return "请在数据输入里生成或选择本工作区的行情与模型。";
     if(p&&factorEdit&&(p.context.contract!==factorEdit.contract||!factorEdit.first))return "精细分仓需要同一合约和每周期首个信号。";
     if(p&&factorEdit&&(factorEdit.execution||(factorEdit.confirm_samples??1)!==1))return "精细分仓只接受单次采样确认，请先移除基础执行的额外确认与分仓设置。";
     if(p&&factorEdit&&factorEdit.timing==="close"&&!p.sample_closes)return "收盘型策略请启用主周期收盘评估。";
@@ -125,8 +127,13 @@ const StrategyComponents=(()=>{
     }
     if(status?.message)card.append(note(status.message));
     if(status?.as_of)card.append(note("已计算至 "+date(status.as_of)+" UTC · 新增 "+status.appended.toLocaleString("zh-CN")+" 根 · 历史撮合截至 "+date(status.archive_until)+" UTC"));
+    if(status?.history_repair){
+      const h=status.history_repair;
+      const label=h.state==="complete"?"历史多空已补算":h.state==="retry"?"等待交易所补读":"正在后台补算历史多空";
+      card.append(note(label+" · "+date(h.through)+" UTC · 仅用于图表估算",h.state==="retry"));
+    }
     if(status?.gaps?.length){
-      const d=node("details","cmp-gaps");d.append(node("summary",null,"缺少 "+status.gaps.length+" 段行情，已重新预热"));
+      const d=node("details","cmp-gaps");d.append(node("summary",null,"实时采集曾中断 "+status.gaps.length+" 次，已重新预热"));
       for(const [from,to] of status.gaps)d.append(note(date(from)+" — "+date(to)+" UTC",true));
       card.append(d);
     }
@@ -137,6 +144,7 @@ const StrategyComponents=(()=>{
   // A new draft can inherit the instrument precision of this workspace's
   // saved profiles when they agree. Never edit an existing binding implicitly.
   function instrumentSource(source){
+    if(source.training&&source.tick_size&&source.lot_size)return source;
     const catalog=state.profiles;
     const matches=[...catalog.factor_profiles,...catalog.managed_profiles,...catalog.profiles]
       .filter(p=>p.projection?.dataset===source.id).map(p=>p.projection.context)
@@ -145,14 +153,15 @@ const StrategyComponents=(()=>{
     if(!m||matches.some(v=>v.lot_size!==m.lot_size||v.tick_size!==m.tick_size))return source;
     return {...source,lot_size:m.lot_size,tick_size:m.tick_size};
   }
-  const compatibleSources=()=>sources().filter(s=>s.symbol===(factorEdit||state.draft?.rules)?.contract);
+  const sourceSymbol=()=>factorEdit?.contract||state.draft?.rules?.contract||p?.context?.contract;
+  const compatibleSources=()=>sources().filter(s=>s.symbol===sourceSymbol());
   function setPrecision(on){
     if(!on){
       inactive=p;p=null;
       return;
     }
     const compatible=compatibleSources();
-    if(!compatible.length||modulesOn())throw Error("请先选择有逐笔行情的合约并切回基础执行。");
+    if(!compatible.length||modulesOn())throw Error("请先准备匹配的数据源并切回基础执行。");
     const base=factorEdit||state.draft.rules;
     p=inactive&&compatible.some(s=>s.id===inactive.dataset)?inactive:
       ComponentExecution.create(instrumentSource(compatible[0]),base);
@@ -167,23 +176,36 @@ const StrategyComponents=(()=>{
   }
   function binding(){
     const {panel,grid,choice,note,refresh}=ui;
-    const list=sources(),source=list.find(s=>s.id===p?.dataset);
-    if(!list.length&&!p)return;
-    const base=state.draft?.rules;
-    if(!p&&(!base||modulesOn()))return;
-    const compatible=compatibleSources();
-    const rename=s=>[s.id,QuantDesk.platform(s.venue),s.symbol,s.interval+" 秒"].join(" · ");
-    if(!p&&!compatible.length)return;
-    slots.data.append(panel("binding","精细分仓数据源",source?rename(source):"使用本工作区的原始行情和价格模型",()=>[
-      grid(choice(p,"dataset","历史行情与模型",compatible.map(s=>[s.id,rename(s)]),id=>{
-        const selected=instrumentSource(list.find(s=>s.id===id));
-        const grid=selected.lot_size&&selected.tick_size?{lot_size:selected.lot_size,tick_size:selected.tick_size}:{};
-        Object.assign(p.context,{venue:selected.venue,contract:selected.symbol,interval:selected.interval},grid);
+    if(!p&&(!state.draft?.rules||modulesOn()))return;
+    const symbol=sourceSymbol();
+    if(!symbol)return;
+    const compatible=compatibleSources(),source=compatible.find(s=>s.id===p?.dataset);
+    const redraw=()=>{slots.data.replaceChildren();binding();};
+    const reference=c.screen.reference||(symbol==="BTC_USDT"?"ETH_USDT":"BTC_USDT");
+    const setup=()=>SourcePreparation.panel(ui,{symbol,reference,source,projection:p,redraw,compatible});
+    const rename=SourcePreparation.identity;
+    if(!p&&!compatible.length){
+      const card=ui.node("section","cmp-card cmp-source-empty");
+      card.append(setup());slots.data.append(card);return;
+    }
+    const hint=source?rename(source):p?"选择与 "+symbol+" 匹配的已训练版本":compatible.length+" 个工作区数据源可选";
+    slots.data.append(panel("binding","精细分仓数据源",hint,()=>{
+      const options=compatible.map(s=>[s.id,rename(s)]);
+      if(!source)options.unshift([p.dataset,compatible.length?"请选择本工作区的版本":"尚无匹配的版本"]);
+      const picker=choice(p,"dataset","历史行情与模型",options,id=>{
+        const row=compatible.find(s=>s.id===id);
+        if(!row)return;
+        const selected=instrumentSource(row);
+        const precision=selected.lot_size&&selected.tick_size?{lot_size:selected.lot_size,tick_size:selected.tick_size}:{};
+        Object.assign(p.context,{venue:selected.venue,contract:selected.symbol,interval:selected.interval},precision);
         if(!selected.refresh)p.auto_update=false;
         refresh("binding");
-      })),
-      source?note(date(source.start)+" 至 "+date(source.until)+" UTC · 信号按策略自动生成"):note("数据源不可用",true)
-    ],!!p,setPrecision));
+      });
+      if(!source)picker.querySelector("option").disabled=true;
+      return [compatible.length&&grid(picker),
+        source&&note(date(source.start)+" 至 "+date(source.until)+" UTC · "+(source.training?"K 线近似回放":"信号按策略自动生成")),setup()];
+    },!!p,setPrecision));
+    if(!p&&state.profiles.source_training?.request?.symbol===symbol)slots.data.append(setup());
   }
   function render(){
     layout=signature();
@@ -268,8 +290,9 @@ const StrategyComponents=(()=>{
     metadata(state.profiles?.component_status?.[state.draft?.id],slots.verify);
     sync();
   }
-  function status(){
+  function status(changed=false){
     if(!editable||!slots.verify)return;
+    if(changed){slots.data.replaceChildren();binding();}
     slots.verify.replaceChildren();
     metadata(state.profiles?.component_status?.[state.draft?.id],slots.verify);
   }
@@ -283,7 +306,7 @@ const StrategyComponents=(()=>{
       txt("strategy-backtest","打开精细回测 ↗");
       $("strategy-backtest").disabled=locked||!state.researchPortal||!state.user?.id;
       const err=issue();
-      txt("factor-replay-note",err||"使用已核验的逐笔行情回放，区间可在回测页调整。");
+      txt("factor-replay-note",err||(sources().find(s=>s.id===p.dataset)?.training?"公开行情按 K 线近似回放，报告标记精度。":"使用已核验的逐笔行情回放，区间可在回测页调整。"));
     }
   }
   function reuse(pending){

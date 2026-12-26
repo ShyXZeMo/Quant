@@ -38,6 +38,7 @@
     <script defer src="/desk/studio/recipe-library.js"></script>
     <script defer src="/desk/studio/module-templates.js"></script>
     <script defer src="/desk/studio/component-library.js"></script>
+    <script defer src="/desk/studio/source-preparation.js"></script>
     <script defer src="/desk/studio/components.js"></script>
     <script defer src="/desk/studio/profile.js"></script>
     <script defer src="/desk/studio/workflow.js"></script>
@@ -62,12 +63,14 @@
     <script defer src="/desk/runtime/position-mode.js"></script>
     <script defer src="/desk/runtime/launch.js"></script>
     <script defer src="/desk/runtime/terminal.js"></script>
+    <script defer src="/desk/runtime/flow.js"></script>
     <script defer src="/desk/runtime/panels.js"></script>
     <link rel="apple-touch-icon" href="/quantxzemo.png" />
     <link rel="icon" href="/favicon.ico" type="image/x-icon" sizes="16x16 32x32 48x48 64x64" />
     <link rel="stylesheet" href="/desk/agent.css" />
     <link rel="stylesheet" href="/desk/agent-remote.css" />
     <link rel="stylesheet" href="/desk/desk.css" />
+    <link rel="stylesheet" href="/desk/runtime/flow.css" />
     <link rel="stylesheet" href="/desk/runtime/accounts.css" />
   </head>
   <body>
@@ -669,24 +672,10 @@
 
       <section id="view-run" class="view" hidden aria-label="交易运行">
         <div class="terminal-workbench">
-          <button
-            type="button"
-            id="terminal-list-shade"
-            tabindex="-1"
-            aria-label="收起运行策略"
-          ></button>
           <aside class="terminal-rail terminal-glass" aria-label="按账户分组的运行策略">
             <div class="terminal-rail-head">
               <div class="terminal-rail-title">
                 <span>账户任务</span>
-                <button
-                  id="terminal-list-close"
-                  type="button"
-                  class="icon-button"
-                  aria-label="关闭运行策略列表"
-                >
-                  ×
-                </button>
               </div>
             </div>
             <div id="terminal-list-body">
@@ -2827,8 +2816,24 @@
             required
           />
         </label>
+        <label id="user-invite-row" hidden>
+          <span>
+            邀请码
+            <small id="user-invite-optional">选填</small>
+          </span>
+          <input
+            id="workspace-invitation"
+            name="invite_code"
+            placeholder="输入管理员提供的邀请码"
+            autocomplete="off"
+            autocapitalize="none"
+            spellcheck="false"
+            maxlength="48"
+            disabled
+          />
+        </label>
         <p id="user-password-note" class="form-note" hidden>
-          密码至少 8 个字符。注册后即可在局域网设备上登录同一工作台。
+          密码至少 8 个字符。注册后将拥有独立的个人工作区。
         </p>
         <label id="user-claim-row" class="check" hidden>
           <input type="checkbox" id="user-claim-legacy" />

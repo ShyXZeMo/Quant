@@ -5,7 +5,10 @@ use super::{
     upgrade::Upgrade,
 };
 use crate::{
-    accounts::{Principal, SESSION_SECONDS, Space},
+    accounts::{
+        Principal, SESSION_SECONDS, Space,
+        invitations::{Create, Registration},
+    },
     storage::Store,
 };
 use axum::{
@@ -31,6 +34,11 @@ pub(super) fn private() -> Router<Store> {
             "/me",
             get(|Extension(user): Extension<Principal>| async { Json(user) }),
         )
+        .route(
+            "/auth/invitations",
+            get(invitations).post(invite).delete(revoke_invite),
+        )
+        .route("/auth/registration", post(registration_mode))
         .route("/auth/logout", post(logout))
         .route("/auth/password", post(change_password))
         .route("/auth/spaces", get(spaces).post(switch))
@@ -45,6 +53,8 @@ struct Credentials {
     password: String,
     #[serde(default)]
     import_local: bool,
+    #[serde(default)]
+    invite_code: String,
 }
 
 async fn issue(db: &Store, headers: &HeaderMap, raw: String) -> Api<Response> {
@@ -59,6 +69,7 @@ async fn issue(db: &Store, headers: &HeaderMap, raw: String) -> Api<Response> {
 async fn register(
     State(db): State<Store>,
     Extension(upgrade): Extension<Upgrade>,
+    Extension(registration): Extension<Registration>,
     headers: HeaderMap,
     Json(credentials): Json<Credentials>,
 ) -> Api<Response> {
@@ -73,6 +84,8 @@ async fn register(
             &credentials.username,
             credentials.password,
             credentials.import_local,
+            &registration,
+            &credentials.invite_code,
         )
         .await?
         .ok_or_else(|| {
@@ -181,5 +194,66 @@ async fn revoke(
     Json(input): Json<Viewer>,
 ) -> Api<StatusCode> {
     db.set_viewer(&user.home, &input.username, false).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn require_admin(user: &Principal) -> Api<()> {
+    if !user.can_invite() {
+        return Err(Failure(
+            StatusCode::FORBIDDEN,
+            "仅管理员可在自己的工作区管理邀请".into(),
+        ));
+    }
+    Ok(())
+}
+
+async fn invitations(
+    State(db): State<Store>,
+    Extension(user): Extension<Principal>,
+    Extension(policy): Extension<Registration>,
+) -> Api<Json<serde_json::Value>> {
+    require_admin(&user)?;
+    Ok(Json(db.invitations(&policy).await?))
+}
+
+async fn invite(
+    State(db): State<Store>,
+    Extension(user): Extension<Principal>,
+    Json(input): Json<Create>,
+) -> Api<Json<serde_json::Value>> {
+    require_admin(&user)?;
+    Ok(Json(db.issue_invitation(&user, input).await?))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RevokeInvitation {
+    id: String,
+}
+
+async fn revoke_invite(
+    State(db): State<Store>,
+    Extension(user): Extension<Principal>,
+    Json(input): Json<RevokeInvitation>,
+) -> Api<StatusCode> {
+    require_admin(&user)?;
+    db.revoke_invitation(&input.id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Mode {
+    required: bool,
+}
+
+async fn registration_mode(
+    State(db): State<Store>,
+    Extension(user): Extension<Principal>,
+    Extension(policy): Extension<Registration>,
+    Json(input): Json<Mode>,
+) -> Api<StatusCode> {
+    require_admin(&user)?;
+    db.registration_mode(&policy, input.required).await?;
     Ok(StatusCode::NO_CONTENT)
 }

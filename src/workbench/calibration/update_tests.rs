@@ -175,6 +175,38 @@ fn chart_uses_verified_admissions_on_the_confirmation_clock_and_never_the_unfilt
         read(END, END + 1800, "gate")?["coverage"],
         json!([[T, END]])
     );
+    // Before an upgrade the learner had advanced without a chart journal.
+    // A separate replay can restore it without altering the live checkpoint.
+    let history = dir.join("history");
+    fs::create_dir_all(&history)?;
+    state.history.covered(directions::Replayed {
+        start: END,
+        end: END + 1800,
+        seconds: 60,
+        marks: 300,
+        prints: false,
+    });
+    persist(&history, &key, &state, None)?;
+    let repaired = read(END, END + 1800, "gate")?;
+    assert_eq!(repaired["rows"], more["rows"]);
+    assert_eq!(repaired["history_repair"]["state"], "complete");
+    assert_eq!(repaired["replayed"][0]["marks"], 300);
+    assert_eq!(Head::read(&dir, &key)?.unwrap().digest, old.digest);
+    assert!(Head::read(&dir, &key)?.unwrap().history.is_none());
+    // A partial outage uses reconstructed evidence inside the gap only.
+    let mut partial = serde_json::to_value(&head)?;
+    partial["gaps"] = json!([[END + 300, END + 710], [END + 800, END + 1200]]);
+    fs::write(dir.join("latest.json"), serde_json::to_vec(&partial)?)?;
+    let merged = read(END, END + 1800, "gate")?;
+    assert_eq!(merged["rows"], more["rows"]);
+    assert_eq!(merged["replayed"][0]["end"], END + 710);
+    assert_eq!(merged["replayed"][1]["start"], END + 800);
+    assert_eq!(merged["replayed"].as_array().unwrap().len(), 2);
+    partial["gaps"] = json!([[END + 300, END + 700], [END + 680, END + 1200]]);
+    fs::write(dir.join("latest.json"), serde_json::to_vec(&partial)?)?;
+    assert!(read(END, END + 1800, "gate").is_err());
+    fs::write(dir.join("latest.json"), serde_json::to_vec(&head)?)?;
+    assert_eq!(read(END, END + 1800, "gate")?["replayed"], json!([]));
     fs::write(&file, "[]")?;
     assert!(read(T, END, "gate").is_err());
     Ok(())

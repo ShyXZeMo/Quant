@@ -4,6 +4,7 @@ mod archive;
 mod dataset;
 pub(super) mod feed;
 mod historical;
+pub(crate) mod provision;
 mod resample;
 mod update;
 pub(crate) use update::directions;

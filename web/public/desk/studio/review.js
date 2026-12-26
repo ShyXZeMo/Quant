@@ -178,7 +178,6 @@ function renderDeleteControl(){
   if(id&&!state.isNew){
     if(state.readOnly)reason="当前只读，登录自己的工作台后可删除策略。";
     else if(id==="baseline")reason="内置基线保留在策略库中。";
-    else if(state.profiles?.active?.id===id)reason="当前为本地模拟选用策略，暂无法删除。";
     else if(tasks.some(r=>r.running&&r.profile_id===id))reason="交易任务正在使用此策略。";
     else if(tasks.some(r=>r.recovery?.profile_id===id))reason="此策略有待恢复的交易任务。";
     else if(state.profileConflict)reason="所选版本已变更，请重新选择策略再删除。";

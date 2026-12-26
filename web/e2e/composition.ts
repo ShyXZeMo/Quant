@@ -1,4 +1,5 @@
 import { expect, type Page } from '@playwright/test'
+import { shot } from './harness'
 
 interface Profile {
   id: string
@@ -98,7 +99,7 @@ export async function chooseVariant(page: Page, text: string) {
   await list.selectOption({ label })
 }
 
-export async function checkProjectionCopy(page: Page, base: string) {
+async function installDraft(page: Page, base: string) {
   await page.route('**/api/desk/profiles', async (route) => {
     const response = await route.fetch()
     const data = await response.json()
@@ -144,6 +145,80 @@ export async function checkProjectionCopy(page: Page, base: string) {
   await page.locator('#profile-list [data-profile-id="Test-Precision"]').click()
   await page.locator('[data-strategy-step="1"]').click()
   await page.locator('#cmp-binding .cmp-switch').click()
+}
+
+export async function checkSourcePreparation(page: Page, base: string) {
+  await installDraft(page, base)
+  const draft = await page.evaluate(() => readDraft())
+  const data = {
+    id: 'local-independent',
+    symbol: 'ETH_USDT',
+    reference: 'BTC_USDT',
+    venue: 'gate',
+    interval: 60,
+    start: 1751328000,
+    until: 1751673600,
+    training: {
+      version: 'public-price-v1',
+      samples: 1824,
+      calibration: 384,
+      cut: 1751328000,
+      from: 1749081600,
+      model: 'a123456789ab',
+    },
+    tick_size: 0.01,
+    lot_size: 0.01,
+    prices: true,
+    refresh: true,
+    realtime: true,
+  }
+  let job: Record<string, unknown> | null = null
+  await page.unroute('**/api/desk/profiles')
+  await page.route('**/api/desk/profiles', async (route) => {
+    const response = await route.fetch()
+    const body = await response.json()
+    body.factor_profiles.push(draft)
+    body.component_sources = []
+    body.source_training = job
+    await route.fulfill({ response, json: body })
+  })
+  await page.route('**/api/desk/profiles/sources', async (route) => {
+    if (route.request().method() === 'POST') {
+      const request = route.request().postDataJSON()
+      expect(request).toEqual({ venue: 'gate', symbol: 'ETH_USDT', reference: 'BTC_USDT', interval: 60 })
+      job = { request, id: data.id, phase: 'training' }
+      return route.fulfill({ json: job })
+    }
+    job = { ...job, phase: 'ready' }
+    return route.fulfill({ json: { sources: [data], training: job } })
+  })
+  await page.reload()
+  await page.locator('#profile-list [data-profile-id="Test-Precision"]').click()
+  await page.locator('[data-strategy-step="1"]').click()
+  const input = page.locator('#cmp-binding')
+  await expect(input).toContainText('TestInput')
+  await input.locator('#cmp-source-generate').click()
+  await expect(input).toContainText('训练并校准价格模型')
+  const picker = input.locator('[data-component-key=dataset]')
+  await expect(picker).toBeVisible({ timeout: 12000 })
+  await expect(picker).toHaveValue('TestInput')
+  await expect(input).toContainText('模型已生成')
+  await input.scrollIntoViewIfNeeded()
+  await shot(page, 'trained-source-choice')
+  await picker.selectOption(data.id)
+  await expect(input).toContainText('public-price-v1')
+  await expect(input).toContainText('a123456789ab')
+  expect(await page.evaluate(() => readDraft())).toMatchObject({ projection: { dataset: data.id } })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(input).toBeVisible()
+  expect(await input.evaluate((b) => b.scrollWidth - b.clientWidth)).toBeLessThanOrEqual(2)
+  await input.scrollIntoViewIfNeeded()
+  if (process.env.QX_SHOTS)
+    await input.screenshot({ path: process.env.QX_SHOTS + '/trained-source-mobile.png' })
+}
+
+export async function checkProjectionCopy(page: Page, base: string) {
+  await installDraft(page, base)
   const snapshot = () => page.evaluate(() => readDraft())
   const original = await snapshot()
   const reuse = page.locator('#cmp-reuse')

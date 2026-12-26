@@ -98,9 +98,11 @@ pub(super) async fn options(
     State(db): State<Store>,
     Extension(upgrade): Extension<Upgrade>,
     headers: HeaderMap,
+    Extension(registration): Extension<crate::accounts::invitations::Registration>,
 ) -> Api<Json<Value>> {
     Ok(Json(
-        json!({"import_local": upgrade.accepts(&headers) && eligible(&db).await?}),
+        json!({"import_local": upgrade.accepts(&headers) && eligible(&db).await?,
+               "invite_required":registration.required(&db).await?}),
     ))
 }
 #[cfg(test)]
@@ -139,8 +141,14 @@ mod tests {
             .await?;
         assert_eq!(Upgrade::desktop(&db).await?.path(), DESKTOP_ENTRY);
         std::fs::write(tmp.path().join("auth/keys.sqlite3"), b"legacy test marker")?;
-        db.register("independent", "test-password-17".into(), false)
-            .await?;
+        db.register(
+            "independent",
+            "test-password-17".into(),
+            false,
+            &Default::default(),
+            "",
+        )
+        .await?;
         let handoff = Upgrade::desktop(&db).await?;
         let entry = handoff.path();
         assert!(entry.starts_with("/upgrade/"));

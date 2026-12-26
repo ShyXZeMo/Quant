@@ -142,6 +142,11 @@ pub(crate) async fn get(client: &Client, url: &str) -> Result<Vec<u8>> {
     let mut request = client.get(endpoint);
     if url.starts_with("https://api.gateio.ws/") {
         request = request.header("X-Gate-Size-Decimal", "1");
+        if url.starts_with("https://api.gateio.ws/api/v4/futures/usdt/trades?")
+            && url.contains("&offset=")
+        {
+            request = request.header("timeUnit", "microsecond");
+        }
     }
     let response = request.send().await?;
     throttle::observe(&host, &response)?;

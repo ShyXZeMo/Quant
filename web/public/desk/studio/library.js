@@ -310,9 +310,12 @@ async function loadProfiles(key){
   state.performanceDefaults=loaded.performance_risk_defaults;
   if(state.draft&&state.profiles?.revision===loaded.revision&&
      JSON.stringify(state.profiles.local_profiles)===JSON.stringify(loaded.local_profiles)){
+    const changed=JSON.stringify(state.profiles.source_training)!==JSON.stringify(loaded.source_training)
+      ||JSON.stringify(state.profiles.component_sources)!==JSON.stringify(loaded.component_sources);
     state.profiles.component_sources=loaded.component_sources;
+    state.profiles.source_training=loaded.source_training;
     state.profiles.component_status=loaded.component_status;
-    StrategyComponents.status();formControls();return;
+    StrategyComponents.status(changed);formControls();return;
   }
   state.profiles=loaded;
   acceptIndicatorCatalog(loaded);
@@ -347,7 +350,10 @@ $("delete-profile").addEventListener("click",async()=>{
   const target=getLibraryProfile(state.draft.id),revision=state.profiles.revision;
   const index=libraryProfiles(state.profiles).findIndex(p=>p.id===target.id);
   const discard=state.dirty?"\n此策略尚未保存的修改也将丢弃。":"";
-  if(!window.confirm("从策略库删除「"+target.name+"」？\nID "+target.id+discard))return;
+  const switching=state.profiles.active?.id===target.id;
+  const next=switching&&getStored(state.profiles.next_default);
+  const noticeText=next?"\n默认策略将切换为「"+next.name+"」，不会启动交易。":"";
+  if(!window.confirm("从策略库删除「"+target.name+"」？\nID "+target.id+noticeText+discard))return;
   state.profileBusy=true;formControls();txt("library-feedback","正在删除「"+target.name+"」…");
   let error;
   try{
@@ -356,7 +362,8 @@ $("delete-profile").addEventListener("click",async()=>{
     if(!Array.isArray(registry.profiles)||libraryProfiles(registry).some(p=>p.id===target.id))throw new Error("未收到策略删除回执，请刷新策略库。");
     state.profiles=registry;
     const profiles=libraryProfiles(registry);
-    editProfile(profiles[Math.min(index,profiles.length-1)]||null);
+    const selected=switching&&profiles.find(p=>p.id===registry.active?.id);
+    editProfile(selected||profiles[Math.min(index,profiles.length-1)]||null);
     setStrategyStep(1);
     txt("library-feedback","已从策略库删除「"+target.name+"」。");
     (compactPicker.matches?$("choose-profile"):$("profile-list").querySelector("button.selected"))?.focus({preventScroll:true});

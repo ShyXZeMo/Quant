@@ -13,6 +13,10 @@ function renderWorkspaceUser(){
   $("workspace-password").autocomplete=registration?"new-password":"current-password";
   $("workspace-password").minLength=registration?8:1;
   $("user-password-note").hidden=!registration;
+  $("user-invite-row").hidden=!registration;
+  $("user-invite-optional").hidden=!!state.access.invite_required;
+  $("workspace-invitation").disabled=!registration;
+  $("workspace-invitation").required=registration&&!!state.access.invite_required;
   $("user-claim-row").hidden=!registration||!state.access.can_claim_legacy;
   $("workspace-user-submit").disabled=!!state.userBusy||!state.csrf;
   $("workspace-user-logout").disabled=!!state.userBusy;
@@ -22,6 +26,7 @@ function chooseAuthTab(tab){
   state.authTab=tab;
   $("workspace-password").value="";
   $("user-claim-legacy").checked=false;
+  $("workspace-invitation").value="";
   txt("workspace-user-feedback","");renderWorkspaceUser();
 }
 function openWorkspaceUser(){
@@ -34,7 +39,7 @@ function openWorkspaceUser(){
 }
 QuantUserMenu.connect(openWorkspaceUser,()=>changeWorkspace("logout",{}));
 $("workspace-user-close").onclick=()=>$("workspace-user-dialog").close();
-$("workspace-user-dialog").addEventListener("close",()=>{state.returnToResearch=false;$("workspace-password").value="";$("workspace-username").value="";});
+$("workspace-user-dialog").addEventListener("close",()=>{state.returnToResearch=false;$("workspace-password").value="";$("workspace-username").value="";$("workspace-invitation").value="";});
 $("user-signin-tab").onclick=()=>chooseAuthTab("login");
 $("user-register-tab").onclick=()=>chooseAuthTab("register");
 async function changeWorkspace(action,body){
@@ -54,6 +59,7 @@ $("workspace-user-form").onsubmit=e=>{
   e.preventDefault();
   if(state.user)return;
   const body={username:$("workspace-username").value.trim(),password:$("workspace-password").value};
+  if(state.authTab==="register"&&$("workspace-invitation").value.trim())body.invite_code=$("workspace-invitation").value.trim();
   if(state.authTab==="register"&&state.access.can_claim_legacy&&$("user-claim-legacy").checked)body.claim_legacy=true;
   $("workspace-password").value="";
   changeWorkspace(state.authTab,body);

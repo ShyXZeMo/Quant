@@ -1,4 +1,5 @@
 //! Browser accounts own a private workspace. Login names never become filesystem paths.
+pub(crate) mod invitations;
 mod password;
 mod sharing;
 pub(crate) use sharing::Space;
@@ -18,6 +19,7 @@ pub(crate) const SESSION_SECONDS: i64 = 12 * 60 * 60;
 pub(crate) struct Principal {
     pub username: String,
     pub home: String,
+    pub admin: bool,
     pub owner: String,
     #[serde(flatten)]
     pub access: Access,
@@ -39,11 +41,14 @@ impl Store {
         username: &str,
         password: String,
         legacy: bool,
+        policy: &invitations::Registration,
+        code: &str,
     ) -> Result<Option<String>> {
         let (username, canonical) = password::name(username)?;
         let verifier = password::hash(password).await?;
         let _guard = self.write_guard()?;
         let mut tx = self.auth.begin_with("BEGIN IMMEDIATE").await?;
+        let admin = policy.redeem(&mut tx, code).await?;
         let workspace = if legacy {
             let unclaimed: bool = sqlx::query_scalar(
                 "SELECT NOT EXISTS(SELECT 1 FROM accounts WHERE workspace='local')",
@@ -72,6 +77,12 @@ impl Store {
         .rows_affected();
         if created == 0 {
             return Ok(None);
+        }
+        if admin {
+            sqlx::query("INSERT INTO administrators(workspace) VALUES(?)")
+                .bind(&workspace)
+                .execute(&mut *tx)
+                .await?;
         }
         if !legacy {
             sqlx::query("INSERT INTO workspaces(id) VALUES(?)")
@@ -119,16 +130,17 @@ impl Store {
         if raw.len() != 64 || !raw.bytes().all(|c| c.is_ascii_hexdigit()) {
             return Ok(None);
         }
-        let row: Option<(String, String, String, String)> = sqlx::query_as(
-            "SELECT user.username, s.home, owner.username, s.active
+        let row: Option<(String, String, String, String, bool)> = sqlx::query_as(
+            "SELECT user.username, s.home, owner.username, s.active,
+                 EXISTS(SELECT 1 FROM administrators WHERE workspace=s.home)
              FROM sessions s JOIN accounts user ON user.workspace=s.home
              JOIN accounts owner ON owner.workspace=s.active
              WHERE s.digest=? AND s.expires>unixepoch() AND
                 (s.home=s.active OR EXISTS(SELECT 1 FROM shares WHERE owner=s.active AND viewer=s.home))"
         ).bind(digest(raw)).fetch_optional(&self.auth).await?;
         Ok(row
-            .filter(|(_, home, _, workspace)| path_id(home) && path_id(workspace))
-            .map(|(username, home, owner, workspace)| {
+            .filter(|(_, home, _, workspace, _)| path_id(home) && path_id(workspace))
+            .map(|(username, home, owner, workspace, admin)| {
                 let role = if home == workspace {
                     "editor"
                 } else {
@@ -137,6 +149,7 @@ impl Store {
                 .into();
                 Principal {
                     username,
+                    admin,
                     home,
                     owner,
                     access: Access { workspace, role },

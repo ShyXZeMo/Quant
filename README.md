@@ -4,13 +4,12 @@
 
 [下载稳定版](https://github.com/ShyXZeMo/Quant/releases/latest) · [工作台](docs/workbench.md) · [安装与备份](docs/operations.md) · [软件更新](docs/updates.md) · [MCP 服务](docs/mcp-setup.md)
 
-## 0.3.26
+## 0.3.27
 
-- Gate 主报价在价格不变时可能暂停推送。精细行情现在可以用同一合约的实时标记价确认原价仍有效，保留 15 秒时效检查。核验不会额外触发策略或撮合。交易所明确标记的内部成交只用于核对连续编号。
-
-- 交易运行图可读取校准策略多年前的已核验信号。打开「K 线设置 → 历史多空」，按北京时间跳转到日期，或用「定位最近信号」。△ / ▽ 表示分仓前确认的多空信号，B / S 仍按成交记录显示。[查看历史信号](docs/workbench.md#历史多空与成交)
-- 图表区分有归档但没有信号和缺少信号归档。升级后增量校准会继续保存确认记录，旧断点未保存的区间标为缺失。偏离价格区间的指标仍显示读数，避免压缩 K 线。
-- 修复安静行情和短暂重连触发不必要的逐笔补读。确有缺口时按原市场核验成交编号和两端记录，无法核实时仍会停止推进。原策略参数、采样和下单规则保持不变。
+- 直接从注册页填写邀请码。管理员在「账号设置 → 邀请码」分配普通或管理权限、限制名额和有效期、撤销未用邀请。[部署与邀请](docs/operations.md#注册和邀请)
+- 精细分仓支持从公开行情生成独立版本的价格模型。新模型由策略所有者自行选择，已保存的策略、存量模型和运行任务保持原样。
+- 对开启后台增量的精细策略，工作区可从已校验断点补算缺失的历史多空。图表单独标明补算区间、估算精度和进度。[历史多空与成交](docs/workbench.md#历史多空与成交)
+- 手机与桌面共用展开、折叠的账户栏。交易流程分步展示实时条件、历史信号和委托依据。删除闲置的默认策略时，一次完成默认项切换并保留历史。
 
 ## 0.3.24
 
@@ -132,7 +131,7 @@ cargo run --locked -- --data ./local/data web
 
 - 在 Windows 的开发环境运行 `powershell -File tools/build-windows.ps1`，或在 Linux 运行 `sh tools/build-linux.sh`。
 - 已构建时可执行 `python tools/notices.py` 和 `python tools/package.py windows` 或 `python tools/package.py linux`。运行 `python tools/package.py source` 可单独打包源码。打包工具只拷贝发布清单的资源。
-- 验证解压后的安装包可用 `python tools/smoke.py dist/QuantXZeMo-Windows-x64-v0.3.26`，Linux 换成对应目录。
+- 验证解压后的安装包可用 `python tools/smoke.py dist/QuantXZeMo-Windows-x64-v0.3.27`，Linux 换成对应目录。
 - [代码分层与扩展](docs/architecture.md) 说明从哪里添加函数、行情或新执行能力。依赖信息和随附声明见 `THIRD_PARTY_NOTICES.txt`。
 
 ### 兼容范围

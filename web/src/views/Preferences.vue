@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import {
   LogOut,
   UserRound,
   UserPlus,
+  Ticket,
   UsersRound,
   ShieldCheck,
   LockKeyhole,
@@ -18,11 +19,16 @@ import { endSession, user, writable, engineVersion, hasDeskEdits } from '../work
 import type { Space } from '../types'
 
 import SoftwareUpdate from './SoftwareUpdate.vue'
-const tabs = [
+import Invitations from './Invitations.vue'
+const admin = computed(
+  () => user.value?.admin && writable.value && user.value?.workspace === user.value?.home,
+)
+const tabs = computed(() => [
   { id: 'spaces', text: '工作区与共享', icon: UsersRound },
+  ...(admin.value ? [{ id: 'invitations', text: '邀请码', icon: Ticket }] : []),
   { id: 'password', text: '账号安全', icon: ShieldCheck },
   { id: 'software', text: '软件更新', icon: RefreshCw },
-]
+])
 const section = ref('spaces')
 const software = ref<{ version: string }>()
 const spaces = ref<Space[]>([])
@@ -69,7 +75,7 @@ onMounted(load)
         <span class="pref-avatar">{{ user?.username?.slice(0, 1).toUpperCase() }}</span>
         <div>
           <b>{{ user?.username }}</b>
-          <small>{{ writable ? '个人工作区' : '只读共享' }}</small>
+          <small>{{ admin ? '管理员 · 个人工作区' : writable ? '个人工作区' : '只读共享' }}</small>
         </div>
         <button
           class="icon pref-exit"
@@ -230,6 +236,7 @@ onMounted(load)
         </div>
       </form>
     </div>
+    <Invitations v-if="admin && section === 'invitations'" />
     <SoftwareUpdate v-show="section === 'software'" @state="software = $event" />
   </div>
 </template>

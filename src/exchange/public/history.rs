@@ -1,5 +1,6 @@
 //! Bounded public trade history for chart details and closed reference prices.
 //! It is never an execution stream or an account fill.
+pub(crate) mod gate;
 use super::{
     Venue, number,
     precision::{trade, trade_id, trade_rows},

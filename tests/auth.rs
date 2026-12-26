@@ -306,3 +306,131 @@ async fn opt_in_account_backup_preserves_ownership_without_any_live_login() -> R
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn invitation_redemption_is_atomic_and_never_grants_cross_workspace_access() -> Result<()> {
+    const CODES: &str = "/api/auth/invitations";
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("site");
+    let db = Store::open(&root).await?;
+    let app = api::router(db.clone(), root.join("web"));
+    let signup = |name: &str, code: &str| json!({"username":name,"password":"testing-only-pass","invite_code":code});
+    let root_user = send(&app, SIGNUP, signup("owner", ""), "").await;
+    assert_eq!(root_user.body["admin"], true);
+    let owner = session(&root_user);
+    assert_eq!(
+        send(
+            &app,
+            "/api/auth/registration",
+            json!({"required":true}),
+            owner
+        )
+        .await
+        .status,
+        204
+    );
+    assert_eq!(
+        send(&app, "/api/auth/options", Value::Null, "").await.body["invite_required"],
+        true
+    );
+    assert_eq!(
+        send(&app, SIGNUP, signup("guest", ""), "").await.status,
+        422
+    );
+    let code = "Custom-X9-AB";
+    let create =
+        |code: &str, role: &str, n: u32| json!({"role":role,"code":code,"quota":n,"days":1});
+    let issued = send(&app, CODES, create(code, "member", 1), owner).await;
+    assert_eq!(issued.body["code"], code);
+    assert_eq!(
+        send(&app, SIGNUP, signup("owner", code), "").await.status,
+        409
+    );
+    let (a, b) = tokio::join!(
+        send(&app, SIGNUP, signup("member1", code), ""),
+        send(&app, SIGNUP, signup("member2", code), "")
+    );
+    let (user, denied) = if a.status == 200 { (a, b) } else { (b, a) };
+    assert_eq!(denied.status, 422);
+    assert_eq!(user.body["admin"], false);
+    assert_eq!(user.body["role"], "editor");
+    let member = session(&user);
+    assert_eq!(send(&app, CODES, Value::Null, member).await.status, 403);
+    assert_eq!(
+        send(&app, CODES, create("", "admin", 1), member)
+            .await
+            .status,
+        403
+    );
+    assert_eq!(
+        send(
+            &app,
+            "/api/auth/registration",
+            json!({"required":false}),
+            member
+        )
+        .await
+        .status,
+        403
+    );
+    let invites = send(&app, CODES, Value::Null, owner).await.body;
+    assert_eq!(invites["items"][0]["state"], "used");
+    assert!(!invites.to_string().contains(code));
+    assert_eq!(
+        send(&app, CODES, create("", "admin", 2), owner)
+            .await
+            .status,
+        422
+    );
+    let privileged = send(&app, CODES, create("", "admin", 1), owner).await;
+    let auth_code = privileged.body["code"].as_str().unwrap();
+    let admin = send(&app, SIGNUP, signup("otheradmin", auth_code), "").await;
+    assert_eq!(admin.body["admin"], true);
+    assert_eq!(
+        send(&app, CODES, Value::Null, session(&admin)).await.status,
+        200
+    );
+    assert_eq!(
+        send(&app, "/api/auth/spaces", Value::Null, session(&admin))
+            .await
+            .body
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        send(
+            &app,
+            "/api/auth/spaces",
+            json!({"workspace":user.body["home"]}),
+            session(&admin)
+        )
+        .await
+        .status,
+        404
+    );
+    let pending = send(&app, CODES, create("", "member", 1), owner).await;
+    let copy = dir.path().join("backup");
+    quantxzemo::storage::backup::snapshot(&root, &copy, true).await?;
+    let clone = dir.path().join("clone");
+    quantxzemo::storage::backup::restore(&copy, &clone).await?;
+    let site = api::router(Store::open(&clone).await?, clone.join("web"));
+    let after = send(&site, LOGIN, signup("otheradmin", ""), "").await;
+    assert_eq!(after.body["admin"], true);
+    let list = send(&site, CODES, Value::Null, session(&after)).await.body;
+    assert_eq!(list["required"], true);
+    assert_eq!(list["items"], json!([]));
+    assert_eq!(
+        send(
+            &site,
+            SIGNUP,
+            signup("late", pending.body["code"].as_str().unwrap()),
+            ""
+        )
+        .await
+        .status,
+        422
+    );
+    Ok(())
+}

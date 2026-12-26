@@ -125,6 +125,15 @@ impl Bundle {
         })
     }
 
+    // Presence only for the source picker. The actual reader always checks
+    // each file against its content digest before using any observation.
+    pub(super) fn complete(&self) -> bool {
+        self.index
+            .files
+            .keys()
+            .all(|name| self.path.join(name).is_file())
+    }
+
     pub fn open(path: &Path, c: &Compiled) -> Result<Self> {
         let data = Self::market(path)?;
         data.validate(c)?;

@@ -1,6 +1,7 @@
 //! Point-in-time price features and portable regression/tree ensembles.
 //! Nothing executable is read from a model. The symbol names belong to the
 //! input binding, so the same model schema works with any asset and reference.
+pub(crate) mod train;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};

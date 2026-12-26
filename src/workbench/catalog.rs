@@ -175,6 +175,32 @@ impl Catalog {
         expected: u64,
         changed: String,
     ) -> Result<Option<Self>> {
+        self.publish(db, a, expected, changed, None).await
+    }
+
+    pub(crate) async fn delete(
+        mut self,
+        db: &Store,
+        a: &Access,
+        expected: u64,
+        id: &str,
+    ) -> Result<Option<Self>> {
+        if self.revision != expected {
+            return Ok(None);
+        }
+        self.remove(id)?;
+        self.publish(db, a, expected, format!("删除策略 {id}"), Some(id))
+            .await
+    }
+
+    async fn publish(
+        self,
+        db: &Store,
+        a: &Access,
+        expected: u64,
+        changed: String,
+        deletion: Option<&str>,
+    ) -> Result<Option<Self>> {
         ensure!(a.can_write(), "当前工作区只读");
         let mut c = self;
         if c.revision != expected {
@@ -188,8 +214,35 @@ impl Catalog {
             anyhow::bail!("工作区配置超过 4 MiB");
         }
         let _guard = db.write_guard()?;
+        // Serialize the task check with launches. A stale UI, a hidden report
+        // or a short task list must not bypass the account's in-use guard.
+        let mut tx = db.app.begin_with("BEGIN IMMEDIATE").await?;
+        if let Some(id) = deletion {
+            let used: bool = sqlx::query_scalar(
+                "SELECT EXISTS (
+                    SELECT 1 FROM desk_tasks t
+                    LEFT JOIN desk_direct d ON d.id=t.direct_id AND d.workspace=t.workspace
+                    LEFT JOIN desk_runs r ON r.job_id=t.job_id AND r.workspace=t.workspace
+                    WHERE t.workspace=? AND (t.state IN ('starting','running','reconcile')
+                        OR EXISTS (SELECT 1 FROM desk_dispatch x WHERE x.task_id=t.id
+                                  AND x.state IN ('sending','accepted','unknown')))
+                    AND coalesce(json_extract(d.summary,'$.profile_id'),
+                                 json_extract(d.metadata,'$.profile.id'),
+                                 json_extract(r.metadata,'$.profile.id'))=?
+                )",
+            )
+            .bind(&a.workspace)
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?;
+            ensure!(
+                !used,
+                "该策略有启动中、运行中或待对账的任务，请先在运行页处理"
+            );
+        }
         let written=sqlx::query("INSERT INTO desk_versions(workspace,revision,changed,content) VALUES(?,?,?,?) ON CONFLICT(workspace,revision) DO NOTHING")
-        .bind(&a.workspace).bind(c.revision as i64).bind(changed).bind(data).execute(&db.app).await?;
+        .bind(&a.workspace).bind(c.revision as i64).bind(changed).bind(data).execute(&mut *tx).await?;
+        tx.commit().await?;
         if written.rows_affected() != 1 {
             return Ok(None);
         }
@@ -338,12 +391,66 @@ impl Catalog {
         }
         Ok(())
     }
+    pub(crate) fn next_default(&self) -> Option<&str> {
+        self.factor_profiles
+            .iter()
+            .chain(&self.managed_profiles)
+            .chain(&self.profiles)
+            .find(|row| {
+                row["id"] != self.active["id"]
+                    && row["id"] != "baseline"
+                    && !super::calibrated::selected(row)
+                    && row["a1_full"].is_null()
+                    && (!row["execution_modules"].is_object()
+                        || row["execution_modules"]["context"].is_object())
+            })
+            .or_else(|| self.find("baseline"))
+            .and_then(|row| row["id"].as_str())
+    }
+    pub(crate) fn select(
+        &mut self,
+        id: &str,
+        symbol: Option<&str>,
+        mode: Option<String>,
+    ) -> Result<()> {
+        let profile = self.find(id).context("找不到指定策略")?.clone();
+        ensure!(
+            !super::calibrated::selected(&profile),
+            "校准归档仅用于历史回测，请到回测页选择"
+        );
+        let instrument = profile["projection"]["context"]["contract"]
+            .as_str()
+            .or_else(|| profile["rules"]["contract"].as_str())
+            .or(symbol)
+            .unwrap_or("ETH_USDT");
+        ensure!(valid_id(instrument), "合约代码无效");
+        self.options
+            .insert("paper_symbol".into(), json!(instrument));
+        if let Some(mode) = mode {
+            self.options
+                .insert("paper_position_mode".into(), json!(mode));
+        }
+        self.options
+            .insert("active_revision".into(), json!(self.revision + 1));
+        self.options.insert(
+            "active_fingerprint".into(),
+            json!(crate::domain::fingerprint(&profile)?),
+        );
+        self.active = profile;
+        Ok(())
+    }
     pub fn remove(&mut self, id: &str) -> Result<()> {
         ensure!(
             id != "baseline" && self.find(id).is_some(),
             "无法删除系统基线或不存在的策略"
         );
-        ensure!(self.active["id"] != id, "请先切换当前策略");
+        if self.active["id"] == id {
+            let next = self
+                .next_default()
+                .context("缺少可替换的默认策略")?
+                .to_owned();
+            self.select(&next, None, None)?;
+        }
         for rows in [
             &mut self.factor_profiles,
             &mut self.profiles,
@@ -418,6 +525,65 @@ impl Catalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn removing_the_default_is_a_single_revision_and_keeps_history() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let db = Store::open(root.path()).await?;
+        let a = Access {
+            workspace: "del-default".into(),
+            role: "editor".into(),
+        };
+        sqlx::query("INSERT INTO workspaces(id) VALUES(?)")
+            .bind(&a.workspace)
+            .execute(&db.app)
+            .await?;
+        let c = Catalog::load(&db, &a, None).await?;
+        let id = c.active["id"].as_str().unwrap().to_owned();
+        let next = c.next_default().unwrap().to_owned();
+        assert_eq!(id, "A3-1");
+        assert!(c.clone().delete(&db, &a, 0, "baseline").await.is_err());
+        assert!(c.clone().delete(&db, &a, 9, &id).await?.is_none());
+        sqlx::raw_sql(
+            "INSERT INTO desk_accounts(id,workspace,exchange,environment,label)
+             VALUES('a','del-default','gate','paper','Test');
+             INSERT INTO desk_direct(id,workspace,account_id,revision,metadata,summary)
+             VALUES ('d','del-default','a',1,json_object('profile',json_object('id','A3-1')),'{}');
+             INSERT INTO desk_tasks(id,direct_id,workspace,account_id,symbol,state,follow)
+             VALUES('t','d','del-default','a','ETH_USDT','running',1);",
+        )
+        .execute(&db.app)
+        .await?;
+        assert!(c.clone().delete(&db, &a, 0, &id).await.is_err());
+        sqlx::raw_sql(
+            "UPDATE desk_tasks SET state='stopped' WHERE id='t';
+             INSERT INTO desk_dispatch(task_id,sequence,client_id,state,request)
+             VALUES('t',0,'test','unknown','{}');",
+        )
+        .execute(&db.app)
+        .await?;
+        assert!(c.clone().delete(&db, &a, 0, &id).await.is_err());
+        sqlx::query("UPDATE desk_dispatch SET state='filled' WHERE task_id='t'")
+            .execute(&db.app)
+            .await?;
+        let result = c.clone().delete(&db, &a, 0, &id).await?.unwrap();
+        assert!(c.delete(&db, &a, 0, &id).await?.is_none());
+        assert_eq!(result.active["id"], next);
+        assert_eq!(result.options["active_revision"], 1);
+        assert_eq!(
+            result.options["active_fingerprint"],
+            crate::domain::fingerprint(&result.active)?
+        );
+        assert!(Catalog::load(&db, &a, None).await?.find(&id).is_none());
+        assert!(Catalog::load(&db, &a, Some(0)).await?.find(&id).is_some());
+        let mut c = result;
+        c.profiles.retain(|p| p["id"] == "baseline");
+        c.factor_profiles.retain(|p| p["id"] == next);
+        c.managed_profiles.clear();
+        c.remove(&next)?;
+        assert_eq!(c.active["id"], "baseline");
+        Ok(())
+    }
+
     #[tokio::test]
     async fn a1_upgrade_preserves_history_user_edits_and_explicit_deletions() -> Result<()> {
         let root = tempfile::tempdir()?;

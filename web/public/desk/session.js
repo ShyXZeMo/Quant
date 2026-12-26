@@ -31,7 +31,7 @@ const QuantDesk = (() => {
     if(response.status!==401&&!response.ok)return response;
     const me=response.ok?await response.json():null;
     const writable=me?.role==="editor";
-    const upgrade=me?false:await fetch("/api/auth/options",options).then(r=>r.json()).then(r=>r.import_local);
+    const registration=me?{}:await fetch("/api/auth/options",options).then(r=>r.ok?r.json():{invite_required:true});
     if(current&&current!==me?.workspace){QuantSession.refresh();return json({error:"工作区已更换"},401);}
     current=me?.workspace||"";
     if(current&&network()==="archive"&&!archive){
@@ -46,7 +46,7 @@ const QuantDesk = (() => {
     return json({
       authenticated:!!me,user_auth_enabled:true,can_write:writable,
       user:me?{id:current,username:me.username,owner:me.owner,is_owner:false}:null,
-      csrf:current||"guest",access:{read_only:!writable,can_claim_legacy:upgrade,lan_password_login:true},
+      csrf:current||"guest",access:{read_only:!writable,can_claim_legacy:!!registration.import_local,invite_required:!!registration.invite_required,lan_password_login:true},
       exchange:venue(),accounts:[],account_source:"none",gate_modes:[],
       kelly_sizing_preview:true,research_report_lookup:true,score_preview_observer_kdj:true
     });

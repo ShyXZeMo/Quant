@@ -359,10 +359,15 @@ function projectionWindows(from,stop,now,seconds){
 
 function projectionGroups(pages,frame,from,until){
   const map=new Map(),seen=new Set();
-  let longs=0,shorts=0,coverage=0,latest=0;
+  let longs=0,shorts=0,coverage=0,latest=0,estimated=false,repair="";
   for(const page of pages){
     if(!page.projection)continue;
     latest=Math.max(latest,page.latest_ts||0);
+    const progress=page.history_repair;
+    if(progress&&progress.state!=="complete"&&progress.until>from&&progress.through<until)
+      repair=progress.state==="retry"?"等待补读行情":"后台补算中";
+    const replay=page.replayed||[];
+    if(replay.some(r=>r.end>from&&r.start<until))estimated=true;
     coverage=Math.max(coverage,page.coverage.reduce((sum,[start,end])=>
       sum+Math.max(0,Math.min(end,until)-Math.max(start,from)),0));
     for(const {ts:at,pulse,side,price} of page.rows){
@@ -376,8 +381,10 @@ function projectionGroups(pages,frame,from,until){
       if(buy)longs++;else shorts++;
       const rows=[["历史"+(buy?"多":"空"),chartTriggerTime(at,"quote",chartHistoryTime)],["确认价",chartMarkerPrice.format(price)]];
       if(pulse<at)rows.push(["原始信号",chartTriggerTime(pulse,"quote",chartHistoryTime)]);
-      rows.push(["信号来源","校准归档 · 分仓前"]);
-      const note=page.profile_id+" · "+sampleLabel(page.sample_seconds)+"采样 · 校准后，分仓前 · 非实际成交";
+      const recovered=replay.find(r=>at>=r.start&&at<r.end);
+      rows.push(["信号来源",recovered?"历史补算 · 估算":"校准归档 · 分仓前"]);
+      if(recovered)rows.push(["行情精度",sampleLabel(recovered.seconds)+(recovered.prints?"逐笔合成":" K 线")+" · "+sampleLabel(recovered.marks)+"标记价"]);
+      const note=page.profile_id+" · "+sampleLabel(recovered?.seconds||page.sample_seconds)+"采样 · 校准后，分仓前 · 非实际成交";
       const tag={buy,at,barTs:ts,historic:true,observation:true,projected:true,price,priceLabel:"历史确认价",rows,note,
         profileId:page.profile_id,version:page.profile_fingerprint,detail:rows.map(pair=>pair.join(" ")).join("\n")+"\n"+note};
       if(!map.has(ts))map.set(ts,[]);
@@ -387,7 +394,7 @@ function projectionGroups(pages,frame,from,until){
   for(const tags of map.values())tags.sort((a,b)=>b.at-a.at);
   map.counts={longs,shorts};map.latest=latest;
   const closed=Math.min(until,Math.floor(Date.now()/60_000)*60);
-  map.rangeNote=coverage<=0?"此区间无信号归档":coverage<closed-from?"部分区间无归档":"";
+  map.rangeNote=[estimated?"含历史补算（估算）":"",repair||(coverage<=0?"此区间无信号归档":coverage<closed-from?"部分区间无归档":"")].filter(Boolean).join(" · ");
   return map;
 }
 
@@ -1670,6 +1677,8 @@ function createGateCandleChart(mountPoints=null) {
           for(const [id,old] of directionPages)if(old.signal_version!==page.signal_version)directionPages.delete(id);
         }
         const merged=extendDirections(previous,page);
+        if(request.projection&&page.history_repair?.next&&page.history_repair.until>start&&page.history_repair.through<end)
+          merged.checkAfter=Date.now()+(page.history_repair.state==="retry"?60000:15000);
         directionPages.delete(key);
         directionPages.set(key,merged);
         while(directionPages.size>48)directionPages.delete(directionPages.keys().next().value);
@@ -1750,7 +1759,8 @@ function createGateCandleChart(mountPoints=null) {
       projectionWindows(from,until,now/1000,seconds):directionWindows(from,until,frame,now/1000,seconds);
     const available=windows.map(w=>directionPages.get(w.key)).filter(Boolean);
     const failed=w=>directionErrors.get(w.key)?.until>now;
-    const next=windows.find(w=>!failed(w)&&(directionPages.get(w.key)?.end??0)<w.end);
+    const next=windows.find(w=>!failed(w)&&(directionPages.get(w.key)?.end??0)<w.end)||
+      (projected&&windows.find(w=>!failed(w)&&directionPages.get(w.key)?.checkAfter<=now));
     const oldest=windows.at(-1);
     let warm;
     if(!frozen&&!next&&oldest&&oldest.start-oldest.width>=terminalHistoryStart()&&oldest.width<directionPage){

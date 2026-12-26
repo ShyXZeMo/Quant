@@ -112,6 +112,9 @@ impl Store {
             .await?;
         let auth = connect(&root.join("auth/accounts.sqlite3"), 2).await?;
         sqlx::migrate!("migrations/auth").run(&auth).await?;
+        sqlx::raw_sql(include_str!("../../migrations/desk/invitations.sql"))
+            .execute(&auth)
+            .await?;
         sqlx::raw_sql(include_str!("../../migrations/desk/agent.sql"))
             .execute(&auth)
             .await?;

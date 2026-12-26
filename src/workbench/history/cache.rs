@@ -1,6 +1,7 @@
 //! Per-workspace closed public candles. The cache is disposable and never an
 //! order feed or an input to a running strategy. Research freezes its own
 //! verified Parquet snapshot before the engine can see any prices.
+mod observations;
 use super::quotes;
 use crate::{
     domain::{Bar, Instrument, fingerprint},
@@ -301,6 +302,31 @@ impl Cache {
         }
         tx.commit().await?;
         Ok(())
+    }
+
+    /// A chart replay may reuse a complete set of same-venue observations.
+    /// Never treat a substitute from a research fallback as native prices.
+    pub(crate) async fn native(
+        &self,
+        inst: &Instrument,
+        step: u32,
+        start: i64,
+        end: i64,
+    ) -> Result<Option<Vec<Bar>>> {
+        ensure!(
+            matches!(step, 10 | 60 | 300) && start < end && end - start <= DAY,
+            "图表补算缓存参数无效"
+        );
+        let key = fingerprint(&("research-v1", inst, step))?;
+        let blocks = self.blocks(&key, inst, step, start, end).await?;
+        let mut rows = Vec::new();
+        for b in blocks.into_values() {
+            if b.origins.iter().any(|r| r.clipped(start, end).is_some()) {
+                return Ok(None);
+            }
+            rows.extend(b.rows.into_iter().filter(|v| v.ts > start && v.ts <= end));
+        }
+        Ok(check_range(&rows, step, start, end).is_ok().then_some(rows))
     }
 
     pub(crate) async fn bars(

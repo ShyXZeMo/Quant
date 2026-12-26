@@ -226,7 +226,7 @@ const QuantAccounts=(()=>{
         const actions=el("div",null,"rail-account-actions");
         const manage=button("",()=>open(account.id),"wallet-action");
         manage.title="管理账户";manage.setAttribute("aria-label","管理账户");manage.append(QuantVisual.icon("manage"));
-        actions.append(button("＋ 启动策略",()=>QuantLaunch.open(account.id),"rail-account-add"),manage);
+        actions.append(button("启动策略",()=>QuantLaunch.open(account.id),"rail-account-add"),manage);
         body.append(actions);
       }
       host.append(title,body);content.append(host);

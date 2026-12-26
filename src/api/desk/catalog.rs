@@ -1,6 +1,5 @@
 use super::{Api, Failure};
 use crate::{
-    domain::fingerprint,
     storage::Store,
     workbench::catalog::{Catalog, LibraryUpdate},
     workspace::Access,
@@ -18,15 +17,41 @@ pub(super) struct Version {
     revision: Option<u64>,
 }
 fn decorate(db: &Store, a: &Access, mut c: Catalog) -> Catalog {
+    c.options
+        .insert("next_default".into(), json!(c.next_default()));
     let status = crate::workbench::calibration::status(db, &a.workspace, &c);
     c.options
         .insert("equivalent_profiles".into(), json!(c.equivalents()));
     c.options.insert("component_status".into(), status);
     c.options.insert(
+        "source_training".into(),
+        crate::workbench::calibration::provision::status(db, &a.workspace),
+    );
+    c.options.insert(
         "component_sources".into(),
         crate::workbench::calibration::library(db, &a.workspace),
     );
     c
+}
+
+pub(super) async fn training(
+    State(db): State<Store>,
+    Extension(a): Extension<Access>,
+    Json(request): Json<crate::workbench::calibration::provision::Request>,
+) -> Api<Json<Value>> {
+    Ok(Json(crate::workbench::calibration::provision::request(
+        &db, &a, request,
+    )?))
+}
+
+pub(super) async fn sources(
+    State(db): State<Store>,
+    Extension(a): Extension<Access>,
+) -> Json<Value> {
+    use crate::workbench::calibration::{library, provision};
+    Json(
+        json!({"sources":library(&db,&a.workspace),"training":provision::status(&db,&a.workspace)}),
+    )
 }
 
 pub(super) async fn get(
@@ -122,10 +147,13 @@ pub(super) async fn remove(
     Extension(a): Extension<Access>,
     Json(input): Json<Edit>,
 ) -> Api<Json<Catalog>> {
-    let mut c = Catalog::load(&db, &a, None).await?;
     let id = input.id()?;
-    c.remove(&id)?;
-    commit(&db, &a, c, input.revision, format!("删除策略 {id}")).await
+    Catalog::load(&db, &a, None)
+        .await?
+        .delete(&db, &a, input.revision, &id)
+        .await?
+        .map(|c| Json(decorate(&db, &a, c)))
+        .ok_or_else(Failure::conflict)
 }
 fn select(c: &mut Catalog, input: Edit) -> Result<String> {
     let id = input.id()?;
@@ -133,25 +161,11 @@ fn select(c: &mut Catalog, input: Edit) -> Result<String> {
         ensure!(p["id"] == id, "策略 ID 不符");
         c.put(p, input.create_only)?;
     }
-    c.active = c.find(&id).context("找不到指定策略")?.clone();
-    ensure!(
-        !crate::workbench::calibrated::selected(&c.active),
-        "校准归档仅用于历史回测，请到回测页选择"
-    );
-    let instrument = c.active["projection"]["context"]["contract"]
-        .as_str()
-        .or_else(|| c.active["rules"]["contract"].as_str())
-        .or(input.paper_symbol.as_deref())
-        .unwrap_or("ETH_USDT");
-    ensure!(crate::domain::valid_id(instrument), "合约代码无效");
-    c.options.insert("paper_symbol".into(), json!(instrument));
-    if let Some(mode) = input.paper_position_mode {
-        c.options.insert("paper_position_mode".into(), json!(mode));
-    }
-    c.options
-        .insert("active_revision".into(), json!(c.revision + 1));
-    c.options
-        .insert("active_fingerprint".into(), json!(fingerprint(&c.active)?));
+    c.select(
+        &id,
+        input.paper_symbol.as_deref(),
+        input.paper_position_mode,
+    )?;
     Ok(id)
 }
 pub(super) async fn activate(

@@ -21,7 +21,13 @@ use std::{fs, path::Path};
 
 // Gate retains the latest 10,000 candles at each resolution. Leave a
 // publication/queue margin and align transitions to both native grids.
-fn mark_clock(venue: &str, step: u32, start: i64, end: i64, now: i64) -> Option<MarkClock> {
+pub(super) fn mark_clock(
+    venue: &str,
+    step: u32,
+    start: i64,
+    end: i64,
+    now: i64,
+) -> Option<MarkClock> {
     if venue != "gate" || step >= 300 {
         return None;
     }
@@ -37,7 +43,7 @@ fn mark_clock(venue: &str, step: u32, start: i64, end: i64, now: i64) -> Option<
 
 /// Close timestamps belong to the original mark feed. Never assign
 /// a five-minute close to an earlier ten-second execution window.
-async fn history_marks(
+pub(super) async fn history_marks(
     inst: &Instrument,
     base: u32,
     start: i64,
@@ -129,13 +135,13 @@ fn candle(group: &[Bar], base: u32) -> [f64; 7] {
     ]
 }
 
-struct Writer<'a> {
-    path: &'a Path,
-    index: Index,
+pub(super) struct Writer<'a> {
+    pub path: &'a Path,
+    pub index: Index,
 }
 
 impl Writer<'_> {
-    fn bytes(&mut self, name: &str, raw: &[u8]) -> Result<()> {
+    pub(super) fn bytes(&mut self, name: &str, raw: &[u8]) -> Result<()> {
         fs::write(self.path.join(name), raw)?;
         self.index.files.insert(name.into(), dataset::hash(raw));
         Ok(())
@@ -152,7 +158,7 @@ impl Writer<'_> {
             .collect::<Vec<_>>();
         self.bytes(name, &bytes)
     }
-    fn inputs(&mut self, m: &Market, source: &Bundle) -> Result<()> {
+    pub(super) fn observations(&mut self, m: &Market) -> Result<()> {
         self.rows("source_300.bin", m.five.iter().copied())?;
         for (file, rows) in [
             ("primary_perp.bin", &m.main),
@@ -174,6 +180,10 @@ impl Writer<'_> {
                 self.rows(file, rows.iter().copied())?;
             }
         }
+        Ok(())
+    }
+    fn inputs(&mut self, m: &Market, source: &Bundle) -> Result<()> {
+        self.observations(m)?;
         let mut files = Vec::new();
         if !self.index.models.is_empty() {
             fs::create_dir_all(self.path.join("price"))?;
@@ -195,7 +205,7 @@ impl Writer<'_> {
         }
         Ok(())
     }
-    fn market(
+    pub(super) fn market(
         &mut self,
         base: u32,
         bars: &[Bar],

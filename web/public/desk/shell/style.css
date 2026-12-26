@@ -34,7 +34,15 @@ h1,h2,h3,p {margin:0}
 .workspace-user {display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border-radius:5px;font-weight:600;font-size:13px;text-align:left}
 .workspace-user:hover {background:var(--inner)}
 #workspace-user-label {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.user-auth-tabs {margin-bottom:12px}
+.user-auth-tabs {margin-bottom:16px}
+#workspace-user-form label:not(.check){display:grid;gap:7px;margin:14px 0;font-size:13px;color:var(--second)}
+#workspace-user-form label[hidden]{display:none}
+#workspace-user-form input:not([type=checkbox]){width:100%;min-height:42px}
+#user-invite-optional{color:var(--muted);font-weight:400;margin-left:5px}
+#user-invite-row input{font-family:var(--mono);letter-spacing:.04em}
+#user-invite-row input::placeholder{letter-spacing:normal;font-family:inherit}
+#workspace-user-submit{width:100%;justify-content:center;min-height:42px;margin-top:14px}
+#workspace-user-feedback:empty{display:none}
 #workspace-user-feedback:not(:empty),#user-claim-row {margin-top:14px}
 #workspace-user-title {overflow-wrap:anywhere}
 #workspace-cert-fingerprint {overflow-wrap:anywhere;font-family:var(--mono)}

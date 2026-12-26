@@ -62,6 +62,10 @@ pub(super) fn routes() -> Router<Store> {
         .route("/calibrated/{id}", get(calibrated::status))
         .route("/profiles", get(catalog::get))
         .route("/profiles/templates", get(catalog::templates))
+        .route(
+            "/profiles/sources",
+            get(catalog::sources).post(catalog::training),
+        )
         .route("/profiles/normalize", post(catalog::normalize))
         .route("/profiles/save", post(catalog::save))
         .route("/profiles/a3/save", post(catalog::save))

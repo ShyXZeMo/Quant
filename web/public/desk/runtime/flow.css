@@ -1,0 +1,75 @@
+/* The same hierarchy is used by the strategy preview and recorded observations. */
+#terminal-flow {--flow-line:#a9cba428;--flow-dim:#a8b6a9;--flow-surface:#b2d8ac07}
+#terminal-flow .flow-stage-head {align-items:center;gap:5px 9px;flex-wrap:wrap;border:0;margin:0 0 9px;padding:0}
+#terminal-flow .flow-stage-head::before {
+  content:attr(data-step);display:inline-grid;place-items:center;width:25px;height:25px;
+  font:650 12px var(--mono,monospace);border:1px solid #bfe57a3b;border-radius:7px;color:var(--lime);background:#bbf07313
+}
+#terminal-flow .flow-stage-head strong {font-size:13px;font-weight:600;color:#e5eee1;overflow-wrap:anywhere}
+#terminal-flow .flow-stage-head h3 {font-size:14px;font-weight:600;color:var(--ink)}
+#terminal-flow .flow-stage-head small {font-size:11px;color:var(--flow-dim)}
+#terminal-flow .qx-facts {grid-template-columns:repeat(auto-fit,minmax(min(134px,100%),1fr));gap:1px;border:1px solid var(--flow-line);border-radius:9px;background:var(--flow-line);overflow:hidden;margin:7px 0 11px}
+#terminal-flow .qx-facts>div {background:#172019;padding:8px 11px}
+#terminal-flow .qx-facts dt {font-size:11px;color:var(--flow-dim)}
+#terminal-flow .qx-facts dd {font-size:13px;line-height:1.45;overflow-wrap:anywhere}
+#terminal-flow .qx-requirement-time,.flow-last {display:flex;align-items:center;gap:5px 10px;justify-content:space-between;flex-wrap:wrap;margin:4px 0 9px;font-size:12px}
+#terminal-flow .qx-requirement-time time,.flow-last time {font:11px/1.5 var(--mono,monospace);color:var(--flow-dim)}
+.flow-last {justify-content:flex-start}
+.flow-last time {margin-left:auto}
+.flow-lanes {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));align-items:start;gap:9px}
+#terminal-flow .flow-rules {--side:#b6c6b7;min-width:0;display:block;overflow:hidden;margin:0;background:var(--flow-surface);border-radius:10px;border:1px solid var(--flow-line)}
+#terminal-flow .flow-rules[data-side=long] {--side:var(--up,#53dda0)}
+#terminal-flow .flow-rules[data-side=short] {--side:var(--red,#ff888b)}
+#terminal-flow .flow-rules>.flow-rules {margin:6px;border-radius:7px}
+#terminal-flow .flow-rules>.form-note {display:block;margin:0;padding:10px 12px}
+.flow-rule-head {display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;padding:9px 11px;
+  background:linear-gradient(95deg,color-mix(in srgb,var(--side) 10%,transparent),transparent);border-bottom:1px solid var(--flow-line)}
+.flow-rule-head strong {color:var(--side);display:flex;align-items:center;gap:7px;font-size:13px}
+.flow-rule-head strong::before {content:"";display:block;width:3px;height:13px;background:currentColor;border-radius:2px}
+.flow-rule-head small,.flow-conditions {font-size:11px;color:var(--flow-dim)}
+.flow-status {font-weight:550;font-size:11px;line-height:1.5;padding:2px 7px;border-radius:6px;color:var(--flow-dim);background:#c3dfbd0b;white-space:nowrap}
+.flow-rule-head>.flow-status {margin-left:auto}
+#terminal-flow :is(.flow-status,.flow-conditions i)[data-tone=met],#terminal-flow .flow-status[data-tone=long] {color:var(--up,#53dda0);background:#46dc9121}
+#terminal-flow .flow-status[data-tone=short] {color:var(--red,#ff888b);background:#ff7a841a}
+#terminal-flow .flow-status[data-tone=miss] {color:#f3c581;background:#ffac4214}
+.flow-conditions {display:flex;gap:10px;align-items:center;justify-content:space-between;padding:7px 11px;font-variant-numeric:tabular-nums}
+.flow-conditions>div {flex:1;display:flex;gap:3px;overflow:hidden}
+.flow-conditions i {flex:1;height:4px;background:#b7d3b222;border-radius:2px}
+#terminal-flow .flow-conditions i[data-tone=met] {background:var(--up,#53dda0)}
+.flow-condition {display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:7px;align-items:baseline;padding:8px 11px}
+.flow-expression {font-size:12px;line-height:1.6;color:var(--ink);overflow-wrap:anywhere}
+.flow-condition+.flow-condition {border-top:1px solid #b4d8a817}
+.flow-condition>span:first-child {font:11px var(--mono,monospace);color:#94a594}
+#terminal-flow .flow-condition code {font:12px/1.6 var(--mono,monospace);color:#e1ebdf;overflow-wrap:anywhere}
+.flow-path {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(104px,100%),1fr));gap:7px;list-style:none;margin:8px 0 12px;padding:0}
+.flow-path li {background:var(--flow-surface);border-radius:8px;border:1px solid var(--flow-line);padding:9px 11px;display:grid;gap:6px;min-width:0}
+.flow-path-top {display:flex;align-items:center;flex-wrap:wrap;gap:5px;font-size:11px;color:var(--flow-dim)}
+.flow-path-top i {font:600 10px var(--mono,monospace);color:var(--flow-dim);border:1px solid var(--flow-line);padding:2px 4px;border-radius:5px}
+.flow-path strong {color:var(--ink);font-size:14px;font-variant-numeric:tabular-nums}
+.flow-path :is([data-tone=met],[data-tone=long]) strong {color:var(--up,#53dda0)}
+.flow-path [data-tone=miss] strong {color:#f3c581}
+.flow-path [data-tone=short] strong {color:var(--red,#ff888b)}
+.flow-projection .flow-path strong {font-size:20px;font-weight:550}
+#terminal-flow .flow-record {font-size:12px;color:var(--flow-dim);padding-top:10px;border-top:1px solid var(--flow-line);margin-top:12px}
+#terminal-flow .qx-evidence>.qx-checks {background:var(--flow-surface);border:1px solid var(--flow-line);border-radius:8px;padding:10px}
+#terminal-flow .qx-rule {padding-block:4px;border-top:1px solid #b4d8a815;grid-template-columns:auto minmax(0,1fr)}
+#terminal-flow .qx-rule span {font-size:11px;font-weight:550}
+@container (width < 520px){
+  #terminal-flow .qx-facts {grid-template-columns:repeat(2,minmax(0,1fr))}
+  #terminal-flow .qx-facts>div {padding:7px}
+  .flow-path {grid-template-columns:repeat(2,minmax(0,1fr));gap:5px}
+  .flow-path li {padding:7px;gap:3px}
+  .flow-projection .flow-path {grid-template-columns:repeat(3,minmax(0,1fr))}
+  .flow-projection .flow-path strong {font-size:17px}
+}
+@container (width < 320px){
+  .flow-condition {gap:4px;padding:7px}
+  .flow-condition :is(code,.flow-expression) {grid-column:1/-1;grid-row:2}
+  .flow-condition .flow-status {grid-column:3}
+  .flow-rule-head {gap:4px;padding:7px}
+  .flow-rule-head small {order:3;flex-basis:100%}
+  .flow-projection .flow-path-top i {display:none}
+  .flow-projection .flow-path li {padding:6px 3px;text-align:center}
+  .flow-projection .flow-path-top {justify-content:center}
+  #terminal-flow .flow-stage-head {gap:4px}
+}

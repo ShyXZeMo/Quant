@@ -150,7 +150,7 @@ function initTerminalShell(){
     button.setAttribute("aria-expanded",String(!closed));
     button.title=closed?"展开运行策略":"收起运行策略";
     button.setAttribute("aria-label",button.title);
-    if(remember&&!window.matchMedia("(max-width:620px)").matches){
+    if(remember){
       try{localStorage.setItem(widthKey(),closed?"slim":"wide");}catch{}
     }
     if(!closed)list.querySelector('.rail-task-link[aria-pressed="true"]')?.scrollIntoView({block:"nearest",inline:"nearest"});
@@ -159,7 +159,7 @@ function initTerminalShell(){
   function restore(){
     let saved;
     try{saved=localStorage.getItem(widthKey());}catch{}
-    fold(window.matchMedia("(max-width:620px)").matches|| (saved?saved==="slim":compact.matches));
+    fold(saved?saved==="slim":compact.matches);
     for(const panel of ["chart","deck"]){
       let closed=false;
       try{closed=localStorage.getItem(panelStorageKey(panel))==="folded";}catch{}
@@ -180,15 +180,6 @@ function initTerminalShell(){
       fold(true,true);button.focus({preventScroll:true});
     }
   }
-  const narrow=window.matchMedia("(max-width:620px)");
-  const dismissList=()=>{
-    fold(true);
-    button.focus({preventScroll:true});
-  };
-  $("terminal-list-close").onclick=$("terminal-list-shade").onclick=dismissList;
-  rail.addEventListener("click",event=>{
-    if(narrow.matches&&event.target.closest(".rail-task-link,.rail-account-add"))dismissList();
-  });
   rail.addEventListener("keydown",closeRail);
   button.addEventListener("keydown",closeRail);
   document.addEventListener("visibilitychange",renderTerminalChart);

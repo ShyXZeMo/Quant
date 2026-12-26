@@ -232,6 +232,7 @@ const QuantTerminal = (()=>{
   }
   function stage(key,title,detail,...content){
     const panel=$("run-stage-"+key),header=panel.querySelector(".flow-stage-head"),tab=$("run-node-"+key);
+    header.dataset.step=String(stageOrder.indexOf(key)+1).padStart(2,"0");
     header.querySelector("strong").textContent=title;
     header.querySelector("small").textContent=detail;
     tab.querySelector(".stage-status").textContent=title;
@@ -283,36 +284,34 @@ const QuantTerminal = (()=>{
     }
     return "等待开仓条件";
   }
+  const definitions=m=>m.job?.result?.indicators||inputs(m.profile).indicator_library||m.profile?.indicator_library||[];
   function requirements(m,g,market){
     const v=m.activity?.requirements;
     const list=el("div",null,"qx-requirements");
     const head=el("div",null,"qx-requirement-time");
-    head.append(el("span",m.task?conditionState(m):"入场规则"),el("time",v?clock(v.ts)+" · "+num(v.price):""));
+    head.append(el("span",m.task?(market?"当前过滤":"当前条件"):"入场规则"),el("time",v?clock(v.ts)+" · "+num(v.price):""));
     list.append(head);
     if(v?.source==="projection"){
       const refs=v.references||[v.reference].filter(Boolean),x=v.recent;
       const side=n=>n===1?"做多":n===-1?"做空":"—";
-      list.append(facts(market?[["采样收盘",num(v.price)],["标记价",num(v.mark)],["最近候选",clock(x?.at)],
+      if(!market)list.append(QuantFlow.projection(v));
+      if(market||refs.length)list.append(facts(market?[["采样收盘",num(v.price)],["标记价",num(v.mark)],["最近候选",clock(x?.at)],
         ["候选方向",side(x?.side)],["方向样本",num(v.progress?.direction?.samples)],["恢复样本",num(v.progress?.recovery?.samples)]]:
-        [["候选信号",num(v.progress?.signals)],["筛选通过",num(v.progress?.selected)],["确认入场",num(v.progress?.accepted)],
-        ...refs.flatMap(r=>[[side(r.side)+"参照",clock(r.at)],[side(r.side)+"保护价",num(r.stop)]])]));
+        refs.flatMap(r=>[[side(r.side)+"参照",clock(r.at)],[side(r.side)+"保护价",num(r.stop)]])));
       return list;
     }
     const sides=["long","short"];
     const same=market&&(!v||v.long.market===v.short.market&&JSON.stringify(v.long.market_checks)===JSON.stringify(v.short.market_checks));
+    const lanes=el("div",null,"flow-lanes");
     for(const side of same?["long"]:sides){
       const name=market?(same?"市场过滤":dir(side)+"过滤"):dir(side)+"条件";
       const group=g?.[market?"market":side],row=v?.[side];
       const values=market?row?.market_checks:row?.conditions,pass=market?row?.market:row?.direction;
-      if(v?.valid&&v.warmed&&Array.isArray(values)&&values.length){
-        list.append(E.checks(group,values,pass,name));continue;
-      }
-      const block=el("div",null,"qx-checks");
-      block.append(el("b",name));
-      for(const item of group?.rows||[])block.append(el("code",item.formula||JSON.stringify(item.group)));
-      if(!group?.rows?.length)block.append(note(market?"无额外市场过滤":"按策略内置信号判断"));
-      list.append(block);
+      const measured=v?.valid&&v.warmed;
+      lanes.append(QuantFlow.conditions(group,measured?values:null,measured?pass:null,name,
+        same?null:side,market?"无额外市场过滤":"按策略内置信号判断",definitions(m)));
     }
+    list.append(lanes);
     return list;
   }
   function executionPositions(m,order){
@@ -359,7 +358,7 @@ const QuantTerminal = (()=>{
     const status=runLabel(t),point=a?.point,feed=feedStatus(m);
     const sample=r?QuantExecution.time(m.job.sample_seconds):"启动时选";
     const time=point?.ts||(!m.task?r?.end_ts:null);
-    const current=!r?"data":m.active&&a?.view?.pending?"execution":t?"monitor":s?"signal":"regime";
+    const current=QuantFlow.checkpoint(m);
     rt.currentStep=current;
     syncRunStages();
     const source=E.source(m.record?.source||QuantDesk.selected());
@@ -375,12 +374,11 @@ const QuantTerminal = (()=>{
     stage("data",source,sample,body,...(r?.notes||[]).map(note),tools(m));
     if(!r){
       for(const [name,which] of [["regime","market"],["signal","long"]]){
-        const listing=el("div");
+        const listing=el("div",null,"flow-lanes");
         for(const k of name==="signal"?["long","short"]:[which]){
-          const lines=g?.[k]?.rows||[];
-          const group=el("div",null,"qx-checks");group.append(el("b",k==="market"?"市场过滤":dir(k)+"条件"));
-          for(const row of lines)group.append(el("code",row.formula||JSON.stringify(row.group)));
-          if(!lines.length)group.append(note("无额外条件。"));listing.append(group);
+          const market=k==="market";
+          listing.append(QuantFlow.conditions(g?.[k],null,null,market?"市场过滤":dir(k)+"条件",
+            market?null:k,market?"无额外市场过滤":"按策略内置信号判断",definitions(m)));
         }
         stage(name,title,"策略预览",listing,tools(m));
       }
@@ -398,8 +396,13 @@ const QuantTerminal = (()=>{
     const precise=!!r.realtime;
     if(precise)stage("regime","实时信号",stamp,requirements(m,g,true),tools(m));
     else stage("regime",e?E.passes(e.market):"市场过滤",s?decisionTime(s):stamp,
-      e?E.checks(g?.market,e.market_checks,e.market,"市场过滤"):requirements(m,g,true),e?E.indicators(s,{...p,computed:r.indicators}):tools(m));
-    stage("signal",s?dir(s.side):waiting,s?E.label(s):stamp,...(s?[menu,E.details(s,{...p,computed:r.indicators},g)]:[requirements(m,g,false),tools(m)]));
+      e?QuantFlow.conditions(g?.market,e.market_checks,e.market,"市场过滤",null,"无额外市场过滤",definitions(m)):requirements(m,g,true),e?E.indicators(s,{...p,computed:r.indicators}):tools(m));
+    const measured=t&&a?.requirements;
+    const signalBody=[];
+    if(measured||!s)signalBody.push(requirements(m,g,false));
+    if(s)signalBody.push(el("h4","信号记录","flow-record"),menu,QuantFlow.decision(s),E.details(s,{...p,computed:r.indicators},g));
+    else signalBody.push(tools(m));
+    stage("signal",measured||!s?waiting:dir(s.side),measured||!s?stamp:E.label(s),...signalBody);
     const ord=e?.order;
     if(precise)stage("execution",waiting,QuantExecution.matching(m.job,t?.remote),
       executionPositions(m,ord),tools(m));

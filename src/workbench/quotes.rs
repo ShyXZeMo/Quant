@@ -102,6 +102,17 @@ pub(super) async fn fetch(url: String, ttl: u64) -> Result<Arc<[u8]>> {
     {
         return Ok(Arc::clone(&found.body));
     }
+    // Many historical pages for spot, reference and marks share one venue
+    // budget. Space cache misses without delaying uncached close-boundary
+    // observations or taking a connection slot while waiting.
+    if ttl != 0 && url.starts_with("https://openapi.okx.com/api/v5/market/history-") {
+        static NEXT: Mutex<Option<Instant>> = Mutex::const_new(None);
+        let mut next = NEXT.lock().await;
+        if let Some(at) = *next {
+            tokio::time::sleep_until(at.into()).await;
+        }
+        *next = Some(Instant::now() + Duration::from_millis(170));
+    }
     let _slot = CHANNELS.acquire().await?;
     static ARCHIVES: LazyLock<Result<reqwest::Client>> = LazyLock::new(collector::archive_client);
     let file = url.starts_with("https://download.gatedata.org/");

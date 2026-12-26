@@ -201,7 +201,7 @@ function resolveWorkspaceEntry(){
     }
     return null;
   }
-  const entry=location.hash.match(/^#(login|workspace|account)(?:\/(\w+))?$/);
+  const entry=location.hash.match(/^#(login|register|workspace|account)(?:\/(\w+))?$/);
   if(!entry)return null;
   const view=entry[2];
   const target=view==="backtest"&&state.researchPortal?"strategies":Object.hasOwn(viewTitles,view)?view:"overview";
@@ -217,7 +217,10 @@ function openWorkspaceEntry(entry){
   }
   if(entry==="account")openAccount();
   if(entry==="workspace"&&state.user)location.hash="settings";
-  else if(entry==="login"&&!state.user)openWorkspaceUser();
+  else if((entry==="login"||entry==="register")&&!state.user){
+    openWorkspaceUser();
+    if(entry==="register")chooseAuthTab("register");
+  }
 }
 window.addEventListener("hashchange",()=>{
   if($("nav-drawer").open)$("nav-drawer").close();
