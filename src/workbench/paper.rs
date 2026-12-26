@@ -132,6 +132,9 @@ impl Task {
         Ok(changed.rows_affected() == 1)
     }
     pub(super) async fn run(&self, db: &Store) -> Result<()> {
+        // Pin one account's execution once. Avoid copying both broker
+        // futures into the cancellation selector on every worker stack.
+        let execution = Box::pin(self.execute(db));
         if self.remote {
             let _lease = super::connected::lock(db, &self.account_id)?;
             if !self.current(db).await? {
@@ -139,7 +142,7 @@ impl Task {
             }
             // Do not cancel a network request in flight. A stop invalidates
             // the next launchable intent but lets a received fill be protected.
-            return self.execute(db).await;
+            return execution.await;
         }
         // Poll also while preparing a long history. Dropping the replay rolls
         // back its uncommitted batch; the next run verifies the durable prefix.
@@ -151,7 +154,7 @@ impl Task {
                 }
             }
         };
-        tokio::select! {done=self.execute(db)=>done,done=stopped=>done}
+        tokio::select! {done=execution=>done,done=stopped=>done}
     }
     async fn report_job(&self, db: &Store, a: &Access) -> Result<(Research, Job)> {
         let path = db

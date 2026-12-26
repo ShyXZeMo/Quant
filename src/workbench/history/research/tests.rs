@@ -213,6 +213,23 @@ async fn one_second_aggregation_requires_ten_confirmed_rows_and_uses_base_volume
     Ok(())
 }
 
+#[test]
+fn bitget_archive_and_live_tail_split_on_exact_boundaries() {
+    for step in [60, 300] {
+        let start = 1_800_000_000;
+        let end = start + 3600;
+        let w = Window { start, end, step };
+        let prior = if step == 60 { 120 } else { 300 };
+        assert_eq!(w.archived_until(end + 4), end - prior);
+        assert_eq!(w.archived_until(end + 120), end);
+        let last = Window {
+            start: end - i64::from(step),
+            ..w
+        };
+        assert_eq!(last.archived_until(end), last.start);
+    }
+}
+
 #[tokio::test]
 async fn september_timeout_uses_daily_then_repairs_only_the_remaining_holes() -> Result<()> {
     let start = parse("2026-09-01")?;

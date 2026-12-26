@@ -10,7 +10,7 @@ use crate::{
     domain::{Bar, Instrument},
     exchange::public::Feed,
     learning::PriceModel,
-    workbench::{cross, quotes},
+    workbench::{cross, quotes, ticks::Window},
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -329,7 +329,7 @@ pub(super) async fn settled(
     m: &mut Market,
     start: i64,
     end: i64,
-    observed: Option<Bar>,
+    observed: Option<Window>,
 ) -> Result<Batch> {
     use tokio::time::{Duration, Instant, sleep, timeout_at};
     let mut last = None;
@@ -343,7 +343,8 @@ pub(super) async fn settled(
         }
         let limit = deadline.min(Instant::now() + Duration::from_millis(3200));
         let collect = async {
-            if let Some(bar) = observed {
+            if let Some(window) = observed {
+                let bar = window.bar;
                 let spec = index.refresh.as_ref().context("数据源没有增量配置")?;
                 let inst = contract(&index.symbol, &index.venue, spec.trade_volume)?;
                 ensure!(
@@ -351,6 +352,25 @@ pub(super) async fn settled(
                     "逐笔采样窗口不完整"
                 );
                 bar.validate(index.interval)?;
+                if native(&index.venue, index.interval) {
+                    let tick = c.profile.execution_modules.context.tick_size;
+                    // Bitget may return a provisional candle with the correct
+                    // timestamp. Validate before advancing auxiliary series
+                    // (the five-minute indicator may use this same candle).
+                    if index.venue == "bitget" {
+                        quotes::checked_close(&inst, index.interval, start, |published| {
+                            window.verify(&index.venue, tick, published)
+                        })
+                        .await?;
+                    }
+                    let mut batch = gather(index, c, m, start, end).await?;
+                    let candle = batch.bars.first_mut().context("尚未发布收盘行情")?;
+                    window.verify(&index.venue, tick, *candle)?;
+                    // Keep the exchange OHLCV in the cache. Only this order
+                    // clock uses the actual opening transaction.
+                    candle.open = bar.open;
+                    return Ok(batch);
+                }
                 let (funding, ()) = tokio::try_join!(
                     rates(&inst, start, end),
                     auxiliary(index, c, m, start, end, false)

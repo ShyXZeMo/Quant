@@ -148,31 +148,11 @@ pub(super) async fn window(url: String, end: i64) -> Result<Arc<[u8]>> {
     fetch(url, 120).await
 }
 
-pub async fn gate_prices() -> Result<Value> {
-    let body = fetch(format!("{GATE}/tickers"), 10).await?;
-    let data: Vec<Value> = serde_json::from_slice(&body)?;
-    let mut prices = json!({});
-    for row in &data {
-        if let Some(sym) = row["contract"].as_str().filter(|s| symbol_ok(s)) {
-            prices[sym] = json!(number(&row["last"]));
-        }
-    }
-    Ok(prices)
-}
-
-pub async fn gate_symbols() -> Result<Vec<String>> {
-    let body = fetch(format!("{GATE}/tickers"), 10).await?;
-    let data: Vec<Value> = serde_json::from_slice(&body)?;
-    let mut result: Vec<String> = data
-        .iter()
-        .filter_map(|r| r["contract"].as_str())
-        .filter(|s| symbol_ok(s))
-        .map(str::to_owned)
-        .collect();
-    result.sort_unstable();
-    result.dedup();
-    ensure!(!result.is_empty(), "公开合约列表为空");
-    Ok(result)
+pub async fn prices(exchange: &str) -> Result<std::collections::BTreeMap<String, f64>> {
+    use crate::exchange::public::tickers;
+    let venue = exchange.parse()?;
+    let body = fetch(tickers::url(venue).into(), 10).await?;
+    tickers::decode(venue, &body)
 }
 
 pub async fn gate_contract(symbol: &str) -> Result<Value> {
@@ -280,17 +260,45 @@ async fn fetch_close(
 }
 
 pub(super) async fn closed(inst: &Instrument, interval: u32, start: i64) -> Result<Bar> {
-    static CLOSED: Mutex<VecDeque<(String, Bar)>> = Mutex::const_new(VecDeque::new());
+    checked_close(inst, interval, start, |_| Ok(())).await
+}
+
+pub(super) async fn checked_close(
+    inst: &Instrument,
+    interval: u32,
+    start: i64,
+    check: impl Fn(Bar) -> Result<()>,
+) -> Result<Bar> {
     let end = start + i64::from(interval);
     ensure!(chrono::Utc::now().timestamp() >= end, "K 线尚未收盘");
     let feed = Feed::new(inst, interval)?;
     let key = crate::domain::fingerprint(&(inst, interval, start))?;
+    cache_close(key, fetch_close(inst, &feed, interval, start, end), check).await
+}
+
+// A reader with a complete tape may discover a provisional close cached by
+// another reader. Evict it under the same per-candle lock. A failed read or
+// comparison must leave the next bounded retry free to fetch a fresh value.
+async fn cache_close(
+    key: String,
+    fetch: impl Future<Output = Result<Bar>>,
+    check: impl Fn(Bar) -> Result<()>,
+) -> Result<Bar> {
+    static CLOSED: Mutex<VecDeque<(String, Bar)>> = Mutex::const_new(VecDeque::new());
     let lock = flight(&key);
     let _guard = lock.lock().await;
-    if let Some((_, bar)) = CLOSED.lock().await.iter().find(|(k, _)| k == &key) {
-        return Ok(*bar);
+    {
+        let mut pool = CLOSED.lock().await;
+        if let Some(i) = pool.iter().position(|(k, _)| k == &key) {
+            let bar = pool[i].1;
+            if check(bar).is_ok() {
+                return Ok(bar);
+            }
+            pool.remove(i);
+        }
     }
-    let bar = fetch_close(inst, &feed, interval, start, end).await?;
+    let bar = fetch.await?;
+    check(bar)?;
     let mut pool = CLOSED.lock().await;
     if pool.len() >= 512 {
         pool.pop_front();
@@ -362,43 +370,79 @@ async fn pages(
     Ok(output)
 }
 
-pub async fn prints(symbol: &str, ts: i64) -> Result<Value> {
-    ensure!(
-        symbol_ok(symbol) && (1_500_000_000..253402300000).contains(&ts),
-        "无效逐笔查询"
-    );
-    let bytes = fetch(
-        format!(
-            "{GATE}/trades?contract={symbol}&from={}&to={}&limit=1000",
-            ts - 120,
-            ts + 120
-        ),
-        120,
-    )
-    .await?;
-    let trades: Vec<Value> = serde_json::from_slice(&bytes)?;
-    let mut rows = vec![];
-    for t in &trades {
-        let Some(ms) =
-            number(&t["create_time_ms"]).or_else(|| number(&t["create_time"]).map(|n| n * 1000.))
-        else {
-            continue;
-        };
-        let (Some(price), Some(size)) = (number(&t["price"]), number(&t["size"])) else {
-            continue;
-        };
-        if (ms / 1000. - ts as f64).abs() <= 120. && price > 0. && size != 0. {
-            rows.push((ms as i64, price, size, t["id"].to_string()));
+/// The exchange may cap a dense page at its oldest or newest trades.
+/// Recenter on the selected execution instead of presenting an unrelated
+/// end of a truncated page as the full four-minute interval.
+pub async fn prints(exchange: &str, symbol: &str, ts: i64) -> Result<Value> {
+    use crate::exchange::{public::history::Window, venue::Venue};
+    let venue = exchange.parse::<Venue>()?;
+    let now = chrono::Utc::now().timestamp();
+    ensure!(ts <= now, "逐笔时间在未来");
+    let unit = match venue {
+        Venue::Gate | Venue::Okx => "张",
+        _ => symbol.strip_suffix("_USDT").context("逐笔合约无效")?,
+    };
+    let mut radius = 120;
+    let mut wider = None;
+    let (radius, page) = loop {
+        let query = Window::new(venue, symbol, ts, radius)?;
+        let bytes = window(query.url(), ts + radius).await?;
+        let page = query.decode(&bytes)?;
+        if page.rows.is_empty() {
+            // A quiet second can sit inside a busy minute. Show the nearest
+            // available page and keep its original incomplete flag.
+            break wider.unwrap_or((radius, page));
         }
-    }
-    rows.sort_by_key(|r| r.0);
-    let complete = trades.len() < 1000 && rows.len() == trades.len() && !rows.is_empty();
-    Ok(json!({"exchange":"gate","symbol":symbol,"ts":ts,"rows":rows,"complete":complete}))
+        if !page.truncated || radius == 1 {
+            break (radius, page);
+        }
+        wider = Some((radius, page));
+        radius = match radius {
+            120 if venue == Venue::Okx => 8,
+            120 => 30,
+            30 => 5,
+            _ => 1,
+        };
+        tokio::time::sleep(Duration::from_millis(125)).await;
+    };
+    let complete = !page.truncated && !page.rows.is_empty() && ts + radius <= now;
+    Ok(json!({"exchange":venue,"symbol":symbol,"ts":ts,
+        "radius":radius,"unit":unit,"aggregated":venue==Venue::Binance,
+        "rows":page.rows,"complete":complete}))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "only public market data, no credentials"]
+    async fn public_trade_detail_follows_report_market() -> Result<()> {
+        let stamp = chrono::Utc::now().timestamp() - 600;
+        for venue in ["gate", "okx", "bitget", "binance"] {
+            let catalog = prices(venue).await?;
+            ensure!(
+                catalog.len() > 3 && catalog.contains_key("ETH_USDT"),
+                "合约目录不完整"
+            );
+            eprintln!("{venue}: {} perpetual quotes", catalog.len());
+            let v = prints(venue, "ETH_USDT", stamp).await?;
+            assert_eq!(v["exchange"], venue);
+            assert_eq!(v["ts"], stamp);
+            let rows = v["rows"].as_array().unwrap();
+            let radius = v["radius"].as_i64().unwrap();
+            eprintln!(
+                "{venue}: {} trades, ±{radius}s, complete={}",
+                rows.len(),
+                v["complete"]
+            );
+            assert!(!rows.is_empty());
+            assert!(rows.iter().all(|r| {
+                ((stamp - radius) * 1000..(stamp + radius) * 1000).contains(&r[0].as_i64().unwrap())
+            }));
+        }
+        Ok(())
+    }
 
     #[test]
     fn exact_five_minutes_can_replace_delayed_reference_without_inventing_prices() -> Result<()> {
@@ -453,6 +497,40 @@ mod tests {
             .is_err()
         );
         assert_eq!(count, 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_provisional_cached_close_cannot_poison_the_next_verified_read() -> Result<()> {
+        let key = "provisional-bitget-five-minute-close".to_owned();
+        let final_bar = Bar {
+            ts: 300,
+            open: 100.,
+            high: 101.,
+            low: 99.,
+            close: 100.5,
+            volume: 20.,
+            ..Default::default()
+        };
+        let early = Bar {
+            close: 100.,
+            volume: 18.,
+            ..final_bar
+        };
+        let check = |bar: Bar| {
+            ensure!(bar == final_bar, "provisional");
+            Ok(())
+        };
+        cache_close(key.clone(), std::future::ready(Ok(early)), |_| Ok(())).await?;
+        assert!(
+            cache_close(key.clone(), std::future::ready(Ok(early)), check)
+                .await
+                .is_err()
+        );
+        let ready = cache_close(key.clone(), std::future::ready(Ok(final_bar)), check).await?;
+        assert_eq!(ready, final_bar);
+        let cached = cache_close(key, async { anyhow::bail!("unexpected retry") }, check).await?;
+        assert_eq!(cached, final_bar);
         Ok(())
     }
 

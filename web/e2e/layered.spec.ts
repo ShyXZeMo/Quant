@@ -383,6 +383,44 @@ test('联动与分级保护可使用共享双向额度，固定分配保留原�
   await expect(page.locator('#stage-long-pct')).toHaveValue('36')
 })
 
+test('公开行情页按报告的 OKX 原始归档回放 10 秒成交', async ({ page }) => {
+  await connect(page)
+  const { workspace } = await (await page.request.get(base + '/api/me')).json()
+  source(learningRoot(workspace))
+  await page.evaluate((id) => localStorage.setItem('qx.tape.' + id, 'public'), workspace)
+  // The archive and job are real test fixtures. No public exchange is needed.
+  await page.route('**/api/desk/**', (route) => {
+    const req = route.request()
+    const url = new URL(req.url())
+    if (
+      req.headers()['x-quant-tape'] === 'public' &&
+      (/\/terminal\//.test(url.pathname) || url.pathname.endsWith('/symbols'))
+    ) {
+      return route.continue({ headers: { ...req.headers(), 'x-quant-tape': 'sample' } })
+    }
+    return route.continue()
+  })
+  await page.goto(
+    base + '/research/#profile=Synthetic-Source&start=2024-01-01T00:00&end=2024-01-01T03:00&sample=10',
+  )
+  await expect(page.locator('#profile')).toHaveValue('Synthetic-Source')
+  await expect(page.locator('#status')).toHaveText('已完成', { timeout: 25000 })
+  await expect(page.locator('#ir-venue')).toHaveValue('okx')
+  const seconds = page.locator('#ir-frames button[value="10s"]')
+  await expect(seconds).toBeEnabled()
+  const bars = page.waitForResponse(
+    (r) =>
+      r.url().includes('terminal/candles?') &&
+      r.url().includes('interval=10s') &&
+      /^[a-f0-9]{64}$/.test(r.request().headers()['x-quant-tape'] || ''),
+  )
+  await seconds.click()
+  const snapshot = await (await bars).json()
+  expect(snapshot).toMatchObject({ symbol: 'ETH_USDT', exchange: 'okx', interval: '10s', step: 10 })
+  expect(snapshot.bars.length).toBeGreaterThan(0)
+  await expect(seconds).toHaveAttribute('aria-pressed', 'true')
+})
+
 declare const QuantTerminal: { flow: (snapshot: unknown) => void }
 
 test('运行阶段显示共享额度和独立的多空保护线', async ({ page }) => {

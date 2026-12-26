@@ -1,6 +1,6 @@
 "use strict";
 
-// The strategy execution is a separate marker. Never assign it a Gate trade id.
+// The strategy execution is a separate marker. Never assign it a market trade id.
 window.ResearchPrints=(()=>{
   const height=25;
   function locate(rows,ms){
@@ -19,8 +19,8 @@ window.ResearchPrints=(()=>{
     let context=null,request=null,rows=[],anchor=0,cursor=0,timer=null,first=-1,last=-1;
     const stamp=ms=>new Date(Math.round(ms)+context.offset*1000).toISOString().replace("T"," ").slice(0,23);
     function orderTitle(){
-      const {symbol,fill,label,quantity,offset}=context;
-      $("print-order").textContent=[symbol,"模拟"+label,money(fill.price)+" × "+quantity,
+      const {symbol,fill,label,quantity,offset,platform}=context;
+      $("print-order").textContent=[platform,symbol,"模拟"+label,money(fill.price)+" × "+quantity,
         stamp(fill.ts*1000)+(offset?" UTC+8":" UTC")].join(" · ");
     }
     function setOffset(offset){
@@ -36,7 +36,8 @@ window.ResearchPrints=(()=>{
       play.textContent=timer?"Ⅱ":"▶";
       play.title=timer?"暂停":"逐笔播放 · 每秒 5 笔";
       play.setAttribute("aria-label",play.title);
-      caption.textContent="前后各 2 分钟 · "+rows.length.toLocaleString("zh-CN")+" 笔";
+      const span=context?.radius===120?"2 分钟":(context?.radius||120)+" 秒";
+      caption.textContent="前后各 "+span+" · "+rows.length.toLocaleString("zh-CN")+(context?.aggregated?" 组成交":" 笔");
     }
     function pause(){
       if(timer!==null)clearInterval(timer);
@@ -50,7 +51,7 @@ window.ResearchPrints=(()=>{
       const el=node("div",undefined,"print-row"+(order?" print-marker":"")+(i===cursor?" print-active":""));
       const values=[when.slice(11),order?"模拟":size>0?"买入":"卖出",money(price),
         order?context.quantity:money(Math.abs(size))];
-      el.title=[when,...values.slice(1),order?context.label:"Gate #"+id].join(" · ");
+      el.title=[when,...values.slice(1),order?context.label:context.platform+" #"+id].join(" · ");
       el.style.top=(i*height)+"px";
       el.dataset.pos=String(i);
       for(let j=0;j<values.length;j++){
@@ -95,28 +96,39 @@ window.ResearchPrints=(()=>{
     }
     async function open(order){
       close();
-      context={...order,offset:order.offset??28800};
-      const {symbol,fill}=order,ts=Math.floor(fill.ts);
+      const {symbol,fill,exchange}=order,ts=Math.floor(fill.ts);
+      const platform=QuantDesk.platform(exchange);
+      context={...order,offset:order.offset??28800,platform,radius:120};
       const controller=request=new AbortController();
       const timeout=setTimeout(()=>controller.abort(),22000);
       panel.hidden=false;
       parent.classList.add("viewing-prints");
       orderTitle();
-      message.textContent="正在读取 Gate 市场逐笔…";
+      message.textContent="正在读取 "+platform+" 市场成交…";
+      $("print-title").textContent=exchange==="binance"?"聚合成交":"逐笔成交";
+      $("print-note").textContent="";
       reset([]);
       caption.textContent="前后各 2 分钟";
       list.focus({preventScroll:true});
       try{
-        const query=new URLSearchParams({exchange:"gate",symbol,ts:String(ts)});
+        const query=new URLSearchParams({exchange,symbol,ts:String(ts)});
         const response=await QuantDesk.request("/api/terminal/prints?"+query,{
           signal:controller.signal,cache:"no-store",credentials:"omit"
         });
         const data=await response.json();
         if(request!==controller)return;
-        if(!response.ok||data.exchange!=="gate"||data.symbol!==symbol||data.ts!==ts||!Array.isArray(data.rows)){
+        if(!response.ok||data.exchange!==exchange||data.symbol!==symbol||data.ts!==ts||!Array.isArray(data.rows)){
           throw new Error("Invalid print window");
         }
-        message.textContent=data.message||(data.complete?"":"此窗口的市场逐笔不完整");
+        const radius=data.radius??120;
+        if(!Number.isInteger(radius)||radius<1||radius>120)throw new Error("Invalid print radius");
+        context.radius=radius;
+        context.aggregated=data.aggregated??(exchange==="binance");
+        $("print-title").textContent=context.aggregated?"聚合成交":"逐笔成交";
+        const unit=data.unit||(exchange==="gate"||exchange==="okx"?"张":symbol.split("_")[0]);
+        $("print-note").textContent=[platform+(context.aggregated?" 聚合成交":" 市场逐笔"),"数量单位 "+unit,"方向为主动买卖，模拟成交仅作时间对照。"].join(" · ");
+        message.textContent=data.message||(!data.rows.length?"该时段没有可用的公开成交。":
+          !data.complete?"当前窗口的公开成交不完整。":radius<120?"该时段成交密集，已缩小到订单附近。":"");
         reset(data.rows);
       }catch{
         if(request===controller)message.textContent="逐笔行情暂不可用，请返回订单后重试。";

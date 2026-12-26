@@ -62,7 +62,8 @@
 | GET /symbols、/overview | 合约列表、当前工作区总览 |
 | GET /terminal/candles、/terminal/overview | symbol、exchange、interval，按 before、after 等请求图表窗口 |
 | GET /terminal/live | symbol、exchange、interval，返回同源认证的 SSE 盘中行情。仅 public 与 sample 可用，归档不订阅 |
-| GET /terminal/prices、/terminal/prints | 行情价格片段、逐笔明细。平台和数据源须支持所选粒度 |
+| GET /terminal/prices | 传入 `exchange` 获取对应平台的 USDT 永续价格快照。合约目录与快照使用同一公开行情源。交易前另行读取交易精度和限制 |
+| GET /terminal/prints | 传入报告的 `exchange`、`symbol` 和成交时刻 `ts`（秒）。仅公开源查同平台市场成交。每行含毫秒、价格、有符号数量（正买负卖）和成交编号字符串。`unit` 标明单位，`aggregated` 区分聚合成交。前后各 `radius` 秒，至多各 120 秒。密集时缩短窗口，`complete` 仅针对实际返回的窗口。不会用于撮合、对账或填补策略输入 |
 | POST /terminal/signals、/terminal/preview | 传 profile、symbol、exchange 等参数，计算图表信号或仓位预览，不向账户写入成交 |
 | GET /events、POST /events/refresh | 读取事件与资讯、刷新公开资讯 |
 | POST /event-study | 使用历史事件因子做分时间段研究 |

@@ -115,7 +115,7 @@ const intradayStudy=(()=>{
   }
   async function readDay(request,signal,progress,read=candles){
     const {exchange,symbol,interval,start,end,step,expected}=request;
-    if(interval==="10s"&&exchange!=="gate"&&!request.archive&&QuantDesk.network()==="mainnet")throw new Error("10 秒周期仅支持 Gate。");
+    if(interval==="10s"&&exchange!=="gate"&&!request.archive&&QuantDesk.network()==="mainnet")throw new Error("所选平台的公开历史没有 10 秒 K 线，请选择 1 分钟或打开含 10 秒数据的归档。");
     const rows=new Map();
     let before=end;
     for(let page=0;before>start;page++){
@@ -469,14 +469,14 @@ window.GateIntraday=(()=>{
     const scaleName=step=>step<60?step+"秒":step%86400===0?step/86400+"天":step%3600===0?step/3600+"小时":step/60+"分";
     function syncFrames(){
       const archive=QuantDesk.archive(),sample=continuous&&period?.archive?period.sample:archive?.interval_secs;
-      const gate=ui.venue.value==="gate"||QuantDesk.network()!=="mainnet";
+      const seconds=ui.venue.value==="gate"||QuantDesk.network()!=="mainnet"||!!(continuous&&period?.archive);
       ui.venue.disabled=!!archive;ui.symbol.readOnly=!!archive;
       if(sample&&frames[interval]%sample!==0){
         interval=Object.keys(frames).find(key=>frames[key]%sample===0)||interval;
       }
-      if(!gate&&interval==="10s")interval="1m";
+      if(!seconds&&interval==="10s")interval="1m";
       for(const btn of frameButtons){
-        btn.disabled=(!gate&&btn.value==="10s")||!!sample&&frames[btn.value]%sample!==0;
+        btn.disabled=(!seconds&&btn.value==="10s")||!!sample&&frames[btn.value]%sample!==0;
         pressed(btn,btn.value===interval);
       }
     }
@@ -669,6 +669,7 @@ window.GateIntraday=(()=>{
         if(data?.exchange!==exchange||!Array.isArray(data.symbols))return;
         const symbols=data.symbols.filter(s=>typeof s==="string"&&s.endsWith("_USDT"));
         list.replaceChildren(...symbols.map(value=>Object.assign(el("option"),{value})));
+        if(data.fallback)catalogExchange="";
       }catch{
         // The user can still type the contract and retry on the next focus.
       }finally{
@@ -1022,6 +1023,11 @@ window.GateIntraday=(()=>{
       syncPeriod();calendar();updateStatus();paint();
       return false;
     }
+    function samePeriod(){
+      return feed?.continuous&&period&&feed.exchange===(period.exchange||"gate")&&
+        feed.symbol===period.symbol&&feed.archive===period.archive&&
+        actualStart(feed)===period.start&&actualEnd(feed)===period.end;
+    }
     function open(entry){
       endPreview();
       liveButton();
@@ -1043,20 +1049,19 @@ window.GateIntraday=(()=>{
       if(entry||!ui.date.value){
         interval=Object.hasOwn(frames,entry?.interval)?entry.interval:"5m";
         setExchange(entry?.exchange);
-        syncFrames();
         ui.symbol.value=QuantDesk.archive()?.instrument.symbol||entry?.symbol||"ETH_USDT";
         if(!period&&entry?.ts==null&&entry?.until==null)recentEnd=Math.floor(now()/frames[interval])*frames[interval];
         ui.date.value=day(entry?.ts??(entry?.until?entry.until-1:recentEnd?recentEnd-1:now()-86400),offset());
         continuous=!!(period&&entry&&!entry.singleDay&&period.symbol===ui.symbol.value&&ui.venue.value===(period.exchange||"gate")&&
           entry.ts>=period.start&&entry.ts<period.end);
+        syncFrames();
         browse=continuous&&!!entry.browse;
         if(continuous&&entry.startPeriod)originTime=null;
       }
       syncPeriod();calendar();
       if(entry||(!allBars.length&&!flight)){
         const until=entry?.until??(entry?.ts?entry.ts+frames[interval]:recentEnd);
-        if(continuous&&feed?.continuous&&feed.archive===period.archive&&feed.symbol===period.symbol&&feed.interval===interval&&
-           actualStart(feed)===period.start&&actualEnd(feed)===period.end&&
+        if(continuous&&samePeriod()&&feed.interval===interval&&
            feed.offset===offset()&&!entry?.startPeriod&&entry){
           moveTo(until);
         }else load(until,!!entry,false,browse&&!entry?.startPeriod);
@@ -2251,7 +2256,7 @@ window.GateIntraday=(()=>{
     }
     function switchScope(nextBrowse){
       if(!period)return;
-      if(feed?.continuous){
+      if(samePeriod()){
         if(browse===nextBrowse)return;
         pause();
         browse=nextBrowse;syncPeriod();
@@ -2270,8 +2275,8 @@ window.GateIntraday=(()=>{
     ui.begin.onclick=()=>{
       if(!period)return;
       originTime=null;
-      if(feed?.continuous)moveTo(feed.start+feed.step);
-      else open({symbol:period.symbol,interval,ts:period.start,startPeriod:true});
+      if(samePeriod())moveTo(feed.start+feed.step);
+      else open({symbol:period.symbol,exchange:period.exchange||"gate",interval,ts:period.start,startPeriod:true});
     };
     ui.market.onsubmit=e=>{e.preventDefault();changeMarket();};
     ui.venue.onchange=()=>{changeMarket();catalog();};

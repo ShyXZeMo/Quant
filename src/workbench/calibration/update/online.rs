@@ -416,7 +416,7 @@ impl Clock<'_> {
             &mut self.state.market,
             start,
             end,
-            (!native).then_some(observed.bar),
+            Some(observed),
         )
         .await?;
         ensure!(
@@ -424,7 +424,6 @@ impl Clock<'_> {
             "实时采样不允许跳过行情缺口"
         );
         let mut bar = batch.bars[0];
-        observed.reconcile(&self.market.venue, cfg.tick_size, &mut bar)?;
         let mark = if native {
             ensure!(
                 batch.marks.len() == 2 && batch.marks[1].ts == end,

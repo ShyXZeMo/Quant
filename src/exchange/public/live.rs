@@ -51,7 +51,7 @@ impl Feed {
                 "https://openapi.okx.com/api/v5/market/candles?instId={b}-USDT-SWAP&bar={p}&limit=3"
             ),
             Venue::Bitget => format!(
-                "https://api.bitget.com/api/v3/market/candles?category=USDT-FUTURES&symbol={b}USDT&interval={p}&type=MARKET&limit=3"
+                "https://api.bitget.com/api/v3/market/candles?category=USDT-FUTURES&symbol={b}USDT&interval={p}&type=market&limit=3"
             ),
         }
     }

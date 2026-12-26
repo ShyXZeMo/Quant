@@ -256,7 +256,7 @@
             <input type="search" id="ir-symbol" list="ir-symbol-catalog" required maxlength="100" autocomplete="off" aria-label="回放合约">
           </div>
           <div id="ir-frames" class="ir-group" role="group" aria-label="回放周期">
-            <button type="button" value="10s" title="Gate 10 秒 K 线">10秒</button>
+            <button type="button" value="10s" title="10 秒 K 线 · 需要对应粒度的行情或归档">10秒</button>
             <button type="button" value="1m">1分</button><button type="button" value="5m">5分</button>
             <button type="button" value="15m">15分</button><button type="button" value="30m">30分</button><button type="button" value="1h">1小时</button>
           </div>
@@ -401,10 +401,10 @@
           </div>
           <div id="result" class="result-content"></div>
           <section id="report-orders" aria-label="回测订单明细" hidden>
-            <section id="print-view" aria-label="Gate 逐笔成交" hidden>
+            <section id="print-view" aria-label="市场逐笔成交" hidden>
               <div class="print-bar">
                 <button type="button" id="print-back">‹ 返回订单</button>
-                <strong>逐笔成交</strong>
+                <strong id="print-title">逐笔成交</strong>
                 <button type="button" id="print-anchor" title="回到模拟成交时刻">定位订单</button>
               </div>
               <p id="print-order"></p>
@@ -423,7 +423,7 @@
               <div id="print-list" tabindex="0" aria-label="逐笔列表，上下键逐笔查看">
                 <div id="print-strip"></div>
               </div>
-              <p class="print-note">Gate 市场逐笔 · 数量单位为张，方向为主动买卖。模拟成交仅作时间对照。</p>
+              <p class="print-note" id="print-note"></p>
             </section>
             <div class="order-tools">
               <select id="order-scope" aria-label="订单范围">

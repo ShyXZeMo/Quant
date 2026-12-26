@@ -194,17 +194,17 @@ const researchOrders=(()=>{
     }
     function inspect(row){
       jump(row,{inspect:true});
-      tape.open({symbol,fill:row.fill,label:tradeType(row),offset:offset(),quantity:qty(row.fill)});
+      tape.open({symbol,exchange:job.exchange,fill:row.fill,label:tradeType(row),offset:offset(),quantity:qty(row.fill)});
     }
     function printButton(row,group=false){
-      const title=group?"查看选中成交或首笔成交前后各 2 分钟，展开可逐笔选择":
-        "查看"+tradeType(row)+" "+localTime(row.fill.ts,offset())+" 前后各 2 分钟";
+      const title=group?"查看选中成交或首笔成交前后最多各 2 分钟，展开可逐笔选择":
+        "查看"+tradeType(row)+" "+localTime(row.fill.ts,offset())+" 前后最多各 2 分钟";
       const button=action("order-prints",title,()=>inspect(group&&byIndex.get(selected)?.group===row.group?
         byIndex.get(selected):row));
-      const supported=job?.exchange==="gate"&&job?.source==="public"&&QuantDesk.selected()==="public";
+      const supported=["gate","okx","bitget","binance"].includes(job?.exchange)&&job?.source==="public"&&QuantDesk.selected()==="public";
       button.textContent="查看逐笔";
       button.disabled=!supported;
-      if(!supported)button.title="市场逐笔仅支持 Gate 公开行情。可直接选择成交定位报告 K 线。";
+      if(!supported)button.title="该报告或当前行情源不提供公开逐笔。可直接选择成交定位报告 K 线。";
       button.setAttribute("aria-label",button.textContent+" · "+button.title);
       return button;
     }
@@ -461,7 +461,7 @@ const researchOrders=(()=>{
       render(reveal,follow);
     }
     function attach(report,align=false){
-      const extending=report?.preview&&job?.preview&&job.symbol===report.symbol&&
+      const extending=report?.preview&&job?.preview&&job.symbol===report.symbol&&job.exchange===report.exchange&&
         job.result.start===report.result.start&&report.result.end>=job.result.end||
         report?.rolling_snapshot&&job?.rolling_snapshot&&job.symbol===report.symbol&&job.exchange===report.exchange;
       pending=lastList=lastDetail=null;warning="";

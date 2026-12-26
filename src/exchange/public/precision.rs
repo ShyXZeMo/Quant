@@ -16,6 +16,94 @@ fn integer(v: &Value) -> Result<u64> {
         .context("行情缺少时间或编号")
 }
 
+pub(super) fn trade_rows(venue: Venue, value: &Value) -> Result<&[Value]> {
+    let rows = match venue {
+        Venue::Gate | Venue::Binance => value,
+        Venue::Okx | Venue::Bitget => {
+            ensure!(
+                value["code"] == if venue == Venue::Bitget { "00000" } else { "0" },
+                "交易所拒绝逐笔行情"
+            );
+            &value["data"]
+        }
+    }
+    .as_array()
+    .context("逐笔行情缺少成交")?;
+    ensure!(rows.len() <= 1000, "逐笔行情记录过多");
+    Ok(rows)
+}
+
+pub(super) fn trade_id(venue: Venue, row: &Value) -> Result<u64> {
+    let key = match venue {
+        Venue::Gate => "id",
+        Venue::Binance => "a",
+        _ => "tradeId",
+    };
+    integer(&row[key])
+}
+
+pub(super) fn trade(
+    venue: Venue,
+    id: &str,
+    contract_size: f64,
+    seq: u64,
+    row: &Value,
+) -> Result<Option<Print>> {
+    let (ms, price, amount, multiplier) = match venue {
+        Venue::Gate => {
+            ensure!(row["contract"] == id, "逐笔合约不匹配");
+            if row["is_internal"] == true {
+                return Ok(None);
+            }
+            // REST may encode fractional seconds under create_time_ms.
+            let v = number(&row["create_time_ms"])?;
+            let ms = if v < 1e11 {
+                (v * 1000.).round()
+            } else {
+                v.floor()
+            };
+            (
+                ms as u64,
+                number(&row["price"])?,
+                number(&row["size"])?.abs(),
+                contract_size,
+            )
+        }
+        Venue::Okx => {
+            ensure!(row["instId"] == id, "逐笔合约不匹配");
+            (
+                integer(&row["ts"])?,
+                number(&row["px"])?,
+                number(&row["sz"])?,
+                contract_size,
+            )
+        }
+        Venue::Bitget => {
+            ensure!(row["symbol"] == id, "逐笔合约不匹配");
+            (
+                integer(&row["ts"])?,
+                number(&row["price"])?,
+                number(&row["size"])?,
+                1.,
+            )
+        }
+        Venue::Binance => (
+            integer(&row["T"])?,
+            number(&row["p"])?,
+            number(&row["q"])?,
+            1.,
+        ),
+    };
+    let row = Print {
+        id: seq,
+        ms: i64::try_from(ms)?,
+        price,
+        volume: amount * multiplier,
+    };
+    row.validate()?;
+    Ok(Some(row))
+}
+
 impl Feed {
     fn wire_symbol(&self) -> Result<String> {
         self.venue.contract(&format!("{}_USDT", self.base))
@@ -128,29 +216,7 @@ impl Feed {
     ) -> Result<Vec<Print>> {
         let value: Value = serde_json::from_slice(bytes)?;
         let id = self.wire_symbol()?;
-        let rows = match self.venue {
-            Venue::Gate | Venue::Binance => &value,
-            Venue::Okx | Venue::Bitget => {
-                ensure!(
-                    value["code"]
-                        == if self.venue == Venue::Bitget {
-                            "00000"
-                        } else {
-                            "0"
-                        },
-                    "交易所拒绝逐笔补读"
-                );
-                &value["data"]
-            }
-        }
-        .as_array()
-        .context("逐笔补读缺少成交")?;
-        ensure!(rows.len() <= 1000, "补读记录过多");
-        let key = match self.venue {
-            Venue::Gate => "id",
-            Venue::Binance => "a",
-            _ => "tradeId",
-        };
+        let rows = trade_rows(self.venue, &value)?;
         let mut last = None;
         let mut out = Vec::new();
         let mut matched = required.is_none();
@@ -160,7 +226,7 @@ impl Feed {
             } else {
                 rows.len() - 1 - n
             }];
-            let seq = integer(&row[key])?;
+            let seq = trade_id(self.venue, row)?;
             if last.is_none() && seq != anchor.id {
                 continue;
             }
@@ -171,59 +237,10 @@ impl Feed {
                 );
             }
             last = Some(seq);
-            let (ms, price, amount, multiplier) = match self.venue {
-                Venue::Gate => {
-                    ensure!(row["contract"] == id, "补读合约不匹配");
-                    if row["is_internal"] == true {
-                        ensure!(seq != anchor.id, "补读锚点为内部成交");
-                        continue;
-                    }
-                    // REST may encode fractional seconds under create_time_ms.
-                    let v = number(&row["create_time_ms"])?;
-                    let ms = if v < 1e11 {
-                        (v * 1000.).round()
-                    } else {
-                        v.floor()
-                    };
-                    (
-                        ms as u64,
-                        number(&row["price"])?,
-                        number(&row["size"])?.abs(),
-                        self.contract,
-                    )
-                }
-                Venue::Okx => {
-                    ensure!(row["instId"] == id, "补读合约不匹配");
-                    (
-                        integer(&row["ts"])?,
-                        number(&row["px"])?,
-                        number(&row["sz"])?,
-                        self.contract,
-                    )
-                }
-                Venue::Bitget => {
-                    ensure!(row["symbol"] == id, "补读合约不匹配");
-                    (
-                        integer(&row["ts"])?,
-                        number(&row["price"])?,
-                        number(&row["size"])?,
-                        1.,
-                    )
-                }
-                Venue::Binance => (
-                    integer(&row["T"])?,
-                    number(&row["p"])?,
-                    number(&row["q"])?,
-                    1.,
-                ),
+            let Some(row) = trade(self.venue, &id, self.contract, seq, row)? else {
+                ensure!(seq != anchor.id, "补读锚点为内部成交");
+                continue;
             };
-            let row = Print {
-                id: seq,
-                ms: i64::try_from(ms)?,
-                price,
-                volume: amount * multiplier,
-            };
-            row.validate()?;
             if seq == anchor.id {
                 ensure!(row == anchor, "补读重叠记录发生变化");
             } else {

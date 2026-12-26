@@ -55,6 +55,7 @@ python tools/binding_check.py --binary target/debug/quantxzemo --web web/dist
 - 用两份本地账户快照模拟可用余额 920 USDT。输入 920 和 920.01，核对仅第二户标红，既不截断金额也不提交启动。再同时触发杠杆超限，检查桌面和手机布局。
 - 重放时间略快、相同毫秒多笔、重复、乱序、断线以及委托回执抵达前的成交。检查尚未到时的价格无法提前使用，停止推送后到时仍能处理最后一笔，同一价格事件不重复评估。
 - 可选联网检查 `cargo test --locked --lib workbench::ticks::tests::public_streams -- --ignored --nocapture` 只订阅四个平台的公开成交。需观测跨分钟行为时，使用独立工作区的本地模拟账户和公开行情，观察至少三分钟，检查盘中与收盘策略的评估时间。
+- 打开相同合约、相同时间段的四个平台报告，确认选中成交时 K 线与逐笔同步切换，上一平台的列表不再可见。验证 OKX 报告可从归档读取 10 秒 K 线，示例源不会生成市场逐笔。可选联网检查 `cargo test --locked --lib public_trade_detail_follows_report_market -- --ignored --nocapture`，仅请求各平台的合约报价和近期公开成交。
 
 ### 最小手算
 
@@ -126,3 +127,5 @@ cargo test --locked --release --lib compare_streaming_execution -- --ignored --n
 ```
 
 `public_signal_clock` 是另一个默认跳过的可选验证。它连接公开行情、用临时模拟账本检查实时窗口，不需要交易所凭据。通过 `QX_PUBLIC_VENUE` 选择执行平台，`QX_PUBLIC_INTERVALS` 指定观察窗口个数。需要对照时再设置 `QX_PUBLIC_SIGNAL`。使用 `public_minute_clock_with_dual_positions` 或 `public_five_minute_clock_with_dual_positions` 可以用内置合成规则单独核对公开的 1 分钟或 5 分钟收盘。这两项不需要本机研究数据，默认跳过。公开行情受网络、交易所发布时间与限流影响，不能替代离线一致性检查。
+
+Bitget 的实时 1 分钟、5 分钟精细撮合允许交易所用上一根收盘价作为开盘价。验证时要对比上一笔、首笔、最高价、最低价、收盘价和成交量。信号时钟用实际首笔，指标保留交易所发布的 K 线。收盘时如果交易所仍返回旧数据，只补读同平台的公开行情。补读超时要保留错误，不得再次发单或用其他交易所的价格推进。标记价使用 `type=mark`，出现非零成交量时拒绝当作标记价处理。

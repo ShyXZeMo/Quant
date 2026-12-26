@@ -15,9 +15,14 @@ use quantxzemo::{
 };
 use std::fs;
 
+fn main() -> Result<()> {
+    // Parse before constructing the runtime and the command future. On
+    // Windows the debug CLI parser alone needs much of the main stack.
+    run(Cli::parse())
+}
+
 #[tokio::main(worker_threads = 2)]
-async fn main() -> Result<()> {
-    let cli = Cli::parse();
+async fn run(cli: Cli) -> Result<()> {
     let data_root = cli.data.unwrap_or_else(default_data);
     let root = data_root.join("market/parquet");
     match cli.command.unwrap_or(Command::Web {

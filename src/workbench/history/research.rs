@@ -170,10 +170,27 @@ impl Window {
         Ok(rows)
     }
 
+    // Bitget's archival endpoint may publish a partial bar under its final
+    // timestamp. Only use it for older data. The short trailing range goes
+    // through the same coalesced close reader used by the execution clock.
+    fn archived_until(self, now: i64) -> i64 {
+        let step = i64::from(self.step);
+        ((now - 120).div_euclid(step) * step).clamp(self.start, self.end)
+    }
+
     async fn native(self, inst: &Instrument, now: i64) -> Result<Vec<Bar>> {
         let Self { start, end, step } = self;
         match inst.exchange.as_str() {
             "gate" => self.gate(inst, now).await,
+            "bitget" if step >= 60 && end > now - 120 => {
+                let mut cursor = self.archived_until(now);
+                let mut rows = quotes::historical(inst, step, start, cursor).await?;
+                while cursor < end {
+                    rows.push(quotes::closed(inst, step, cursor).await?);
+                    cursor += i64::from(step);
+                }
+                Ok(rows)
+            }
             "okx" if step == 10 => {
                 // OKX offers confirmed 1s candles for the recent three months.
                 // Aggregate exactly ten consecutive closes, without carry-forward.

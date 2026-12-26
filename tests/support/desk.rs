@@ -24,6 +24,45 @@ async fn report(app: &Router, db: &Store, who: &str, p: Value) -> String {
 }
 
 #[tokio::test]
+async fn market_views_preserve_the_selected_venue_without_converting_sample_bars_to_prints()
+-> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = Store::open(dir.path()).await?;
+    let app = api::router(db, dir.path().join("web"));
+    let (who, _) = account(&app, "market-views").await;
+    for venue in ["gate", "bitget", "okx", "binance"] {
+        let catalog = read(&app, &who, &format!("symbols?exchange={venue}")).await;
+        let prices = read(&app, &who, &format!("terminal/prices?exchange={venue}")).await;
+        let trades = read(
+            &app,
+            &who,
+            &format!("terminal/prints?exchange={venue}&symbol=ETH_USDT&ts=1704067200"),
+        )
+        .await;
+        for item in [&catalog, &prices, &trades] {
+            assert_eq!(item["exchange"], venue);
+        }
+        assert_eq!(catalog["fallback"], false);
+        assert_eq!(catalog["symbols"].as_array().unwrap().len(), 3);
+        assert!(prices["prices"]["ETH_USDT"].as_f64().unwrap() > 0.);
+        assert_eq!(trades["rows"], json!([]));
+        assert_eq!(trades["complete"], false);
+    }
+    for route in ["symbols", "terminal/prices", "terminal/prints"] {
+        let (status, _) = call(
+            &app,
+            &who,
+            "GET",
+            &format!("/api/desk/{route}?exchange=invalid&ts=1704067200"),
+            Value::Null,
+        )
+        .await;
+        assert!(status.is_client_error());
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn failed_refresh_revokes_readiness_but_keeps_private_identity() -> Result<()> {
     use axum::{body::Body, http::Request};
     use tower::ServiceExt;

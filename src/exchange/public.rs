@@ -5,9 +5,11 @@ use serde_json::Value;
 
 use super::venue::Venue;
 mod heartbeat;
+pub(crate) mod history;
 mod live;
 mod marks;
 mod spot;
+pub(crate) mod tickers;
 pub(crate) use heartbeat::Heartbeat;
 pub(crate) mod precision;
 pub(crate) mod trades;
@@ -97,7 +99,7 @@ impl Feed {
                 "https://api.bitget.com/api/v3/market/history-candles?category=USDT-FUTURES&symbol={b}USDT&interval={p}&type=market&startTime={before_lo}&endTime={hi}&limit=100"
             ),
             Venue::Bitget => format!(
-                "https://api.bitget.com/api/v3/market/candles?category=USDT-FUTURES&symbol={b}USDT&interval={p}&type=MARKET&startTime={before_lo}&endTime={hi}&limit=500"
+                "https://api.bitget.com/api/v3/market/candles?category=USDT-FUTURES&symbol={b}USDT&interval={p}&type=market&startTime={before_lo}&endTime={hi}&limit=500"
             ),
             Venue::Okx => format!(
                 "https://openapi.okx.com/api/v5/market/history-candles?instId={b}-USDT-SWAP&bar={p}&after={hi}&limit=300"
@@ -129,6 +131,15 @@ impl Feed {
         }
         .as_array()
         .context("缺少 K 线数组")?;
+        // A fresh Bitget response can still end with a partially formed
+        // candle after its nominal close. Require the next bucket's timestamp
+        // during publication. Never use the successor's price or volume.
+        let mut awaiting_roll = self.venue == Venue::Bitget
+            && !self.historical
+            && !display
+            && value["requestTime"]
+                .as_i64()
+                .is_some_and(|t| t / 1000 < end + 10);
         let mut bars = Vec::with_capacity(rows.len());
         for row in rows {
             let bar = match self.venue {
@@ -153,6 +164,12 @@ impl Feed {
                         );
                     }
                     let ts = timestamp(&row[0], 1000, self.interval)?;
+                    if self.venue == Venue::Bitget && ts > end {
+                        if ts - i64::from(self.interval) == end {
+                            awaiting_roll = false;
+                        }
+                        continue;
+                    }
                     if matches!(self.venue, Venue::Binance) {
                         ensure!(
                             row[6].as_i64() == Some(ts * 1000 - 1),
@@ -174,6 +191,9 @@ impl Feed {
                 bar.validate(self.interval)?;
                 bars.push(bar);
             }
+        }
+        if awaiting_roll {
+            bars.retain(|b| b.ts < end);
         }
         bars.sort_by_key(|b| b.ts);
         bars.dedup();

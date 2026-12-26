@@ -106,22 +106,26 @@ impl Window {
     /// Bitget can publish a continuous candle starting at the previous
     /// close. Verify the full price envelope before accepting this convention.
     /// The order clock always sees the first actual transaction.
-    pub fn reconcile(&self, venue: &str, tick: f64, published: &mut Bar) -> Result<()> {
+    pub fn verify(&self, venue: &str, tick: f64, published: Bar) -> Result<()> {
         let same = |a: f64, b: f64| (a - b).abs() < tick * 0.5;
         let prints = self.bar;
         ensure!(published.ts == prints.ts, "逐笔窗口与已发布行情时间不一致");
-        if same(published.open, prints.open) {
-            return Ok(());
-        }
+        let carry = venue == "bitget" && same(published.open, self.previous);
         ensure!(
-            venue == "bitget"
-                && same(published.open, self.previous)
-                && same(published.close, prints.close)
-                && same(published.high, prints.high.max(self.previous))
-                && same(published.low, prints.low.min(self.previous)),
+            same(published.open, prints.open) || carry,
             "逐笔首价与已发布开盘价不一致，不能继续推断信号"
         );
-        published.open = prints.open;
+        // Bitget can return the preceding version of the candle for a
+        // few seconds after the boundary, even when its opening matches.
+        if venue == "bitget" {
+            ensure!(
+                same(published.close, prints.close)
+                    && same(published.high, prints.high.max(published.open))
+                    && same(published.low, prints.low.min(published.open))
+                    && (published.volume - prints.volume).abs() <= prints.volume * 1e-9,
+                "Bitget 收盘价、高低价或成交量与逐笔窗口不一致"
+            );
+        }
         Ok(())
     }
 }
@@ -138,6 +142,7 @@ mod tests {
                 high: 99.5,
                 low: 96.,
                 close: 98.,
+                volume: 20.86,
                 ..Default::default()
             },
             first: 61.5,
@@ -148,16 +153,21 @@ mod tests {
             high: 100.,
             ..w.bar
         };
-        let mut checked = full;
-        w.reconcile("bitget", 0.01, &mut checked)?;
-        assert_eq!(checked.open, w.bar.open);
-        assert_eq!(checked.close, full.close);
-        assert!(w.reconcile("gate", 0.01, &mut checked).is_ok());
+        w.verify("bitget", 0.01, full)?;
+        w.verify("bitget", 0.01, w.bar)?;
         for venue in ["gate", "okx", "binance"] {
-            let mut other = full;
-            assert!(w.reconcile(venue, 0.01, &mut other).is_err());
+            w.verify(venue, 0.01, w.bar)?;
+            assert!(w.verify(venue, 0.01, full).is_err());
         }
-        for mut bad in [
+        for bad in [
+            Bar {
+                volume: 19.85,
+                ..w.bar
+            },
+            Bar {
+                close: 98.1,
+                ..w.bar
+            },
             Bar { ts: 180, ..full },
             Bar { open: 99.6, ..full },
             Bar {
@@ -170,7 +180,7 @@ mod tests {
             },
             Bar { low: 95.9, ..full },
         ] {
-            assert!(w.reconcile("bitget", 0.01, &mut bad).is_err());
+            assert!(w.verify("bitget", 0.01, bad).is_err());
         }
         Ok(())
     }

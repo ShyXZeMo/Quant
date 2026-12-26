@@ -103,7 +103,9 @@ async function loadSymbols(){
   $("symbol-retry").disabled=true;
   nextCatalogRefresh=Date.now()+30000;
   try {
-  const data=await api("/api/symbols?exchange="+encodeURIComponent(QuantDesk.venue()));
+  const venue=QuantDesk.venue();
+  const data=await api("/api/symbols?exchange="+encodeURIComponent(venue));
+  if(venue!==QuantDesk.venue()||data.exchange!==venue)return;
   if(!Array.isArray(data.symbols)||!data.symbols.length)throw new Error("合约目录暂不可用");
   const symbols=data.symbols.filter(s=>typeof s==="string"&&s.endsWith("_USDT"));
   if(!symbols.length)throw new Error("合约目录为空");
@@ -115,7 +117,7 @@ async function loadSymbols(){
   $("symbol-catalog").replaceChildren(fragment);
   updateDraftAtrPreview();
   if(state.account)renderAccount();
-  $("symbol-retry").hidden=true;
+  $("symbol-retry").hidden=!data.fallback;
   }catch(error){$("symbol-retry").hidden=false;throw error;}
   finally{$("symbol-retry").disabled=false;}
 }

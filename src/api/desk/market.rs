@@ -69,15 +69,16 @@ pub(super) async fn symbols(
 ) -> Api<Json<Value>> {
     let tape = source(&db, &a, &h)?;
     let venue = tape.venue(q.exchange.as_deref())?;
-    let symbols = match &tape {
-        Source::Public if venue == "gate" => quotes::gate_symbols()
-            .await
-            .unwrap_or_else(|_| COMMON.map(String::from).to_vec()),
-        Source::File { archive, .. } => vec![archive.instrument.symbol.clone()],
-        _ => COMMON.map(String::from).to_vec(),
+    let (symbols, fallback) = match &tape {
+        Source::Public => match quotes::prices(&venue).await {
+            Ok(prices) => (prices.into_keys().collect(), false),
+            Err(_) => (COMMON.map(String::from).to_vec(), true),
+        },
+        Source::File { archive, .. } => (vec![archive.instrument.symbol.clone()], false),
+        Source::Sample => (COMMON.map(String::from).to_vec(), false),
     };
     Ok(Json(
-        json!({"symbols":symbols,"exchange":venue,"network":tape.network()}),
+        json!({"symbols":symbols,"exchange":venue,"network":tape.network(),"fallback":fallback}),
     ))
 }
 
@@ -243,8 +244,10 @@ pub(super) async fn prices(
     State(db): State<Store>,
     Extension(a): Extension<Access>,
     h: HeaderMap,
+    Query(q): Query<Request>,
 ) -> Api<Json<Value>> {
     let tape = source(&db, &a, &h)?;
+    let venue = tape.venue(q.exchange.as_deref())?;
     let mut prices = json!({});
     match &tape {
         Source::File { archive, root } => {
@@ -258,7 +261,7 @@ pub(super) async fn prices(
             prices[&archive.instrument.symbol] = json!(bars.last().map(|b| b.close));
         }
         Source::Public => {
-            prices = quotes::gate_prices().await?;
+            prices = json!(quotes::prices(&venue).await?);
         }
         Source::Sample => {
             for sym in COMMON {
@@ -272,7 +275,7 @@ pub(super) async fn prices(
         }
     }
     Ok(Json(
-        json!({"network":tape.network(),"prices":prices,"stale":false}),
+        json!({"network":tape.network(),"exchange":venue,"prices":prices,"stale":false}),
     ))
 }
 
@@ -286,8 +289,20 @@ pub(super) async fn prints(
     let ts = q.ts.context("缺少逐笔时间")?;
     let venue = tape.venue(q.exchange.as_deref())?;
     let symbol = q.symbol(&tape);
-    let data = if matches!(tape, Source::Public) && venue == "gate" {
-        quotes::prints(symbol,ts).await.unwrap_or_else(|_|json!({"symbol":symbol,"exchange":"gate","ts":ts,"rows":[],"complete":false,"message":"Gate 暂未返回这个时间段的市场逐笔。"}))
+    let data = if matches!(tape, Source::Public) {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(18),
+            quotes::prints(&venue, symbol, ts),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_else(|| {
+            json!({
+                "symbol":symbol,"exchange":venue,"ts":ts,"rows":[],"complete":false,
+                "message":"该平台未能提供这段时间的公开成交，请检查行情保留范围或稍后重试。"
+            })
+        })
     } else {
         json!({"symbol":symbol,"exchange":venue,"ts":ts,"rows":[],"complete":false,"message":"该行情源只有 K 线，未记录交易所逐笔成交。"})
     };

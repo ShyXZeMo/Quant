@@ -13,7 +13,7 @@ impl Feed {
             ),
             Venue::Bitget => url
                 .replace("category=USDT-FUTURES", "category=SPOT")
-                .replace("&type=MARKET", ""),
+                .replace("&type=market", ""),
             Venue::Okx => url.replace("-USDT-SWAP&", "-USDT&"),
             Venue::Binance => url.replace(
                 "https://fapi.binance.com/fapi/v1/",

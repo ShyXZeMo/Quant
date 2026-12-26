@@ -120,12 +120,15 @@ fn compare_saved_admissions() -> Result<()> {
 async fn public_signal_clock() -> Result<()> {
     let (s, key) = local_fixture()?;
     let live = Live::load(s, &key)?;
-    let count = std::env::var("QX_PUBLIC_INTERVALS")
+    crate::workbench::layered::verify_public_stream(live, intervals(3)).await
+}
+
+fn intervals(default: i64) -> i64 {
+    std::env::var("QX_PUBLIC_INTERVALS")
         .ok()
         .and_then(|s| s.parse::<i64>().ok())
-        .unwrap_or(3)
-        .clamp(1, 360);
-    crate::workbench::layered::verify_public_stream(live, count).await
+        .unwrap_or(default)
+        .clamp(1, 360)
 }
 
 #[test]
@@ -279,7 +282,7 @@ fn runtime_grid_and_auxiliary_market_are_scoped_to_one_account() -> Result<()> {
 async fn public_minute_clock_with_dual_positions() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let live = synthetic_live(tmp.path(), 60)?;
-    crate::workbench::layered::verify_public_stream(live, 2).await
+    crate::workbench::layered::verify_public_stream(live, intervals(2)).await
 }
 
 #[tokio::test]
@@ -287,5 +290,5 @@ async fn public_minute_clock_with_dual_positions() -> Result<()> {
 async fn public_five_minute_clock_with_dual_positions() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let live = synthetic_live(tmp.path(), 300)?;
-    crate::workbench::layered::verify_public_stream(live, 1).await
+    crate::workbench::layered::verify_public_stream(live, intervals(1)).await
 }
