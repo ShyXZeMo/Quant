@@ -88,35 +88,6 @@ impl Trigger {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn evaluation_never_changes_the_fill_policy() {
-        for (e, count) in [
-            (Evaluation::Trade, 8),
-            (Evaluation::Ms20, 5),
-            (Evaluation::Ms200, 2),
-            (Evaluation::Close, 0),
-        ] {
-            for m in [Matching::Trades, Matching::Bars] {
-                let r = Runtime {
-                    evaluation: e,
-                    matching: m,
-                }
-                .resolve(Evaluation::Close, Matching::Bars);
-                let mut clock = Trigger::default();
-                let n = [0, 0, 19, 20, 55, 199, 200, 220]
-                    .into_iter()
-                    .filter(|&ms| clock.due(r.evaluation, ms))
-                    .count();
-                assert_eq!(n, count);
-                assert_eq!(r.matching, m);
-            }
-        }
-    }
-}
-
 /// Exact transitions between completed mark-price series. Earlier closes
 /// remain visible until the next observation; no later close is backdated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -211,4 +182,33 @@ impl Playback {
 pub struct Ordered {
     pub runtime: Runtime,
     pub until: i64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn evaluation_never_changes_the_fill_policy() {
+        for (e, count) in [
+            (Evaluation::Trade, 8),
+            (Evaluation::Ms20, 5),
+            (Evaluation::Ms200, 2),
+            (Evaluation::Close, 0),
+        ] {
+            for m in [Matching::Trades, Matching::Bars] {
+                let r = Runtime {
+                    evaluation: e,
+                    matching: m,
+                }
+                .resolve(Evaluation::Close, Matching::Bars);
+                let mut clock = Trigger::default();
+                let n = [0, 0, 19, 20, 55, 199, 200, 220]
+                    .into_iter()
+                    .filter(|&ms| clock.due(r.evaluation, ms))
+                    .count();
+                assert_eq!(n, count);
+                assert_eq!(r.matching, m);
+            }
+        }
+    }
 }
