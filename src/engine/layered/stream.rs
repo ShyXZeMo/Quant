@@ -457,7 +457,7 @@ impl Flow {
             ensure!(edge.visible() <= at, "参照信号晚于可见采样");
             steps.extend(self.edge(d, at, edge)?);
         }
-        self.evaluate(d, bar, mark, funding.map(|v| v.0), prev, &mut steps)?;
+        self.evaluate(d, bar, mark, funding.map(|v| v.0), Some(prev), &mut steps)?;
         if steps.is_empty() {
             steps.push(self.step(d, at));
         }
@@ -512,7 +512,7 @@ impl Flow {
         bar: [f64; 4],
         mark: f64,
         settled: Option<f64>,
-        prev: f64,
+        prev: Option<f64>,
         steps: &mut Vec<Step>,
     ) -> Result<()> {
         let [at, quote, ..] = bar;

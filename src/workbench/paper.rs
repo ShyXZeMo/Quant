@@ -193,6 +193,10 @@ impl Task {
         let (run, job) = if self.direct {
             match super::direct::start_job(db, &a, self, &account).await? {
                 (run, Some(job)) => (run, job),
+                (run, None) if run.ordered() => {
+                    return super::dispatch::ordered::execute(db, self, &a, account, run, None)
+                        .await;
+                }
                 (run, None) => return super::layered::execute(db, self, &a, account, run).await,
             }
         } else {
@@ -205,6 +209,9 @@ impl Task {
             job.instrument.exchange == account.exchange && job.instrument.symbol == self.symbol,
             "账户平台或合约与任务不符"
         );
+        if self.follow && run.ordered() && run.requires_prints() {
+            return super::dispatch::ordered::execute(db, self, &a, account, run, Some(job)).await;
+        }
         let name = format!("desk-{}", self.id);
         if account.environment != "paper" {
             return super::connected::run(db, self, &a, account, job, run).await;

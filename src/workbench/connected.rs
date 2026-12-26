@@ -322,6 +322,8 @@ mod tests {
                 rolling_snapshot: false,
                 signal_version: None,
                 signal_source: Default::default(),
+                playback: None,
+                runtime: None,
                 evaluation_ms: None,
                 research_settings: Default::default(),
             };

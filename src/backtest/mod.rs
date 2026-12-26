@@ -2,6 +2,7 @@
 pub mod calibrated;
 pub(crate) mod follow;
 mod history;
+mod ordered;
 use history::Settlements;
 pub use history::{Basis, Sample, basis};
 mod report;
@@ -33,6 +34,9 @@ struct Checkpoint {
 }
 
 fn scope(job: &Job) -> Result<String> {
+    if let Some(ordered) = job.data.ordered {
+        return fingerprint(&("ordered", ordered, job));
+    }
     fingerprint(&(
         job.decision_version()?,
         &job.instrument,
@@ -76,6 +80,10 @@ pub fn run(
     resume: Option<&Path>,
     mut progress: impl FnMut(u64, u64) -> Result<()>,
 ) -> Result<Summary> {
+    if job.data.ordered.is_some() {
+        ensure!(resume.is_none(), "固定逐笔归档使用自己的回放区间");
+        return ordered::run(job, archives, output, progress);
+    }
     if job.strategy.calibrated.is_some() {
         ensure!(resume.is_none(), "固定校准归档不支持增量续算");
         calibrated::validate(job)?;

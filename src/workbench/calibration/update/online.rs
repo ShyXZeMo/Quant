@@ -70,13 +70,22 @@ pub(crate) fn program(r: &Research) -> Result<Compiled> {
     );
     ensure!(
         r.symbol == m.contract
-            && r.sample_seconds == m.interval
-            && feed::capable(&r.exchange, m.interval)
-            && feed::capable(r.signal_exchange(), m.interval),
-        "实时信号要求 {}、{} 秒采样，请核对合约和市场",
-        m.contract,
-        m.interval
+            && feed::capable(&r.exchange, r.sample_seconds)
+            && feed::capable(r.signal_exchange(), r.sample_seconds),
+        "请核对实时合约 {}、行情平台和采样周期",
+        m.contract
     );
+    let runtime = r.execution_clock(&c.plan.strategy);
+    ensure!(
+        r.sample_seconds < 300 || c.recipe.sample_closes || runtime.evaluation.intrabar(),
+        "当前方案只取盘中信号，5 分钟采样时请选择盘中评估"
+    );
+    c.recipe.compile(
+        &c.plan,
+        m.lot_size,
+        m.tick_size,
+        i64::from(r.sample_seconds),
+    )?;
     calibrated::overrides(&mut c.profile, &r.research_settings)?;
     c.profile.validate()?;
     Ok(c)
@@ -130,11 +139,12 @@ impl Live {
     pub async fn prepare(db: &Store, workspace: &str, run: &Research) -> Result<Self> {
         let program = program(run)?;
         let key = run.signal_version.clone().context("未绑定实时信号版本")?;
+        let step = run.sample_seconds;
         let root = home::root(db, workspace)?;
         let signals = calibrated::root(db, workspace);
         tokio::task::spawn_blocking(move || {
             let bundle = Bundle::workspace(&root, &program)?;
-            Self::load(
+            let mut live = Self::load(
                 Source {
                     program,
                     bundle,
@@ -142,9 +152,31 @@ impl Live {
                     cache: root.join("cache"),
                 },
                 &key,
-            )
+            )?;
+            live.retime(step)?;
+            Ok(live)
         })
         .await?
+    }
+    /// An interval override never changes the signed calibration or its cache.
+    /// Fast samples are built fresh from the account's ordered stream.
+    pub(in crate::workbench) fn retime(&mut self, step: u32) -> Result<()> {
+        ensure!(
+            !self.changes.ready && feed::capable(&self.market.venue, step),
+            "实时采样周期无效"
+        );
+        if self.market.interval != step {
+            self.market.interval = step;
+            self.source
+                .program
+                .profile
+                .execution_modules
+                .context
+                .interval = step;
+            self.reset = true;
+            self.state.market = Default::default();
+        }
+        Ok(())
     }
     /// Keep the training index, signed-off recipe and account contract
     /// distinct. Only this task's compiled copy sees venue-specific units.
@@ -175,7 +207,7 @@ impl Live {
             spec.trade_volume = signal.contract_size;
             spec.source_volume = signal.contract_size;
         }
-        if mode == crate::workbench::replay::SignalSource::Account
+        if mode != crate::workbench::replay::SignalSource::Strategy
             && let Some(spec) = self.market.refresh.as_mut()
             && spec.price_venue.is_some()
             && spec.price_venue.as_deref() != Some(signal.exchange.as_str())
@@ -207,7 +239,6 @@ impl Live {
         assign(&mut execution_policy.context, execution);
         Ok(execution_policy)
     }
-    #[cfg(test)]
     pub fn program(&self) -> &Compiled {
         &self.source.program
     }
@@ -253,7 +284,9 @@ impl Live {
             let st = &mut self.state;
             let c = &source.program;
             let begin = if self.changes.ready { last } else { until };
-            feed::auxiliary(&self.market, c, &mut st.market, begin, until, true).await?;
+            feed::Candles::Native
+                .auxiliary(&self.market, c, &mut st.market, begin, until, true)
+                .await?;
             if !self.changes.ready {
                 source.bundle.models(c, &mut st.market, until)?;
                 if until > last {
@@ -358,13 +391,13 @@ impl Clock<'_> {
     }
 
     pub fn mark(&mut self, at: f64, price: f64) -> Result<Vec<Edge>> {
+        let start = self.last();
+        let end = start + self.pipeline.step;
         ensure!(
-            at >= self.last() as f64
-                && at < (self.last() + self.pipeline.step) as f64
-                && price.is_finite()
-                && price > 0.,
-            "盘中标记价越过采样边界"
+            (start as f64..end as f64).contains(&at),
+            "盘中标记价越过采样边界，时间 {at:.3}，应在 [{start}, {end}) 内"
         );
+        ensure!(price.is_finite() && price > 0., "盘中标记价格无效");
         self.state
             .cursor
             .mark(&self.pipeline, at, price, self.changes)?;
@@ -396,6 +429,18 @@ impl Clock<'_> {
         self.first = Some((at, price));
         Ok(self.changes.take())
     }
+    pub fn print(&mut self, at: f64, bar: Bar, due: bool) -> Result<Vec<Edge>> {
+        ensure!(self.opened(), "首笔交易尚未确认");
+        self.state.cursor.print(
+            &self.pipeline,
+            &self.state.market.sources(),
+            at,
+            bar,
+            due,
+            self.changes,
+        )?;
+        Ok(self.changes.take())
+    }
     pub fn opened(&self) -> bool {
         self.first.is_some()
     }
@@ -405,7 +450,13 @@ impl Clock<'_> {
         let cfg = &c.profile.execution_modules.context;
         let step = i64::from(cfg.interval);
         let end = start + step;
-        let (first, open) = self.first.context("采样期间没有收到真实首笔成交")?;
+        let empty = observed.bar.volume == 0. && observed.first == end as f64;
+        let (first, open) = if empty {
+            ensure!(self.first.is_none(), "空窗口含有首价");
+            (observed.first, observed.bar.open)
+        } else {
+            self.first.context("采样期间没有收到真实首笔成交")?
+        };
         if let Some(prices) = self.prices {
             prices.advance(&mut self.state.market, end).await;
         }

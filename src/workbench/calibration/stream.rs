@@ -47,7 +47,7 @@ impl From<&Projection> for Reference {
             entry: Entry {
                 id: s.at,
                 side: a.side,
-                at: a.at as f64,
+                at: a.observed.unwrap_or(a.at as f64),
                 quote: a.price,
                 mark: a.mark,
                 atr: s.frame.atr,
@@ -148,6 +148,31 @@ pub(super) fn scan(
 ) -> Result<()> {
     let index = &data.index;
     let until = index.until;
+    let width = i64::from(index.fallback_interval.unwrap_or(index.interval));
+    ensure!(
+        width >= p.step && width % p.step == 0 && width <= 86400,
+        "历史采样宽度无效"
+    );
+    let slower = if width > p.step {
+        Some(
+            p.config
+                .compile(p.plan, p.management.lot, p.management.tick, width)?,
+        )
+    } else {
+        None
+    };
+    let mask = if data.evaluation.intrabar() || slower.is_some() {
+        super::resample::coverage(data)?
+    } else {
+        vec![]
+    };
+    let mut prints = if data.evaluation.intrabar() {
+        Some(super::resample::prints(data, &mut || tick(0))?)
+    } else {
+        None
+    };
+    let mut pos = 0;
+    let mut trigger = crate::market::policy::Trigger::default();
     let base = &data.path;
     if cursor.last == 0 {
         cursor.prime(p, source.candles, index.start, out)?;
@@ -162,8 +187,8 @@ pub(super) fn scan(
             let [t, c, first, o, h, l, volume] = row;
             let valid = t > previous
                 && t % p.step as f64 == 0.
-                && first >= t - p.step as f64
-                && first < t
+                && first >= t - width as f64
+                && (first < t || first == t && volume == 0. && l == h)
                 && l > 0.
                 && h <= 1e12
                 && l <= c.min(o)
@@ -189,7 +214,15 @@ pub(super) fn scan(
     let begin = bars.upper(start as f64)?;
     let end = bars.upper(until as f64)?;
     ensure!(
-        end > begin && bars.row(end - 1)?[0] == until as f64,
+        end > begin
+            && (bars.row(end - 1)?[0] == until as f64
+                || crate::backtest::calibrated::verified_tail(
+                    &mask,
+                    bars.row(end - 1)?[0] as i64,
+                    until,
+                    p.step,
+                    width
+                )),
         "行情尚未覆盖到要求的收盘时间"
     );
     cursor.mark = marks.known(start as f64)?[1];
@@ -203,9 +236,33 @@ pub(super) fn scan(
     let mut funding = Reader::new(funding, start)?;
     let mut checked = begin;
     for i in begin..end {
-        let row = bars.row(i)?;
-        let [ts, close, first, open, high, low, volume] = row;
+        let mut row = bars.row(i)?;
+        let [ts, close, _, open, high, low, volume] = row;
         let t = ts as i64;
+        let covered = mask.get(((t - index.start) / p.step - 1) as usize) == Some(&1);
+        let p = if !covered {
+            slower.as_ref().unwrap_or(p)
+        } else {
+            p
+        };
+        ensure!(
+            row[2] >= ts - p.step as f64 && t % p.step == 0,
+            "历史开盘早于窗口"
+        );
+        let start_us = (ts - p.step as f64) * 1e6;
+        let mut events = false;
+        if covered && let Some(tape) = &mut prints {
+            if pos < tape.len && tape.row(pos)?[0] < start_us {
+                pos = tape.lower(start_us)?;
+            }
+            if pos < tape.len && tape.row(pos)?[0] < ts * 1e6 {
+                let [stamp, price, _] = tape.row(pos)?;
+                row[2] = stamp / 1e6;
+                row[3] = price;
+                events = true;
+            }
+        }
+        let first = row[2];
         // No trade at a five-minute boundary does not cancel that independent
         // candle close. Settle the intervening observations in clock order.
         while let Some(k) = source.candles.get(five).filter(|k| k[0] < ts) {
@@ -222,6 +279,42 @@ pub(super) fn scan(
             cursor.mark(p, u, y, out)?;
         }
         cursor.opening(p, source, row, out)?;
+        if events && let Some(tape) = &mut prints {
+            // A genuinely empty preceding bucket contains no opening.
+            // Advance only the watermark, never an indicator or admission.
+            cursor.last = cursor.last.max(t - p.step);
+            let mut growing: Option<Bar> = None;
+            while pos < tape.len {
+                let [stamp, price, units] = tape.row(pos)?;
+                if stamp >= ts * 1e6 {
+                    break;
+                }
+                let at = stamp / 1e6;
+                while let Some([u, v]) = funding.through(at)? {
+                    cursor.fund(p, u, v);
+                }
+                while let Some([u, y]) = marks.through(at)? {
+                    cursor.mark(p, u, y, out)?;
+                }
+                let print = Bar {
+                    ts: at as i64,
+                    open: price,
+                    low: price,
+                    high: price,
+                    close: price,
+                    volume: units,
+                    ..Default::default()
+                };
+                if let Some(b) = &mut growing {
+                    b.extend(print);
+                } else {
+                    growing = Some(print);
+                }
+                let due = trigger.due(data.evaluation, stamp as i64 / 1000);
+                cursor.print(p, source, at, growing.unwrap(), due, out)?;
+                pos += 1;
+            }
+        }
         while let Some([u, v]) = funding.through(ts)? {
             cursor.fund(p, u, v);
         }
@@ -245,6 +338,20 @@ pub(super) fn scan(
             tick((i + 1 - checked) as u64)?;
             checked = i + 1;
         }
+    }
+    if cursor.last < until {
+        // No final trade: close independent clocks without inventing a print,
+        // a first price, a fill or an extra observation for the learner.
+        while let Some([u, v]) = funding.through(until as f64)? {
+            cursor.fund(p, u, v);
+        }
+        while let Some([u, y]) = marks.through(until as f64)? {
+            cursor.mark(p, u, y, out)?;
+        }
+        if let Some(k) = source.candles.get(five).filter(|k| k[0] == until as f64) {
+            cursor.commit(p, *k, out)?;
+        }
+        cursor.last = until;
     }
     cursor.refresh(p, source, until)?;
     tick((end - checked) as u64)

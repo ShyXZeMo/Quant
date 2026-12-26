@@ -55,7 +55,7 @@ async fn execute(store: &Store, lease: &Lease) -> Result<Summary> {
         Some(job) => job,
         None => load_snapshot(lease.path(store), lease.snapshot_sha256.clone()).await?,
     };
-    let root = if job.strategy.calibrated.is_some() {
+    let root = if job.strategy.calibrated.is_some() || job.data.ordered.is_some() {
         crate::workbench::calibrated::root(store, &lease.workspace)
     } else {
         store.archive_root(&lease.workspace, job.data.archive.as_deref())?

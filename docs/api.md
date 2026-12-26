@@ -81,7 +81,7 @@
 | GET /accounts | 当前工作区的账户和 runner_online。owner_confirmation 表示当前所有者可核对实盘任务，不代表已授权。live_enabled 是旧部署标记，不作为启动依据。密钥和凭据引用不返回 |
 | POST /accounts/save | label、exchange、environment。编辑须带 id、revision。外部凭据只接受对应环境的 credentials 对象，包含 key、secret 和平台要求的 passphrase |
 | POST /accounts/remove、/accounts/verify | id、revision。核验会调用外部账户接口 |
-| POST /runner/preview | 传 strategy_id、revision、symbol、sample_seconds、source（public 或 sample），可选 evaluation_ms（20 或 200，仅用于公开盘中策略），读取已保存策略的参数，不读取私有账户。精细撮合使用 `source=public` 和策略绑定的合约、采样。可运行时结果含 `realtime=true`，服务器绑定信号版本，客户端无法指定历史信号序列 |
+| POST /runner/preview | 传 strategy_id、revision、symbol、sample_seconds、source（public 或 sample），可传 signal_source 和 runtime，读取已保存策略的参数，不读取私有账户。精细分仓使用 `source=public` 和策略绑定的合约。可运行时结果含 `realtime=true`，服务器绑定信号版本，客户端无法指定历史信号序列 |
 | GET /runner/limits | 按 `exchange` 和 `symbol` 查询主网公开的合约杠杆范围。返回 `exchange`、`symbol` 和 `limits`（整数 `min`、`max`）。`limits=null` 表示没有统一公开范围，须按账户档位核验。该接口不读取私有账户 |
 | POST /runner/prepare | 从报告启动传 job_id，直接运行传 direct 对象（字段同 preview），另传 targets。每户传 account_id、revision，可加 initial_usdt、leverage、max_notional_usdt、fixed_notional_usdt。返回每户的 job_id。直接启动的编号以 direct- 开头，绑定账户版本，使用该编号启动时必须传对应账户和 follow=true。按报告准备交易所账户时，缺省预算采用 result.strategy_capital 所指的原策略资金。本地固定回放沿用报告的 result.capital。交易所账户逐户检查可用余额，主网还检查最终杠杆，有一户超限时整批不创建。本步不启动交易 |
 | POST /runner/review | 所有者核对交易所任务时提交 inspect_settings=true 和 targets，每项为 account_id、revision、job_id、follow。返回 180 秒内一次有效的 review_id，绑定当前登录会话和完整目标列表，此时没有交易任务 |
@@ -107,6 +107,23 @@
 普通 `/backtest` 和旧的 `rolling_snapshot` 请求都不会开启持续更新。自动任务使用提交时的策略和参数快照。每个工作区最多开启 32 个。动态报告不提供可交易的归档编号。需要导出或引用固定报告时，传 `{"id":"首轮编号","action":"save"}`，再用返回值查询 `/job/status`。尚无新增行情时返回首轮编号。移除首轮记录之前要暂停续算。
 
 **图表订阅** 通过带 `X-Quant-Workspace`、`X-Quant-Tape` 的 GET 获取 `text/event-stream`。事件字段为 `symbol`、`exchange`、`source`、`interval`、`step`、`as_of`、`forming`、`mode` 和 `bar`。时间为 UTC 秒，`bar.ts` 是图表开盘时间。`mode` 取 `ws`、`rest` 或 `sample`。收到同一开盘时间的更新应覆盖末根。事件流不保证逐笔送达，重连或换周期时从 `/terminal/candles` 补读已收盘部分，不能用最后一次推送代替确认值。连接定期断开以重新检查会话。
+
+### 行情与执行设置
+
+直接运行和历史研究都接收 `sample_seconds`（1、5、10、30、60、300）及 `runtime`。以下字段可放在回测或直接运行请求内。
+
+```json
+{
+  "signal_source": "gate",
+  "sample_seconds": 10,
+  "runtime": { "evaluation": "200ms", "matching": "trades" }
+}
+```
+
+- `signal_source` 可取 `gate`、`bitget`、`okx`、`binance`。实时缺省为 `account`，按执行账户取信号。使用模型原始市场时可传 `strategy`。回测指定交易所时，若有 `exchange` 必须一致。省略时沿用所选历史源，精细分仓使用工作区归档。普通策略可传工作区的 `trade_archive` 标识，不能同时指定 `signal_source`。
+- `runtime.evaluation` 可取 `trade`、`20ms`、`200ms`、`close`、`auto`。旧启动请求的 `evaluation_ms` 仍可用，不能和显式频率并用。原本只按主周期收盘入场的策略仍遵守原确认条件。
+- `runtime.matching` 可取 `trades`、`bars`、`auto`。只影响历史和本地模拟。交易所账户使用实际回执。示例模拟只支持收盘和 K 线。
+- 新报告的 `playback` 包含 `requested_seconds`、`effective_seconds`、`coverage_seconds`、`covered_windows`、`total_windows`、`runtime` 和 `estimated`。如有 `marks`，其 `five_until` 和 `minute_until` 分别表示使用 5 分钟和 1 分钟收盘标记价的区段结束时间（UTC 秒）。缺少逐笔时仅按实际可用收盘评估。旧版固定指令快照按原始参数读取。
 
 **本地模拟示例**。先读取策略库的当前 revision。以下示例假设内置策略库尚未修改，所有行情请求都带 `X-Quant-Tape: sample`。向 `POST /api/desk/backtest` 提交
 

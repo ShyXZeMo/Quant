@@ -4,7 +4,7 @@ use super::{Context, Duration, Instrument, Print, Result, ensure, ticks::Stream,
 use crate::{exchange::venue::Venue, workbench::quotes};
 use serde_json::Value;
 
-pub(super) struct Markets {
+pub(in crate::workbench) struct Markets {
     pub execution: Stream,
     pub signal: Option<Stream>,
 }
@@ -30,7 +30,7 @@ impl Markets {
     }
     pub async fn align(&mut self, start: i64, step: i64) -> Result<(f64, f64, f64)> {
         let wait = (start * 1000 - super::now_ms()).max(0);
-        let timeout_ms = (wait + step * 1000 - 500) as u64;
+        let timeout_ms = (wait + (step * 1000 - 500).max(3500)) as u64;
         let (p, s) = timeout(Duration::from_millis(timeout_ms), async {
             tokio::try_join!(self.execution.align(start), async {
                 if let Some(s) = &mut self.signal {
@@ -106,7 +106,13 @@ pub(super) async fn historical_close(inst: &Instrument, end: i64) -> Result<f64>
     let hi = end * 1000;
     let lo = hi - 10000;
     match v {
-        Venue::Gate => Ok(quotes::closed(inst, 10, end - 10).await?.close),
+        Venue::Gate if end % 10 == 0 => Ok(quotes::closed(inst, 10, end - 10).await?.close),
+        Venue::Gate => {
+            let window =
+                crate::exchange::public::history::Window::new(v, &inst.symbol, end - 5, 5)?;
+            let bytes = quotes::window(window.url(), end).await?;
+            window.confirmed_close(&bytes)
+        }
         Venue::Okx => {
             let rows = quotes::historical(inst, 1, end - 10, end).await?;
             Ok(rows

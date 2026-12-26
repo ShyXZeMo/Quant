@@ -7,6 +7,18 @@ const QuantBasis = (()=>{
   const selector=get("strategy"), reports=get("profile"), symbol=get("symbol");
   const platform=get("platform"), days=get("days"), create=get("create");
   let model, initial, onChange;
+  const execution=QuantExecution.controls("batch");
+  const useSample=p=>get("mode").value==="paper"&&!p?.projection&&QuantDesk.selected()==="sample";
+  function defaults(saved){
+    const p=profile();
+    execution.reset(p,saved,saved?.source==="sample"||!saved&&useSample(p)?"sample":undefined);
+  }
+  function runtime(p){
+    const choices=[["account","跟随执行账户"],...QuantExecution.venues];
+    if(useSample(p))choices.unshift(["sample","示例行情"]);
+    if(p?.projection)choices.push(["strategy","模型原始行情 · "+QuantDesk.platform(p.projection.context.venue)]);
+    execution.draw(choices,get("mode").value!=="paper");
+  }
   const profile=()=>model.profiles.find(p=>p.id===selector.value);
   const stamp=t=>new Date(t*1000).toISOString().slice(0,16);
   function populate(id,preferCurrent=false){
@@ -37,13 +49,7 @@ const QuantBasis = (()=>{
     // Remote retries get a new task. Let edits to the saved strategy take
     // effect, leaving the old snapshot available for explicit selection.
     const retry=r?.direct&&m.task?.remote&&m.task.state==="failed"&&m.task.job_id===jobId;
-    if(retry){
-      get("signal").value=r.result?.signal_source||"account";
-      for(const [key,value] of [["sample",r.sample_seconds],["evaluation",r.evaluation_ms]]){
-        const input=get(key);
-        if(Array.from(input.options).some(o=>o.value===String(value)))input.value=String(value);
-      }
-    }
+    defaults(retry?r:null);
     populate(jobId,retry);
   }
   function describe(row,preview){
@@ -51,15 +57,8 @@ const QuantBasis = (()=>{
     const direct=reports.value==="direct",resume=!direct&&!!row?.direct;
     const fresh=reports.value===""&&!!p;
     const precise=direct&&p?.projection?.context;
-    get("sample-row").hidden=!direct;
-    const step=get("sample");
-    if(precise){step.dataset.fixed="true";step.value=String(precise.interval);}
-    else if(step.dataset.fixed){delete step.dataset.fixed;step.value="60";}
-    step.disabled=!!precise;
-    step.querySelector('[value="10"]').textContent=precise?"10 秒 · 逐笔":"10 秒 · Gate";
-    get("signal-row").hidden=!precise;
-    if(precise)get("signal").options[1].textContent="策略原始行情 · "+QuantDesk.platform(precise.venue);
-    get("evaluation-row").hidden=!direct||!preview?.evaluation_ms;
+    get("clock").hidden=!direct;
+    if(direct)runtime(p);
     get("follow-row").hidden=direct||resume||fresh||get("mode").value!=="paper";
     get("links").hidden=direct||resume;
     create.hidden=!fresh;
@@ -78,9 +77,15 @@ const QuantBasis = (()=>{
     if(row&&!direct&&!resume&&!row.matches_current){
       get("description").textContent+=" · 历史快照";
     }
-    if(direct)get("description").textContent=(get("mode").value!=="paper"||QuantDesk.selected()!=="sample"?"公开行情":"示例行情")+" · 从启动时刻跟随各账户平台的新行情";
-    if(precise)get("description").textContent=[get("signal").value==="account"?"按各账户平台取价":"原始信号 · "+QuantDesk.platform(precise.venue),p.rules.hedge?"双向共享预算":"单向持仓",precise.interval+" 秒实时信号",get("mode").value==="paper"?"逐笔模拟成交":"以交易所回执结算"].join(" · ");
-    if(direct&&preview?.evaluation_ms)get("description").textContent+=get("evaluation").value==="20"?" · 高频仅在有新成交时评估，历史 K 线无法复现逐笔信号":" · 有新成交时评估";
+    if(direct){
+      const clock=execution.read(),region=execution.signal.value;
+      const market=region==="account"?"公开行情 · 跟随账户":region==="sample"?"示例行情":
+        region==="strategy"?"原始信号 · "+QuantDesk.platform(precise.venue):"信号 · "+QuantDesk.platform(region);
+      const title=clock.evaluation==="close"?"采样收盘评估":clock.evaluation==="trade"?"每笔行情评估":"新成交最快每 "+QuantExecution.evaluation[clock.evaluation]+"评估";
+      const mode=get("mode").value!=="paper"?"交易所回执":clock.matching==="trades"?"逐笔模拟成交":"K 线模拟成交";
+      const timing=preview?.timing==="close"&&clock.evaluation!=="close"?"入场仍按策略收盘确认":"";
+      get("description").textContent=[market,p?.rules?.hedge?"双向共享预算":"",title,mode,timing].filter(Boolean).join(" · ");
+    }
     if(resume)get("description").textContent=row.symbol+" · "+QuantDesk.platform(row.exchange)+" · 沿用原任务参数";
     if(fresh){
       const step=archive?.interval_secs||60;
@@ -106,24 +111,20 @@ const QuantBasis = (()=>{
       revision:state.profiles.revision,...period(Number(days.value),QuantDesk.archive()?.interval_secs||60)};
   }
   async function recent(job){
-    const {exchange,symbol,source,profile,research_settings,sample_seconds}=job;
+    const {exchange,symbol,source,profile,research_settings,sample_seconds,runtime}=job;
     if(source!==QuantDesk.selected())throw Error("请先切换为该报告的行情源。");
     // The saved library may have changed since the account started. Always
     // replay its immutable profile and account overrides, never the active tab.
-    return QuantDesk.read("backtest",{exchange,symbol,profile,research_settings,...period(1,sample_seconds)});
+    return QuantDesk.read("backtest",{exchange,symbol,profile,research_settings,runtime,...period(1,sample_seconds)});
   }
   function direct(){
-    const m=profile()?.projection?.context;
-    if(m)return {strategy_id:selector.value,revision:state.profiles.revision,symbol:m.contract,
-      sample_seconds:m.interval,source:"public",signal_source:get("signal").value};
+    const selected=execution.signal.value;
     return {strategy_id:selector.value,revision:state.profiles.revision,symbol:symbol.value,
-      evaluation_ms:Number(get("evaluation").value),
-      sample_seconds:Number(get("sample").value),source:get("mode").value==="paper"&&QuantDesk.selected()==="sample"?"sample":"public"};
+      source:selected==="sample"?"sample":"public",signal_source:selected==="sample"?"account":selected,
+      sample_seconds:Number(execution.sample.value),runtime:execution.read()};
   }
-  selector.onchange=()=>{get("signal").value="account";populate();};
-  get("signal").onchange=()=>onChange();
-  get("sample").onchange=()=>onChange();
-  get("evaluation").onchange=()=>onChange();
+  selector.onchange=()=>{defaults();populate();};
+  for(const id of ["signal","sample","evaluation","matching"])get(id).onchange=()=>onChange(true);
   reports.onchange=()=>onChange();
   symbol.oninput=()=>{symbol.value=symbol.value.toUpperCase();link();};
   symbol.onchange=()=>{if(reports.value==="direct")onChange();};

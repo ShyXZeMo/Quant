@@ -132,6 +132,9 @@ impl Management {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct Admission {
     pub pulse: Impulse,
+    /// Exact formation time. Older confirmed admissions use whole seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed: Option<f64>,
     pub side: i8,
     pub at: i64,
     pub price: f64,

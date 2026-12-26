@@ -5,19 +5,17 @@
 const StrategyComponents=(()=>{
   const cadence=[["monthly","每月"],["daily","每日"],["latest","最新已收盘"]];
   const clock=w=>cadence.find(item=>item[0]===(w?.cadence||"monthly"))?.[1]||"";
-  const windowConfig=()=>({cadence:"monthly",months:6,minimum:50});
-  const fit=()=>({window:windowConfig(),penalty:1});
-  const direction=()=>({fit:fit(),warmup_months:1,horizons_hours:[1,6],max_delay_secs:300,max_open_delay_secs:60,discard_month_crossings:false});
+  const {direction,windowConfig,confirmation,ladder,recovery,price}=ModuleTemplates.defaults;
   const date=t=>t?new Date(t*1000).toISOString().slice(0,16).replace("T"," "):"尚无样本";
   const sources=()=>state.profiles?.component_sources||[];
   const names={direction:"方向校准",basis:"跨合约基差",price:"价格评分",recovery:"持仓恢复"};
   const first={integer:true,min:1},positive={min:0},whole={integer:true,min:0};
   const slots={};
-  let c={},p=null,ui,editable=false,layout="";
+  let c={},p=null,inactive=null,ui,editable=false,layout="";
   function signature(){
     if(!editable||!factorEdit)return "";
     const m=factorEdit;
-    return JSON.stringify([modulesOn(),m.hedge,m.risk.trailing,!!m.execution?.lots,!!m.execution?.setup,
+    return JSON.stringify([modulesOn(),m.hedge,m.contract,modulesOn()&&$("stage-sharing").value,m.risk.trailing,!!m.execution?.lots,!!m.execution?.setup,
       m.indicator_library.map(d=>[d.id,d.name])]);
   }
   function slot(key,step,risk){
@@ -26,6 +24,7 @@ const StrategyComponents=(()=>{
       host.id="cmp-stage-"+key;
       if(risk)host.dataset.riskPage=risk;
       if(key==="reuse")$("strategy-step-1").parentElement.querySelector(".strategy-stage-head").before(host);
+      else if(key==="position")$("sizing-constraints").after(host);
       else $("strategy-step-"+step).append(host);
       slots[key]=host;
     }
@@ -36,13 +35,13 @@ const StrategyComponents=(()=>{
     c=structuredClone(profile?.components||{});
     c.screen??={};c.screen.rules??=[];
     c.sizing??=[];c.protection??=[];c.memory??=[];
-    p=structuredClone(profile?.projection||null);
+    p=structuredClone(profile?.projection||null);inactive=null;
     ui=ComponentFields.create(()=>{
       state.dirty=true;
       if(factorEdit){renderRules();scheduleRuleFeed();}
       render();a3Message("");formControls();
     });
-    slot("reuse",1);slot("data",1);slot("market",2);slot("entry",3);
+    slot("reuse",1);slot("position",4);slot("data",1);slot("market",2);slot("entry",3);
     for(const key of ["size","allocation","stop","take","exit","performance"])slot(key,4,key);
     slot("cost",5);slot("verify",5);
     render();
@@ -63,13 +62,13 @@ const StrategyComponents=(()=>{
   }
   function issue(){
     if(!editable)return null;
-    if(p&&modulesOn())return "精细撮合使用自己的成交假设，请先切回基础执行或关闭精细撮合。";
+    if(p&&modulesOn())return "精细分仓使用自己的成交假设，请先切回基础执行或关闭精细分仓。";
     if(p&&!sources().some(s=>s.id===p.dataset))return "本工作区尚未启用所选的行情数据源。";
-    if(p&&factorEdit&&(p.context.contract!==factorEdit.contract||!factorEdit.first))return "精细撮合需要同一合约和每周期首个信号。";
-    if(p&&factorEdit&&(factorEdit.execution||(factorEdit.confirm_samples??1)!==1))return "精细撮合只接受单次采样确认，请先移除基础执行的额外确认与分仓设置。";
+    if(p&&factorEdit&&(p.context.contract!==factorEdit.contract||!factorEdit.first))return "精细分仓需要同一合约和每周期首个信号。";
+    if(p&&factorEdit&&(factorEdit.execution||(factorEdit.confirm_samples??1)!==1))return "精细分仓只接受单次采样确认，请先移除基础执行的额外确认与分仓设置。";
     if(p&&factorEdit&&factorEdit.timing==="close"&&!p.sample_closes)return "收盘型策略请启用主周期收盘评估。";
     if(p&&factorEdit?.risk?.wick?.trim()&&factorEdit.risk.wick.trim()!=="0")return "请在数据输入中将异常影线条件设为 0，或改用常规撮合。";
-    if(!p&&c.price?.kind==="ensemble")return "价格组合需要精细撮合数据源。可在仓位预算切换为滚动评分。";
+    if(!p&&c.price?.kind==="ensemble")return "价格组合需要精细分仓数据源。可在仓位预算切换为滚动评分。";
     if(c.screen.basis&&!c.screen.reference)return "基差校准需要参照合约。";
     if(c.screen.reference&&c.screen.reference===($("paper-symbol").value||factorEdit?.contract))return "参照合约须与交易合约不同。";
     return ComponentLibrary.missing(c,p);
@@ -120,7 +119,7 @@ const StrategyComponents=(()=>{
     if(p){
       const live=realtime();
       const mode=node("div","cmp-metric");
-      mode.append(node("small",null,"信号与撮合"),node("strong",null,live.enabled?"实时 · "+live.context.interval+" 秒":"历史归档"),
+      mode.append(node("small",null,"模型行情"),node("strong",null,live.enabled?"归档采样 · "+live.context.interval+" 秒":"历史归档"),
         node("small",null,live.enabled?"回测 / 模拟 / 实盘":"仅回测"));
       cells.append(mode);
     }
@@ -146,16 +145,36 @@ const StrategyComponents=(()=>{
     if(!m||matches.some(v=>v.lot_size!==m.lot_size||v.tick_size!==m.tick_size))return source;
     return {...source,lot_size:m.lot_size,tick_size:m.tick_size};
   }
+  const compatibleSources=()=>sources().filter(s=>s.symbol===(factorEdit||state.draft?.rules)?.contract);
+  function setPrecision(on){
+    if(!on){
+      inactive=p;p=null;
+      return;
+    }
+    const compatible=compatibleSources();
+    if(!compatible.length||modulesOn())throw Error("请先选择有逐笔行情的合约并切回基础执行。");
+    const base=factorEdit||state.draft.rules;
+    p=inactive&&compatible.some(s=>s.id===inactive.dataset)?inactive:
+      ComponentExecution.create(instrumentSource(compatible[0]),base);
+    p.context.leverage=base.leverage;
+  }
+  function switchPrecision(on){
+    setPrecision(on);ui.refresh(on?"binding":"");
+  }
+  function leverage(value){
+    if(p)p.context.leverage=value;
+    if(factorEdit)factorEdit.leverage=value;
+  }
   function binding(){
     const {panel,grid,choice,note,refresh}=ui;
     const list=sources(),source=list.find(s=>s.id===p?.dataset);
     if(!list.length&&!p)return;
     const base=state.draft?.rules;
     if(!p&&(!base||modulesOn()))return;
-    const compatible=list.filter(s=>s.symbol===(factorEdit||base)?.contract);
+    const compatible=compatibleSources();
     const rename=s=>[s.id,QuantDesk.platform(s.venue),s.symbol,s.interval+" 秒"].join(" · ");
     if(!p&&!compatible.length)return;
-    slots.data.append(panel("binding","精细撮合数据源",source?rename(source):"使用本工作区的原始行情和价格模型",()=>[
+    slots.data.append(panel("binding","精细分仓数据源",source?rename(source):"使用本工作区的原始行情和价格模型",()=>[
       grid(choice(p,"dataset","历史行情与模型",compatible.map(s=>[s.id,rename(s)]),id=>{
         const selected=instrumentSource(list.find(s=>s.id===id));
         const grid=selected.lot_size&&selected.tick_size?{lot_size:selected.lot_size,tick_size:selected.tick_size}:{};
@@ -164,7 +183,7 @@ const StrategyComponents=(()=>{
         refresh("binding");
       })),
       source?note(date(source.start)+" 至 "+date(source.until)+" UTC · 信号按策略自动生成"):note("数据源不可用",true)
-    ],!!p,on=>{p=on?ComponentExecution.create(instrumentSource(compatible[0]),factorEdit||base):null;}));
+    ],!!p,setPrecision));
   }
   function render(){
     layout=signature();
@@ -184,9 +203,10 @@ const StrategyComponents=(()=>{
     binding();
     if(factorEdit){
       SignalLayers.render(ui,slots,factorEdit);
+      RiskComponents.position(ui,slots.position,factorEdit,!!p);
       if(!p)RiskComponents.render(ui,slots,factorEdit);
     }
-    const reference=()=>source?.reference||(($("paper-symbol").value||state.draft?.rules?.contract)==="BTC_USDT"?"ETH_USDT":"BTC_USDT");
+    const reference=()=>ModuleTemplates.defaults.reference(factorEdit?.contract||$("paper-symbol").value,source);
     component(market,"reference-market","参照行情",s.reference||"比较交易合约与参照合约的涨跌幅",s,"reference",reference,()=>[
       grid(input(s,"reference","参照合约",{text:true,help:"合约代码"})),note("读取已收盘的参照涨跌幅与相对收益。")
     ]);
@@ -202,14 +222,15 @@ const StrategyComponents=(()=>{
     if(s.basis){inputs.push("percentile");measures.push("percentile");}
     if(s.reference)inputs.push("reference_return","relative_return");
     if(c.price)measures.push("score");
+    if(p)ComponentExecution.render(ui,slots,p,source,measures);
     entry.append(panel("routing","信号调整与回踩",s.rules.length?s.rules.length+" 条规则":"按条件放行、反向或等待价格回踩",()=>[
       ruleBlock("screen","入场规则",s.rules,[...inputs,...signals],signals)]));
     component(entry,"confirmation","异常波动确认",c.confirmation?"最长 "+c.confirmation.timeout+" 秒":"突破、成交量与回落条件",c,"confirmation",
-      ()=>({timeout:300,range_multiple:2,growth:1,volume_multiple:2,impulse_atr:1,retreat_atr:0.25,hold_secs:30,max_basis:0.02,lanes:1}),
+      confirmation,
       v=>[fields(v,[["range_multiple","振幅倍数",positive],["volume_multiple","量能倍数",positive],["growth","波动增幅",positive],
         ["impulse_atr","确认距离 · ATR",positive],["retreat_atr","回落距离 · ATR",positive],["max_basis","基差上限 · %",{scale:100,min:0,max:100}],
         ["timeout","等待上限 · 秒",first],["hold_secs","持续时间 · 秒",whole],...(p?[["lanes","并行观察数",{...first,max:16}]]:[])])]);
-    component(size,"price",names.price,c.price?.kind==="ensemble"?"本机组合 · 按生效日选用":"用历史价格变化估计入场质量",c,"price",()=>({kind:"rolling",calibration:direction()}),v=>{
+    component(size,"price",names.price,c.price?.kind==="ensemble"?"本机组合 · 按生效日选用":"用历史价格变化估计入场质量",c,"price",price,v=>{
       const modes=[["rolling","滚动评分"]];
       if(source?.prices||v.kind==="ensemble")modes.push(["ensemble","线性与树模型组合"]);
       const line=choice(v,"kind","评分方式",modes,k=>{
@@ -224,14 +245,14 @@ const StrategyComponents=(()=>{
       ruleBlock("size","开仓占比",c.sizing,["side","price","mark","atr","reversed",...measures],["fraction","net_bps"]),
       note("fraction 取 0 至 1，默认保留全部。net_bps 为净收益目标，0 表示不启用。")
     ]));
-    component(slots.take,"ladder","分级减仓","用推进保护档动作逐步释放仓位",c,"ladder",()=>({levels:[[0,0.5]],buffer:0.1,budget:0.1}),d=>{
+    component(slots.take,"ladder","分级减仓","用推进保护档动作逐步释放仓位",c,"ladder",ladder,d=>{
       const rows=d.levels.map((level,i)=>grid(input(level,0,"第 "+(i+1)+" 档收益"),input(level,1,"累计减仓 · %",percent),
         d.levels.length>1&&button("移除档位",()=>{d.levels.splice(i,1);refresh();},"cmp-delete")));
       return [fields(d,[["buffer","缓冲"],["budget","预算",positive]]),...rows,
         d.levels.length<16&&button("＋ 添加档位",()=>{const [x,y]=d.levels.at(-1);d.levels.push([x+1,(1+y)/2]);refresh();})];
     });
     component(exit,"recovery",names.recovery,c.recovery?clock(c.recovery.fit.window)+" · "+c.recovery.fit.window.months+" 个月":"用已结束持仓学习恢复概率",c,"recovery",
-      ()=>({fit:fit(),threshold:1,min_secs:600}),risk=>[
+      recovery,risk=>[
         windowFields(risk.fit.window,risk.fit),grid(input(risk,"threshold","浮亏观察线 · %",positive),input(risk,"min_secs","最短持仓 · 秒",whole)),
         note("在检查点读取 failure。持仓结束前，其结果不会用于校准。"),
         p&&panel("cohort","独立训练规则","可用另一组入场条件构建对照样本",()=>[
@@ -243,7 +264,6 @@ const StrategyComponents=(()=>{
     exit.append(panel("protection","持仓保护规则",c.protection.length?c.protection.length+" 条规则":"按净收益、持仓时间或模型估计减仓和平仓",()=>[
       memory(c),ruleBlock("protection","保护动作",c.protection,[...path,...(c.memory||[])],["close","reduce",...(c.ladder?["advance"]:[]),...(c.memory||[])])
     ]));
-    if(p)ComponentExecution.render(ui,slots,p,c,source,measures,factorEdit);
     ComponentLibrary.index(slots.reuse,c,p);
     metadata(state.profiles?.component_status?.[state.draft?.id],slots.verify);
     sync();
@@ -277,5 +297,6 @@ const StrategyComponents=(()=>{
     const enabled=checked?.realtime??source?.realtime??false;
     return {enabled,context:p.context,reason:enabled?"":checked?.realtime_block||"此数据源缺少实时采样。请选择支持增量行情的数据源。"};
   }
-  return {load,apply,sync,validate,status,issue,reuse,precise:()=>!!p,realtime};
+  return {load,apply,sync,validate,status,issue,reuse,precise:()=>!!p,realtime,
+    canMatch:()=>compatibleSources().length>0,switchPrecision,leverage};
 })();

@@ -1,7 +1,7 @@
 "use strict";
 
-// Copy a stage by value. Neither the source strategy nor an account is
-// changed. Data bindings and execution assumptions require a separate choice.
+// Apply a single module to a detached proposal. Preview, dependency checks
+// and commit share one implementation. No template identifier is persisted.
 const ComponentLibrary=(()=>{
   const steps=[
     ["reference","行情 · 参照合约","reference-market"],
@@ -23,10 +23,13 @@ const ComponentLibrary=(()=>{
   }
   const runtime={
     signalClock:{title:"信号 · 实时参照与退出",target:"reference",keys:["reference","sample_closes","max_open_delay_secs","price_buffer_bps","extension","training_rules"]},
-    matching:{title:"撮合 · 分仓与净收益保护",target:"costs",keys:["allocation","risk","protection","costs","entry_rules","pullback_rules"]},
+    matching:{title:"撮合 · 分仓与净收益保护",target:"limits",keys:["allocation","risk","protection","costs","entry_rules","pullback_rules"]},
+    fineStop:{title:"止损 · 波动范围与余量",target:"distance",keys:["risk"]},
+    fineTake:{title:"止盈 · 分仓净收益保护",target:"net-target",keys:["protection"]},
+    fineCosts:{title:"回测 · 逐笔成交与成本",target:"cost",keys:["costs"]},
     execution:{title:"撮合 · 数据源与执行参数",target:"costs"}
   };
-  const caption=key=>runtime[key]?.title||steps.find(([k])=>k===key)?.[1]||"精细撮合";
+  const caption=key=>runtime[key]?.title||steps.find(([k])=>k===key)?.[1]||"精细分仓";
   function copyRuntime(stage,source,current){
     const preset=source.projection;
     if(stage==="execution")return {...structuredClone(preset),auto_update:false};
@@ -35,7 +38,7 @@ const ComponentLibrary=(()=>{
     let result=structuredClone(current);
     if(!result){
       const dataset=state.profiles.component_sources?.find(v=>v.id===preset.dataset);
-      if(!dataset)throw Error("当前工作区没有来源策略的数据源。");
+      if(!dataset)throw Error("当前工作区没有匹配的逐笔数据源。");
       result=ComponentExecution.create({...dataset,lot_size:m.lot_size,tick_size:m.tick_size},factorEdit);
     }
     const own=result.context;
@@ -93,11 +96,11 @@ const ComponentLibrary=(()=>{
       seen.add(key);
       const explicit=chosen.has(key);
       if(!runtime[key]){
-        if(!configured(draft,key))throw Error("来源缺少"+caption(key)+"。");
+        if(!configured(draft,key))throw Error("模块缺少"+caption(key)+"。");
         const value=owner(draft,key)[key];
         if(!explicit&&configured(next,key)){
           if(!RecipeLibrary.same(owner(next,key)[key],value))
-            throw Error("当前「"+caption(key)+"」与来源不同。请先单独复用该组件，或保留原配置。");
+            throw Error("当前「"+caption(key)+"」与模板不同。请先单独应用该组件，或保留原配置。");
           // An existing recovery model retains its own sample selection.
           if(key==="recovery")return;
         }else{
@@ -135,137 +138,126 @@ const ComponentLibrary=(()=>{
     }catch(e){
       return e.message||"无法读取策略核对结果，请重试。";
     }finally{
-      button.disabled=false;button.textContent="复制到草稿";
+      button.disabled=false;button.textContent="应用到草稿";
     }
+  }
+  function items(view,p){
+    const modules=new Map();
+    function add(item){
+      const id=item.stage;
+      const title=id.startsWith("part-")?RecipeLibrary.names[id.slice(5)]:id==="all"?"组合 · 全部已启用组件":caption(id);
+      if(!modules.has(id))modules.set(id,{title,items:[]});
+      modules.get(id).items.push(item);
+    }
+    if(view==="standard"){
+      const source=state.profiles.component_sources?.find(v=>v.id===p?.dataset);
+      ModuleTemplates.standard(factorEdit,p,source).forEach(add);
+    }else{
+      // Local variants are available only on the explicit second tab.
+      for(const profile of profileChoices(state.profiles)){
+        if(!state.isNew&&profile.id===state.draft?.id)continue;
+        const components=steps.filter(([key])=>configured(profile.components,key));
+        for(const [stage] of components)add({stage,profile});
+        if(components.length>1)add({stage:"all",profile});
+        if(!factorEdit)continue;
+        if(!modulesOn()&&profile.projection?.context.contract===factorEdit.contract){
+          for(const stage of ["signalClock","matching","execution"])add({stage,profile});
+        }
+        for(const [stage] of RecipeLibrary.entries(profile))add({stage,profile});
+      }
+    }
+    const order=["数据","行情","入场","信号","仓位","追加","止损","止盈","退出","风控","回测","撮合","联动分仓","组合"];
+    const priority=m=>order.indexOf(m.title.split(" · ")[0]);
+    return new Map([...modules].sort(([,a],[,b])=>priority(a)-priority(b)));
+  }
+  function propose(before,c,p,profile,pending){
+    const {stage,mode}=pending;
+    if(stage.startsWith("part-")){
+      const key=stage.slice(5);
+      const {out,added}=RecipeLibrary.mix(before,profile,key,mode);
+      return {out,key,extra:added?" · 添加 "+added+" 个指标":""};
+    }
+    const {next,projection,added}=mix(c,p,profile,stage);
+    const out={...before,components:next};
+    if(projection){
+      out.projection=projection;
+      out.rules={...before.rules,leverage:projection.context.leverage};
+    }
+    const target=runtime[stage]?.target||steps.find(([k])=>k===stage)?.[2];
+    return {out,target,extra:added.length?" · 同时添加 "+added.join("、"):""};
+  }
+  function help(stage,hideMode){
+    if(stage==="execution")return "替换逐笔数据源、参照和撮合配置，关闭后台更新。";
+    if(stage==="matching")return "替换分批预算、保护与成本。先核对金额和手数。";
+    if(stage==="signalClock")return "应用参照持仓与退出规则，保留分批和预算。";
+    if(stage==="part-linked")return "替换执行、预算和持仓方式，保留合约、杠杆与保证金模式。";
+    if(stage==="all")return "只替换已列出的组件，保留其他规则与撮合配置。";
+    if(!hideMode)return "自动合并依赖指标。可替换、同时满足或任一满足。";
+    return "仅修改当前草稿，保存前可撤销。";
   }
   function render(ui,slot,c,p,adopt){
     if(!state.profiles)return;
-    const profiles=profileChoices(state.profiles);
-    const known=new Map(profiles.map(v=>[v.id,v]));
-    const presets=(state.moduleTemplates||[]).filter(v=>{
-      const local=known.get(v.id);
-      return !local||!sameProfileVersion(local,v);
-    }).map(v=>({...v,sourceKey:"builtin/"+v.id}));
-    const donors=[...profiles.filter(v=>state.isNew||v.id!==state.draft?.id),...presets]
-      .filter(v=>factorEdit&&v.rules||v.components&&steps.some(([k])=>configured(v.components,k)));
-    const idOf=d=>d.sourceKey||d.id;
-    if(!donors.length)return;
-    const {choice,panel,button,note,node}=ui;
-    const pending=ui.reuse??={from:idOf(donors[0]),stage:"",mode:"replace"};
-    if(!donors.some(d=>idOf(d)===pending.from))pending.from=idOf(donors[0]);
-    slot.append(panel("reuse","复用策略组件",donors.length+" 个来源 · 仅修改当前草稿",()=>{
-      const source=()=>donors.find(d=>idOf(d)===pending.from);
-      const group=node("div","cmp-reuse"),hint=note(""),apply=button("复制到草稿",async()=>{
+    const {panel,button,node}=ui;
+    const pending=ui.reuse??={view:"standard",stage:"",variant:"0",mode:"replace"};
+    const route=p?"精细分仓":modulesOn()?"联动分仓":"基础执行";
+    slot.append(panel("reuse","模块模板",route,()=>{
+      const preview=profile=>{
+        const before=readDraft();
+        return workDiff(before,propose(before,c,p,profile,pending).out,true);
+      };
+      const apply=button("应用到草稿",async()=>{
+        const status=()=>$("cmp-reuse").querySelector(".cmp-reused");
         try{
           if(state.profileBusy||state.profileConflict||state.readOnly)return;
-          const stage=pending.stage,src=source(),dirty=state.dirty;
-          const snapshot=()=>JSON.stringify(readDraft());
-          let undo,view,title,extra="";
-          if(stage.startsWith("part-")){
-            const key=stage.slice(5),before=readDraft(),original=state.modelSource;
-            const {out,added}=RecipeLibrary.mix(before,src,key,pending.mode);
-            if(out.projection){
-              const request=JSON.stringify(pending);
-              const problem=await checkProjection(out,apply);
-              if(!apply.isConnected||state.profileBusy||state.profileConflict||state.readOnly||
-                JSON.stringify(pending)!==request)return;
-              if(!RecipeLibrary.same(readDraft(),before))throw Error("核对时草稿已修改，请重新复制。");
-              if(problem){
-                done.dataset.error="true";
-                done.replaceChildren(node("span",null,"未复制 · "+problem),
-                  button("查看撮合设置",()=>showStage(key==="clock"?"costs":"binding")));
-                return;
-              }
+          const before=readDraft(),dirty=state.dirty,original=state.modelSource;
+          const {out,key,target,extra}=propose(before,c,p,picker.selected().profile,pending);
+          const stage=pending.stage;
+          if(out.projection){
+            const request=JSON.stringify(pending);
+            const problem=await checkProjection(out,apply);
+            if(!apply.isConnected||state.profileBusy||state.profileConflict||state.readOnly||request!==JSON.stringify(pending))return;
+            if(!RecipeLibrary.same(readDraft(),before))throw Error("核对时草稿已修改，请重新应用。");
+            if(problem){
+              status().dataset.error="true";
+              status().replaceChildren(node("span",null,"未应用 · "+problem),
+                button("查看撮合设置",()=>showStage(key==="clock"?"costs":"binding")));
+              return;
             }
-            const reset=(draft,changed)=>{
-              editProfile(draft,state.isNew);state.dirty=changed;state.modelSource=original;
-              StrategyComponents.reuse(pending);formControls();
-            };
+          }
+          function reset(draft,changed){
+            editProfile(draft,state.isNew);state.dirty=changed;state.modelSource=original;
+            StrategyComponents.reuse(pending);formControls();
+          }
+          let undo,view;
+          if(key){
             reset(out,true);
             undo=()=>reset(before,dirty);
             view=()=>RecipeLibrary.show(key);
-            title=RecipeLibrary.names[key];
-            if(added)extra=" · 添加 "+added+" 个指标";
           }else{
-            const {next,projection,added}=mix(c,p,src,stage);
-            if(runtime[stage]){
-              const before=snapshot(),request=JSON.stringify(pending),out=JSON.parse(before);
-              out.components=next;out.projection=projection;out.rules.leverage=projection.context.leverage;
-              const problem=await checkProjection(out,apply);
-              if(!apply.isConnected||state.profileBusy||state.profileConflict||state.readOnly||request!==JSON.stringify(pending))return;
-              if(before!==snapshot())throw Error("核对时草稿已修改，请重新复制。");
-              if(problem)throw Error("未复制 · "+problem);
-            }
-            const target=runtime[stage]?.target||steps.find(([k])=>k===stage)?.[2];
             if(target)ui.expanded.add(target);
-            adopt(next,projection);ui.refresh("reuse");
+            adopt(out.components,out.projection||null);ui.refresh("reuse");
             undo=()=>{adopt(c,p);ui.refresh("reuse");state.dirty=dirty;formControls();};
             if(target&&$("cmp-"+target))view=()=>showStage(target);
-            title=stage==="all"?"全部已启用组件":caption(stage);
-            if(added.length)extra=" · 同时添加 "+added.join("、");
           }
-          const status=$("cmp-reuse").querySelector(".cmp-reused"),after=snapshot();
-          status.append(node("span",null,"已复制到草稿 · "+src.name+" · "+title+extra));
-          if(view)status.append(button("查看配置",view));
-          status.append(button("撤销复制",()=>{
-            if(snapshot()!==after){
-              status.textContent="复制后草稿已修改，已保留最新修改。";return;
+          const done=status(),after=readDraft();
+          const title=key?RecipeLibrary.names[key]:stage==="all"?"全部已启用组件":caption(stage);
+          done.append(node("span",null,"已应用到草稿 · "+title+extra));
+          if(view)done.append(button("查看配置",view));
+          done.append(button("撤销应用",()=>{
+            if(!RecipeLibrary.same(readDraft(),after)){
+              done.textContent="应用后草稿已修改，已保留最新修改。";return;
             }
             undo();
           }));
         }catch(e){
-          const status=$("cmp-reuse").querySelector(".cmp-reused");
-          status.replaceChildren(node("span",null,e.message));status.dataset.error="true";
-          if(e.part)status.append(button("前往调整",()=>RecipeLibrary.show(e.part)));
+          const done=status();
+          done.replaceChildren(node("span",null,e.message));done.dataset.error="true";
+          if(e.part)done.append(button("前往调整",()=>RecipeLibrary.show(e.part)));
         }
       },"button primary");
-      const done=node("div","cmp-reused");done.setAttribute("role","status");
-      const dropdown=choice(pending,"from","来源策略",donors.map(d=>[idOf(d),(d.sourceKey?"内置 · ":"")+d.name+" · "+d.id]),()=>{
-        pending.stage="";pending.mode="replace";build();
-      });
-      dropdown.querySelector("select").dataset.editorOnly="true";
-      const mode=choice(pending,"mode","组合方式",[["replace","替换该阶段"],["all","同时满足 · AND"],["any","任一满足 · OR"]]);
-      mode.querySelector("select").dataset.editorOnly="true";
-      const explain=()=>{
-        const key=pending.stage.slice(5);
-        mode.hidden=!pending.stage.startsWith("part-")||!RecipeLibrary.group(key);
-        done.removeAttribute("data-error");
-        if(pending.stage.startsWith("part-")){
-          const from=source().rules;
-          hint.textContent=from.contract+" · "+from.minutes+" 分钟 · "+
-            (key==="linked"?"替换执行、预算与持仓方式。保留当前合约、保证金模式和杠杆。":
-              "保留当前合约和账户设置，自动合并依赖指标。"+(mode.hidden?"":" 原条件组按所选方式组合。"));
-          done.textContent="";return;
-        }
-        if(runtime[pending.stage]){
-          const extra=p?"保留当前行情、周期和杠杆，手数按目标合约精度计算。":"将使用来源数据源，另一阶段使用初始值。";
-          hint.textContent=pending.stage==="signalClock"?"复制参照仓位、确认时钟和退出规则。"+extra:
-            pending.stage==="matching"?"复制名义上限、分批预算、净收益保护和费用假设。"+extra:
-            "将替换数据源、参照仓位、分批执行与费用参数。后台更新默认关闭。";
-          done.textContent="";return;
-        }
-        const price=["all","price"].includes(pending.stage)&&source().components?.price?.kind==="ensemble";
-        hint.textContent=
-          (pending.stage==="all"?"覆盖来源中已启用的组件。保留其他组件、基础指标和撮合设置。":"复制所选阶段并补齐所需组件。已有依赖配置不同时保留原值并提示。")+
-          (price&&!p?" 此价格评分还需要在当前策略启用匹配的精细撮合数据源。":"");
-        done.textContent="";
-      };
-      function build(){
-        const src=source();
-        const entries=steps.filter(([k])=>src.components&&configured(src.components,k)).map(([k,t])=>[k,t]);
-        if(entries.length>1)entries.unshift(["all","全部已启用组件"]);
-        if(src.projection&&factorEdit&&!modulesOn()&&src.projection.context.contract===factorEdit.contract){
-          entries.push(...Object.entries(runtime).map(([key,item])=>[key,item.title]));
-        }
-        if(factorEdit)entries.push(...RecipeLibrary.entries(src));
-        if(!entries.some(([k])=>k===pending.stage))pending.stage=entries[0][0];
-        const select=choice(pending,"stage","复制范围",entries,()=>{pending.mode="replace";mode.querySelector("select").value="replace";explain();});
-        select.querySelector("select").dataset.editorOnly="true";
-        group.replaceChildren(dropdown,select,mode,apply);explain();
-      }
-      build();
-      return [group,hint,done];
-    }));
+      const picker=ModuleTemplates.picker(ui,pending,{items:view=>items(view,p),preview,help},apply);
+      return picker.nodes;
+    },true,null,{lazy:true,open:"选择模板"}));
   }
   function index(slot,c,p){
     const bar=slot.querySelector(".cmp-top");
@@ -283,6 +275,10 @@ const ComponentLibrary=(()=>{
     };
     const cards=steps.filter(([, ,id])=>$("cmp-"+id));
     group("当前配置",current);
+    const advanced=[["binding","数据 · 逐笔行情"],["costs","数据 · 采样与精度"],["position","仓位 · 持仓模式"],
+      ["limits","仓位 · 开仓与风险预算"],["layers","追加 · 分批追加"],["distance","止损 · 止损与余量"],
+      ["net-target","止盈 · 分仓净收益保护"],["reference","退出 · 持仓参照"],["loss-limit","风控 · 日内保护"],["cost","回测 · 成本"]];
+    group("执行参数",advanced.filter(([id])=>$("cmp-"+id)&&!(id==="cost"&&!p)));
     group("已启用的组件",cards.filter(([key])=>configured(c,key)).map(([,title,id])=>[id,title]));
     group("可选组件",cards.filter(([key])=>!configured(c,key)).map(([,title,id])=>[id,title]));
     field.onchange=()=>{

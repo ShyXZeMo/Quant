@@ -88,6 +88,16 @@ export async function checkTemplateCombinations(page: Page) {
 // The source and draft exist only in the isolated browser. The server still
 // compiles real rules, without requiring a model file or a live data feed.
 declare function readDraft(): Profile
+export async function chooseVariant(page: Page, text: string) {
+  const list = page.locator('#cmp-reuse [data-component-key=variant]')
+  const label = (await list.locator('option').allTextContents()).find((x) => x.includes(text))
+  if (!label)
+    throw Error(
+      '找不到参数模板 ' + text + ' ' + (await list.locator('option').allTextContents()).join(' | '),
+    )
+  await list.selectOption({ label })
+}
+
 export async function checkProjectionCopy(page: Page, base: string) {
   await page.route('**/api/desk/profiles', async (route) => {
     const response = await route.fetch()
@@ -138,18 +148,19 @@ export async function checkProjectionCopy(page: Page, base: string) {
   const original = await snapshot()
   const reuse = page.locator('#cmp-reuse')
   await reuse.locator('.cmp-open').click()
-  await reuse.locator('[data-component-key=from]').selectOption('D2-1')
+  await reuse.locator('[data-library="saved"]').click()
   const part = reuse.locator('[data-component-key=stage]')
-  const copy = reuse.getByRole('button', { name: '复制到草稿' })
+  const copy = reuse.getByRole('button', { name: '应用到草稿' })
   const status = reuse.locator('.cmp-reused')
   await part.selectOption('part-warmup')
   await copy.click()
-  await expect(status).toContainText('未复制')
+  await expect(status).toContainText('未应用')
   await expect(status).toContainText('影线')
   expect(await snapshot()).toEqual(original)
 
   // A slow reply must not replace edits made after clicking Copy.
   await part.selectOption('part-indicators')
+  await chooseVariant(page, '7 个指标')
   let release!: () => void
   const hold = new Promise<void>((resolve) => {
     release = resolve
@@ -175,8 +186,8 @@ export async function checkProjectionCopy(page: Page, base: string) {
   const modified = { ...original, name: '核对期间的修改' }
   expect(await snapshot()).toEqual(modified)
   await copy.click()
-  await expect(status).toContainText('已复制到草稿')
+  await expect(status).toContainText('已应用到草稿')
   expect(await snapshot()).not.toEqual(modified)
-  await reuse.getByRole('button', { name: '撤销复制' }).click()
+  await reuse.getByRole('button', { name: '撤销应用' }).click()
   expect(await snapshot()).toEqual(modified)
 }

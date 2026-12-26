@@ -99,15 +99,20 @@ fn slot(bar: &Bar) -> i64 {
 
 // Compact adjacent pieces after splitting at midnight or at a cached edge.
 pub(crate) fn coalesce(changes: &mut Vec<Replacement>) {
-    changes.sort_unstable_by(|a, b| (&a.symbol, a.step, a.from).cmp(&(&b.symbol, b.step, b.from)));
+    changes.sort_unstable_by(|a, b| {
+        (&a.symbol, a.step, &a.exchange, a.from).cmp(&(&b.symbol, b.step, &b.exchange, b.from))
+    });
     changes.dedup_by(|next, prior| {
-        if prior.to == next.from
+        // The same input can warm an indicator and drive the execution clock.
+        // Count the union, even if two readers started at different times.
+        if prior.to >= next.from
             && prior.symbol == next.symbol
             && prior.step == next.step
+            && prior.step > 0
             && prior.exchange == next.exchange
         {
-            prior.to = next.to;
-            prior.rows += next.rows;
+            prior.to = prior.to.max(next.to);
+            prior.rows = (prior.to - prior.from) as u64 / u64::from(prior.step);
             true
         } else {
             false
@@ -118,9 +123,11 @@ pub(crate) fn coalesce(changes: &mut Vec<Replacement>) {
 
 impl Cache {
     pub(crate) async fn open(store: &Store, a: &Access) -> Result<Self> {
-        let path = store
-            .workspace(&a.workspace)
-            .join("cache/market-v1.sqlite3");
+        Self::workspace(store, &a.workspace).await
+    }
+
+    pub(crate) async fn workspace(store: &Store, workspace: &str) -> Result<Self> {
+        let path = store.workspace(workspace).join("cache/market-v1.sqlite3");
         let db = database::connect(&path, 2).await?;
         sqlx::query(
             "CREATE TABLE IF NOT EXISTS candles(
@@ -304,12 +311,22 @@ impl Cache {
         end: i64,
         changes: &mut Vec<Replacement>,
     ) -> Result<(Vec<Bar>, u64)> {
-        self.range(inst, step, start, end, changes, |lo, hi| async move {
-            let mut origins = vec![];
-            let bars = quotes::research_bars(inst, step, lo, hi, &mut origins).await?;
-            Ok((bars, origins))
-        })
-        .await
+        let base = if step == 30 { 10 } else { step };
+        let (bars, cached) = self
+            .range(inst, base, start, end, changes, |lo, hi| async move {
+                let mut origins = vec![];
+                let bars = quotes::research_bars(inst, base, lo, hi, &mut origins).await?;
+                Ok((bars, origins))
+            })
+            .await?;
+        if base == step {
+            Ok((bars, cached))
+        } else {
+            Ok((
+                crate::workbench::tape::aggregate(bars, base, step, start, end),
+                cached / 3,
+            ))
+        }
     }
 
     async fn range<F: Future<Output = Result<(Vec<Bar>, Vec<Replacement>)>>>(
@@ -408,6 +425,35 @@ mod tests {
                 .is_err()
         );
         Ok(())
+    }
+
+    #[test]
+    fn overlapping_research_inputs_report_each_substituted_close_once() {
+        let piece = |exchange: &str, from, to| Replacement {
+            exchange: exchange.into(),
+            symbol: "ETH_USDT".into(),
+            from,
+            to,
+            step: 60,
+            rows: ((to - from) / 60) as u64,
+        };
+        let mut spans = vec![
+            piece("okx", 60, 180),
+            piece("okx", 120, 180),
+            piece("bitget", 300, 360),
+            piece("okx", 0, 120),
+            piece("okx", 180, 240),
+            piece("okx", 360, 420),
+        ];
+        coalesce(&mut spans);
+        assert_eq!(
+            spans,
+            vec![
+                piece("okx", 0, 240),
+                piece("bitget", 300, 360),
+                piece("okx", 360, 420)
+            ]
+        );
     }
 
     #[tokio::test]

@@ -2,6 +2,7 @@
 //! Do not interpolate absent candles. The chart can show a gap, whereas a
 //! backtest must provide a complete tape or explain which instant is missing.
 pub(super) mod cache;
+pub(super) mod confirmed;
 pub(super) mod research;
 use super::quotes;
 use crate::domain::{Bar, Instrument};

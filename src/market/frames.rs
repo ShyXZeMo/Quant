@@ -101,6 +101,9 @@ impl Market {
     }
     // The upstream snapshot already contains the whole open sample. Always
     // project from the last committed frames to avoid summing its volume twice.
+    pub(crate) fn set_interval(&mut self, step: u32) {
+        self.step = step;
+    }
     pub(crate) fn forming(&self, elapsed: u32) -> Self {
         let mut preview = self.clone();
         preview.step = elapsed;

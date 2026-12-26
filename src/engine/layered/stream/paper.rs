@@ -17,9 +17,17 @@ pub(crate) struct Trade {
 pub(crate) struct Paper {
     windows: [Option<(u64, Window)>; 2],
     pub fallbacks: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    bars: bool,
 }
 
 impl Paper {
+    pub(crate) fn new(mode: crate::market::policy::Matching) -> Self {
+        Self {
+            bars: mode == crate::market::policy::Matching::Bars,
+            ..Self::default()
+        }
+    }
     pub fn immediate(&mut self, d: &Decisions<'_>, flow: &Flow) -> Result<Option<Report>> {
         let Some(t) = &flow.pending else {
             return Ok(None);
@@ -44,6 +52,53 @@ impl Paper {
             observed: None,
         }))
     }
+    /// An opening in a historical coverage gap has no reliable volume.
+    /// Retain the value of all confirmed prints, and never apply this
+    /// approximation to live exchange receipts.
+    pub(crate) fn estimate(
+        &mut self,
+        d: &Decisions<'_>,
+        flow: &Flow,
+        trade: Trade,
+    ) -> Result<Option<Report>> {
+        let Some(t) = &flow.pending else {
+            return Ok(None);
+        };
+        let send = (t.requested + f64::from(d.cfg.costs.simulation.latency_secs)).max(t.visible);
+        if !trade.first || (trade.micros as f64) < (send * 1e6).round_ties_even() {
+            return Ok(None);
+        }
+        ensure!(
+            t.limit.is_none() && t.order.reason != Reason::Maintenance,
+            "不能按首价估算限价单或强平"
+        );
+        let at = trade.micros as f64 / 1e6;
+        let slot = &mut self.windows[t.order.side.index()];
+        let value = if let Some((id, window)) = slot
+            && *id == t.order.id
+        {
+            ensure!(
+                !window
+                    .first
+                    .is_some_and(|first| flow.settled.is_some_and(|ts| ts > first && ts <= at)),
+                "合并成交跨越资金费结算时点，需要更细的回执"
+            );
+            window.estimate_tail(d, trade.price)?
+        } else {
+            let side = if t.order.buy() { 1. } else { -1. };
+            t.order.remaining() as f64 * d.lot * d.execution_price(trade.price, side)
+        };
+        ensure!(value > 0., "K 线估算成交价低于最小价位");
+        *slot = None;
+        Ok(Some(Report {
+            order_id: t.order.id,
+            at,
+            value,
+            fee: value * d.fee,
+            observed: None,
+        }))
+    }
+
     pub fn observe(
         &mut self,
         d: &Decisions<'_>,
@@ -64,6 +119,9 @@ impl Paper {
             "市价窗口不能代替保护限价"
         );
         let stamp = micros as f64;
+        if self.bars {
+            return self.estimate(d, flow, *trade);
+        }
         let slot = &mut self.windows[t.order.side.index()];
         if slot.as_ref().is_none_or(|(id, _)| *id != t.order.id) {
             let send =

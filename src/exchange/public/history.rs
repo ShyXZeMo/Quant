@@ -1,5 +1,5 @@
-//! Bounded public trade detail for a report. Never use this display window
-//! as the execution stream or an account fill. Preserve native quantities.
+//! Bounded public trade history for chart details and closed reference prices.
+//! It is never an execution stream or an account fill.
 use super::{
     Venue, number,
     precision::{trade, trade_id, trade_rows},
@@ -54,6 +54,13 @@ impl Window {
             ),
         }
     }
+    /// A pre-activation reference close may be between two native 10s
+    /// boundaries. Filter strictly before the cutoff and reject truncation.
+    pub(crate) fn confirmed_close(&self, bytes: &[u8]) -> Result<f64> {
+        let page = self.decode(bytes)?;
+        ensure!(!page.truncated, "回踩历史成交超出单页，不能核对最后一笔");
+        Ok(page.rows.last().context("回踩历史窗口没有成交")?.1)
+    }
     pub fn decode(&self, bytes: &[u8]) -> Result<Page> {
         let value: Value = serde_json::from_slice(bytes)?;
         let data = trade_rows(self.venue, &value)?;
@@ -106,6 +113,25 @@ mod tests {
     const AT: i64 = 1_800_000_000;
     fn window(venue: Venue) -> Window {
         Window::new(venue, "ETH_USDT", AT, 120).unwrap()
+    }
+
+    #[test]
+    fn preactivation_close_excludes_the_boundary_and_requires_a_complete_page() -> Result<()> {
+        let w = Window::new(Venue::Gate, "ETH_USDT", AT - 5, 5)?;
+        let row = |id: u64, ms: i64| {
+            json!({"id":id,"contract":"ETH_USDT","price":100.+id as f64,
+            "create_time_ms":ms,"size":1})
+        };
+        let now = AT * 1000;
+        let raw = serde_json::to_vec(&[row(3, now), row(2, now - 1), row(1, now - 1)])?;
+        assert_eq!(w.confirmed_close(&raw)?, 102.);
+        assert!(
+            w.confirmed_close(&serde_json::to_vec(
+                &(1..=1000).map(|n| row(n, now - 1)).collect::<Vec<_>>()
+            )?)
+            .is_err()
+        );
+        Ok(())
     }
 
     #[test]

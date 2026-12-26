@@ -161,7 +161,7 @@ registry! {
     "market_archives",market::Archives,Read,Shared,false,false,market::archives,"列出工作区可用归档、合约、采样周期和覆盖时间。";
     "market_candles",market::Candles,Read,Shared,false,true,market::candles,"读取指定交易所、示例或归档的已收盘 OHLCV。时间戳为 UTC 收盘秒，检查 complete 判断缺口。";
     "backtest_submit",research::Batch,Research,Owner,false,true,research::submit,"按相同时间边界提交多策略、多参数后台回测。复用相同任务。只做研究，不启动交易。";
-    "backtest_results",reports::Results,Read,Shared,false,false,reports::results,"批量查询回测进度、收益、回撤、手续费及行情是否一致。未提供 ID 则查最近记录。";
+    "backtest_results",reports::Results,Read,Shared,false,false,reports::results,"批量查询回测进度、收益、回撤、手续费、逐笔覆盖和估算标识。比较前核对行情和评估设置。未提供 ID 则查最近记录。";
     "backtest_detail",reports::Detail,Read,Shared,false,false,reports::detail,"查任务的冻结配置、汇总、信号证据、成交或逐日盈亏。返回 before 为 0 表示到头。";
     "backtest_cancel",research::Id,Research,Owner,true,false,research::cancel,"取消指定排队或运行中的回测，不删除历史，不停止交易策略。";
     "follow_list",Empty,Read,Shared,false,false,research::follows,"查询后台自动回测与增量更新状态。";

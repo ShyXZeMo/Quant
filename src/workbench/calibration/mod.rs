@@ -3,12 +3,15 @@
 mod archive;
 mod dataset;
 pub(super) mod feed;
+mod historical;
+mod resample;
 mod update;
 pub(crate) use update::online;
 pub use update::synchronize;
 pub(crate) use update::{status, worker};
 mod home;
 mod stream;
+pub(crate) mod tape;
 use super::replay::{Research, Settings, input_stamp, readable};
 use crate::{
     domain::{decode, valid_id},
@@ -160,9 +163,14 @@ pub(crate) fn resolve(db: &Store, ws: &str, run: &mut Research, all: bool, now: 
     let cfg = &program.profile.execution_modules;
     ensure!(
         run.symbol == cfg.context.contract
-            && run.exchange == cfg.context.venue
-            && run.sample_seconds == cfg.context.interval,
-        "合约、交易所或采样周期与精细撮合设置不一致"
+            && (run.exchange == cfg.context.venue
+                || run
+                    .signal_source
+                    .and_then(super::replay::SignalSource::venue)
+                    == Some(run.exchange.as_str()))
+            && (run.sample_seconds == cfg.context.interval
+                || crate::market::policy::SAMPLES.contains(&run.sample_seconds)),
+        "此归档的合约或平台不匹配，请选取可用行情"
     );
     let data = dataset::Bundle::workspace(&home::root(db, ws)?, &program)?;
     let index = &data.index;
@@ -172,6 +180,9 @@ pub(crate) fn resolve(db: &Store, ws: &str, run: &mut Research, all: bool, now: 
     );
     super::calibrated::overrides(&mut program.profile, &run.research_settings)?;
     program.profile.validate()?;
+    if run.signal_source.is_some() {
+        return historical::resolve(&data, run, all, now);
+    }
     if all {
         run.from = index.start;
         run.until = run.until.min(index.until).min(now) / i64::from(index.interval)
@@ -189,8 +200,46 @@ pub(crate) fn resolve(db: &Store, ws: &str, run: &mut Research, all: bool, now: 
         readable(index.start),
         readable(index.until)
     );
+    resample::describe(&data, Some(&program), run)?;
     run.source = format!("derived-{}", data.hash);
     Ok(())
+}
+
+/// A research batch uses its common closed interval. Coverage cannot be
+/// copied from an individual candidate's longer source.
+pub(crate) fn resize(db: &Store, ws: &str, run: &mut Research) -> Result<()> {
+    let Some(playback) = run.playback else {
+        return Ok(());
+    };
+    ensure!(
+        run.from % i64::from(run.sample_seconds) == 0
+            && run.until % i64::from(run.sample_seconds) == 0,
+        "共同区间与回测采样周期不匹配"
+    );
+    if let Some(id) = run.trade_archive() {
+        let (data, _) = tape::open(&home::root(db, ws)?, id)?;
+        resample::describe(&data, None, run)
+    } else if selected(&run.profile) && run.signal_source.is_none() {
+        resolve(db, ws, run, false, run.until)
+    } else {
+        let mut next = crate::market::policy::Playback::bars(
+            run.runtime,
+            playback.requested_seconds,
+            run.sample_seconds,
+            run.until - run.from,
+        );
+        next.marks = playback.marks.and_then(|mut plan| {
+            let clip = |at: i64| at.min(run.until);
+            plan.five_until = plan.five_until.map(clip).filter(|at| *at > run.from);
+            plan.minute_until = plan
+                .minute_until
+                .map(clip)
+                .filter(|at| *at > plan.five_until.unwrap_or(run.from));
+            (plan.five_until.is_some() || plan.minute_until.is_some()).then_some(plan)
+        });
+        run.playback = Some(next);
+        Ok(())
+    }
 }
 
 #[cfg(test)]

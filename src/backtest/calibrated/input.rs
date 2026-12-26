@@ -27,6 +27,12 @@ struct Index {
     venue: String,
     symbol: String,
     interval: u32,
+    #[serde(default)]
+    fallback_interval: Option<u32>,
+    #[serde(default)]
+    mark_interval: Option<u32>,
+    #[serde(default)]
+    replacements_hash: Option<String>,
     start: i64,
     until: i64,
     files: BTreeMap<String, String>,
@@ -113,7 +119,7 @@ fn instructions(path: &Path, expected: &str, cfg: &Policy) -> Result<Vec<Instruc
 }
 
 #[derive(Default)]
-pub(super) struct Funding(pub Vec<[f64; 2]>);
+pub(crate) struct Funding(pub Vec<[f64; 2]>);
 impl Funding {
     pub fn through(&self, t: f64) -> usize {
         self.0.partition_point(|v| v[0] <= t)
@@ -130,12 +136,14 @@ impl Funding {
     }
 }
 
-pub(super) struct Tape {
+pub(crate) struct Tape {
+    pub(super) replacements_hash: Option<String>,
     pub bars: Series<7>,
     pub marks: Series<2>,
     pub trades: Series<3>,
     pub funding: Funding,
     pub coverage: Vec<u8>,
+    pub fallback: i64,
     pub start: i64,
     pub step: i64,
 }
@@ -184,9 +192,68 @@ pub(super) fn open(
     );
     let h = &index.files;
     let rows = instructions(&dir.join("signals.json"), &h["signals.json"], cfg)?;
-    let step = i64::from(m.interval);
-    let start = s.start;
-    let count = ((s.until - start) / step) as u64;
+    Ok((read_prices(dir, &index, &mut tick)?, rows))
+}
+
+/// A tape can also drive a standard strategy, with no precomputed decisions.
+pub(crate) fn prices(
+    dir: &Path,
+    archive: &str,
+    job: &crate::config::Job,
+    mut tick: impl FnMut() -> Result<()>,
+) -> Result<Tape> {
+    let index = manifest(dir, archive)?;
+    let clock = job.data.ordered.as_ref().context("缺少逐笔回放参数")?;
+    ensure!(
+        index.replacements_hash.is_none()
+            && index.venue == job.instrument.exchange
+            && index.symbol == job.instrument.symbol
+            && index.interval == job.data.interval_secs
+            && index.interval > 0
+            && index.start > 0
+            && index.start <= job.data.trade_from.context("缺少起点")?
+            && index.until >= clock.until
+            && index.until <= 8_000_000_000,
+        "归档与任务的合约、周期或时间范围不一致"
+    );
+    ensure!(
+        checked(&dir.join("signals.json"), 2, &index.files["signals.json"])? == b"[]",
+        "原始行情不能附带预计算决策"
+    );
+    read_prices(dir, &index, &mut tick)
+}
+
+/// After splitting the last native candle, one or more trailing slots can
+/// legitimately have no prints. This never extends a truncated native file.
+pub(crate) fn verified_tail(coverage: &[u8], last: i64, until: i64, step: i64, width: i64) -> bool {
+    let gap = until - last;
+    gap > 0
+        && gap < width
+        && gap % step == 0
+        && coverage
+            .iter()
+            .rev()
+            .take((gap / step) as usize)
+            .filter(|&&v| v == 1)
+            .count()
+            == (gap / step) as usize
+}
+
+fn read_prices(dir: &Path, index: &Index, mut tick: impl FnMut() -> Result<()>) -> Result<Tape> {
+    let h = &index.files;
+    let step = i64::from(index.interval);
+    let start = index.start;
+    let fallback = i64::from(index.fallback_interval.unwrap_or(index.interval));
+    ensure!(
+        fallback >= step && fallback % step == 0 && fallback <= 86400,
+        "历史估算跨度无效"
+    );
+    ensure!(
+        index.mark_interval.is_none_or(|s| matches!(s, 60 | 300)),
+        "历史标记价周期无效"
+    );
+    let mark_width = fallback.max(i64::from(index.mark_interval.unwrap_or(0)));
+    let count = ((index.until - start) / step) as u64;
     let coverage = checked(
         &dir.join("coverage.bin"),
         count.min(256 * 1024 * 1024),
@@ -206,8 +273,15 @@ pub(super) fn open(
             let valid = at > last
                 && at % step as f64 == 0.
                 && first >= open
-                && first >= at - step as f64
-                && first < at
+                && (first >= at - step as f64
+                    || (at % fallback as f64 == 0.
+                        && first >= at - fallback as f64
+                        && first >= last
+                        && (at <= start as f64
+                            || coverage
+                                .get(((at as i64 - start) / step).saturating_sub(1) as usize)
+                                == Some(&0))))
+                && (first < at || first == at && volume == 0. && low == high)
                 && price(p)
                 && price(opening)
                 && price(low)
@@ -230,16 +304,23 @@ pub(super) fn open(
     ensure!(
         bars.len > 0
             && marks.len > 0
-            && bars.row(bars.len - 1)?[0] >= s.until as f64
+            && (bars.row(bars.len - 1)?[0] >= index.until as f64
+                || verified_tail(
+                    &coverage,
+                    bars.row(bars.len - 1)?[0] as i64,
+                    index.until,
+                    step,
+                    fallback
+                ))
             && marks.row(0)?[0] <= start as f64
-            && marks.row(marks.len - 1)?[0] >= s.until as f64 - step as f64,
+            && marks.row(marks.len - 1)?[0] >= index.until as f64 - mark_width as f64,
         "归档缺少区间行情或标记价格"
     );
     let trades = Series::open(
         &dir.join("trades.bin"),
         &h["trades.bin"],
         |[at, p, units]| {
-            (start as f64 * 1e6..s.until as f64 * 1e6).contains(&at)
+            (start as f64 * 1e6..index.until as f64 * 1e6).contains(&at)
                 && at.fract() == 0.
                 && price(p)
                 && price(units)
@@ -262,18 +343,17 @@ pub(super) fn open(
         );
         funding.0.push(row);
     }
-    Ok((
-        Tape {
-            bars,
-            marks,
-            trades,
-            funding,
-            coverage,
-            start,
-            step,
-        },
-        rows,
-    ))
+    Ok(Tape {
+        replacements_hash: index.replacements_hash.clone(),
+        bars,
+        marks,
+        trades,
+        funding,
+        coverage,
+        fallback,
+        start,
+        step,
+    })
 }
 
 /// A chart is a projection of the same frozen bars as the fills. Read just

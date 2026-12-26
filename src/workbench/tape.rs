@@ -189,6 +189,18 @@ impl Source {
 }
 
 fn add(out: &mut Bar, b: Bar) {
+    // Do not let an independently verified no-trade slot establish an
+    // opening or an extreme for a coarser candle.
+    let empty = |v: &Bar| v.volume == 0. && v.liquidity_lots == Some(0);
+    if empty(&b) {
+        out.ts = b.ts;
+        out.mark = b.mark;
+        return;
+    }
+    if empty(out) {
+        *out = b;
+        return;
+    }
     out.high = out.high.max(b.high);
     out.low = out.low.min(b.low);
     out.close = b.close;

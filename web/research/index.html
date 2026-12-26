@@ -19,6 +19,7 @@
     <script defer src="/desk/agent.js"></script>
   <script defer src="/desk/live.js"></script>
   <script defer src="/desk/sources.js"></script>
+    <script defer src="/desk/execution.js"></script>
   <script defer src="/desk/evidence.js"></script>
   <script defer src="/desk/research/live-window.js"></script>
   <script defer src="/desk/research/intraday-replay.js"></script>
@@ -233,9 +234,13 @@
             <select id="qx-basis" aria-label="凯利样本" disabled></select>
             <small class="field-hint" id="qx-basis-hint"></small>
           </label>
-          <label>策略采样周期<select id="bt-sampling" aria-label="策略采样周期">
-            <option value="10">10 秒</option><option value="60">1 分钟</option><option value="300">5 分钟</option>
-          </select></label><p id="bt-origin" class="form-note"></p>
+          <div class="bt-clocks" role="group" aria-label="回测行情与执行">
+            <label>行情来源<select id="bt-signal"></select></label>
+            <label>采样周期<select id="bt-sampling" aria-label="策略采样周期"><option value="60">1 分钟</option></select></label>
+            <label>评估频率<select id="bt-evaluation"></select></label>
+            <label>撮合方式<select id="bt-matching"></select></label>
+          </div>
+          <p id="bt-origin" class="form-note"></p>
           <p id="hint" class="form-note"></p>
           <button type="button" class="text-link" id="bt-reset">恢复策略资金与杠杆</button>
           <a class="text-link" data-desk-route="strategies">管理策略 ↗</a>

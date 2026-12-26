@@ -64,7 +64,6 @@ function editProfile(profile,isNew=false) {
   else if(profile?.rules)configureContract(profile.rules.contract);
   else if(!state.paperTargetEdited)configureContract(state.profiles?.paper_symbol||"ETH_USDT");
   selectFactorEditor(profile?.rules);
-  StrategyComponents.load(profile);
   renderLibraryAccount();
   if(profile?.rules){
     $("p-name").value=profile.name;$("p-id").value=profile.id;
@@ -249,7 +248,7 @@ $("profile-form").addEventListener("input",e=>{
   if(e.target.id==="kelly-reward-risk")$("stage-reward").value=e.target.value;
   if(e.target.id==="execution-family"||e.target.id==="sizing-method"){changeSizing(e.target);return;}
   if(factorEdit&&e.target.id==="stage-leverage"){
-    factorEdit.leverage=e.target.valueAsNumber;
+    StrategyComponents.leverage(e.target.valueAsNumber);
   }
   if(factorEdit&&e.target.closest('#strategy-step-4,#cmp-stage-cost,#cmp-direction-scores,#cmp-regime-scores,#cmp-score-volatility')){
     scheduleEstimate();
@@ -295,10 +294,8 @@ function fetchProfiles(){
 }
 async function loadProfiles(key){
   const previous=state.profiles;
-  const [loaded,templates]=await Promise.all([api("/api/profiles"),
-    state.moduleTemplates||QuantDesk.read("profiles/templates").catch(()=>null)]);
+  const loaded=await api("/api/profiles");
   if(leavingWorkspace||key!==JSON.stringify([QuantDesk.workspace(),state.user?.id]))return;
-  state.moduleTemplates=templates;
   if(!Array.isArray(loaded.profiles)||!loaded.active)throw new Error("服务端尚未提供策略注册表");
   if(state.profileBusy||(previous!==state.profiles&&loaded.revision<state.profiles.revision))return;
   state.eventFeatures=loaded.event_features;

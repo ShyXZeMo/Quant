@@ -4,6 +4,13 @@
 
 [下载稳定版](https://github.com/ShyXZeMo/Quant/releases/latest) · [工作台](docs/workbench.md) · [安装与备份](docs/operations.md) · [软件更新](docs/updates.md) · [MCP 服务](docs/mcp-setup.md)
 
+## 0.3.24
+
+- 在「启动策略」和「回测研究 → 更多设置」分别选择行情来源、采样周期、评估频率和撮合方式。基础、联动、精细分仓共用这组设置。已保存的策略和已有任务保留原来的节奏。[四项运行设置](docs/workbench.md#交易运行与评估频率)
+- 逐笔输入可选每笔、20 毫秒、200 毫秒或收盘评估。即使按间隔评估，撮合仍能接收每笔成交。交易所环境始终按交易所回执记账。
+- 回测显示逐笔覆盖率、实际采样和估算区间。覆盖不足时只在已有 K 线收盘判断，不编造盘中路径。修复跨采样边界的迟到标记价影响下一窗口的问题。
+- 工作台统一仓位、成本和模块模板。按阶段选择标准模板或已存模块，预览差异后应用到草稿。
+
 ## 0.3.23
 
 - 同一份精细撮合策略可分配给 Gate、Bitget、OKX 和 Binance 的 USDT 永续账户。默认使用各自平台的信号行情、标记价、资金费和合约精度。可单独指定沿用策略原始信号源。[运行设置](docs/components.md#运行精细撮合策略)
@@ -117,7 +124,7 @@ cargo run --locked -- --data ./local/data web
 
 - 在 Windows 的开发环境运行 `powershell -File tools/build-windows.ps1`，或在 Linux 运行 `sh tools/build-linux.sh`。
 - 已构建时可执行 `python tools/notices.py` 和 `python tools/package.py windows` 或 `python tools/package.py linux`。运行 `python tools/package.py source` 可单独打包源码。打包工具只拷贝发布清单的资源。
-- 验证解压后的安装包可用 `python tools/smoke.py dist/QuantXZeMo-Windows-x64-v0.3.23`，Linux 换成对应目录。
+- 验证解压后的安装包可用 `python tools/smoke.py dist/QuantXZeMo-Windows-x64-v0.3.24`，Linux 换成对应目录。
 - [代码分层与扩展](docs/architecture.md) 说明从哪里添加函数、行情或新执行能力。依赖信息和随附声明见 `THIRD_PARTY_NOTICES.txt`。
 
 ### 兼容范围

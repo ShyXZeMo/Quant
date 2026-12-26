@@ -18,6 +18,7 @@
     <script defer src="/desk/agent.js"></script>
     <script defer src="/desk/live.js"></script>
     <script defer src="/desk/sources.js"></script>
+    <script defer src="/desk/execution.js"></script>
     <script defer src="/desk/runtime/runtime.js"></script>
     <script defer src="/desk/evidence.js"></script>
     <script defer src="/desk/charts/indicator-chart.js"></script>
@@ -35,6 +36,7 @@
     <script defer src="/desk/studio/component-signals.js"></script>
     <script defer src="/desk/studio/component-risk.js"></script>
     <script defer src="/desk/studio/recipe-library.js"></script>
+    <script defer src="/desk/studio/module-templates.js"></script>
     <script defer src="/desk/studio/component-library.js"></script>
     <script defer src="/desk/studio/components.js"></script>
     <script defer src="/desk/studio/profile.js"></script>
@@ -286,32 +288,28 @@
                   readonly
                 />
               </label>
-              <label id="batch-sample-row" hidden>
-                基础 K 线
-                <select id="batch-sample">
-                  <option value="60">1 分钟 · 全平台</option>
-                  <option value="10">10 秒 · Gate</option>
-                  <option value="300">5 分钟 · 全平台</option>
-                </select>
-              </label>
-              <label id="batch-signal-row" hidden>
-                信号行情
-                <select id="batch-signal">
-                  <option value="account">跟随执行账户</option>
-                  <option value="strategy">策略原始行情</option>
-                </select>
-              </label>
-              <label id="batch-evaluation-row" hidden>
-                盘中评估
-                <select id="batch-evaluation">
-                  <option value="200">200 毫秒 · 默认</option>
-                  <option value="20">20 毫秒 · 高频</option>
-                </select>
-              </label>
               <label id="batch-origin">
                 参数来源
                 <select id="batch-profile"></select>
               </label>
+              <section class="batch-clock" id="batch-clock" aria-label="行情与执行" hidden>
+                <label id="batch-signal-row">
+                  行情来源
+                  <select id="batch-signal"></select>
+                </label>
+                <label id="batch-sample-row">
+                  采样周期
+                  <select id="batch-sample"></select>
+                </label>
+                <label id="batch-evaluation-row">
+                  评估频率
+                  <select id="batch-evaluation"></select>
+                </label>
+                <label id="batch-matching-row">
+                  撮合方式
+                  <select id="batch-matching"></select>
+                </label>
+              </section>
               <label id="batch-platform-row">
                 回测平台
                 <select id="batch-platform">

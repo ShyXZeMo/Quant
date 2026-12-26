@@ -119,14 +119,20 @@ function renderSizingControls(){
   if(!edit)return;
   const staged=modulesOn(),formula=edit.family==="formula",current=PositionSizing.resolve(edit,staged);
   const locked=state.readOnly||!!state.profileBusy||!state.csrf||edit.family==="template";
-  const choices=[["native",PositionSizing.families[edit.family].title]];
+  const precise=formula&&StrategyComponents.precise();
+  const choices=[["native",formula?"基础执行":PositionSizing.families[edit.family].title]];
   if(moduleEditorAvailable()){
-    choices.push(["stage",PositionSizing.routes.stage]);
+    choices.push(["stage",PositionSizing.routes.stage,precise]);
     if(edit.originalRoute==="calibrated")choices.push(["calibrated",PositionSizing.routes.calibrated+" · 仅供查阅"]);
   }
-  sizingOptions("execution-family",choices,edit.route,locked);
-  sizingOptions("sizing-method",current.choices.map(k=>[k,PositionSizing.methods[k].title]),current.key,locked);
-  txt("sizing-method-note",current.method.help);
+  if(formula){
+    const available=StrategyComponents.canMatch();
+    choices.push(["precise",!available&&!precise?"精细分仓 · 缺少逐笔数据源":"精细分仓",staged||!available&&!precise]);
+  }
+  sizingOptions("execution-family",choices,precise?"precise":edit.route,locked);
+  if(precise)sizingOptions("sizing-method",[["layered","分批风险预算"]],"layered",true);
+  else sizingOptions("sizing-method",current.choices.map(k=>[k,PositionSizing.methods[k].title]),current.key,locked);
+  txt("sizing-method-note",precise?"按名义上限和风险预算计算首仓与追加。":current.method.help);
   const status=$("sizing-constraints");
   const changed=edit.originalRoute!==edit.route;
   const notes=current.note?[current.note]:[];
@@ -142,7 +148,7 @@ function renderSizingControls(){
   cap.step=limited?"1":edit.route==="calibrated"?"0.01":"any";
   cap.placeholder=limited?"10 至 100 整数":"输入整笔上限";
   if(limited)notes.push("校准模型固定上限须为 10 至 100 的整数 USDT。");
-  status.hidden=!notes.length;
+  status.hidden=precise||!notes.length;
   status.textContent=notes.join(" ");
   status.dataset.changed=String(changed);
   const mode=$("contract-margin-mode"),hint=$("contract-margin-note");
@@ -156,7 +162,7 @@ function renderSizingControls(){
   $("stage-budget").hidden=!staged;
   for(const id of ["stage-margin-pct","stage-capital"])showSizingField(id,marginPlan(),locked);
   showSizingField("stage-cap",staged,locked);
-  renderSizingInputs(current,locked);
+  renderSizingInputs(precise?{shared:false}:current,locked);
   const native=current.shared?null:current.key;
   showSizingField("fixed-order-notional",native==="fixed",locked);
   showSizingField("kelly-fraction",["kelly","settled"].includes(native),locked);
@@ -167,6 +173,10 @@ function renderSizingControls(){
   for(const id of ["settled-min","settled-history"])showSizingField(id,native==="settled",locked);
 }
 function changeSizing(input){
+  if(input.id==="execution-family"&&factorEdit&&(input.value==="precise"||StrategyComponents.precise())){
+    StrategyComponents.switchPrecision(input.value==="precise");
+    return;
+  }
   const edit=state.sizing,previousSizing=activeSizing();
   if(previousSizing.shared){
     edit.drafts??={};
@@ -182,7 +192,7 @@ function changeSizing(input){
       const conflict=RiskComponents.stageConflict(factorEdit);
       if(conflict||StrategyComponents.precise()){
         input.value=edit.route;
-        return showEditingIssue({node:input,message:conflict||"请先关闭精细撮合。"});
+        return showEditingIssue({node:input,message:conflict||"请先关闭精细分仓。"});
       }
       const size=document.querySelector('#factor-step-4 [data-rule-field="size"]');
       if(size&&(!size.validity.valid||!size.value.trim())){

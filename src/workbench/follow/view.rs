@@ -61,7 +61,7 @@ impl Row {
             "enabled":self.enabled,"updated":self.updated,"start":run.start,
             "cursor":ready.then_some(self.cursor),"initial_end":run.end,"phase":phase,
             "next_at":self.next_at.max(self.cursor+i64::from(run.sample_seconds)+PUBLISH_DELAY),
-            "sample_seconds":run.sample_seconds,"exchange":run.exchange,"symbol":run.symbol,
+            "sample_seconds":run.sample_seconds,"runtime":run.runtime,"playback":run.playback,"exchange":run.exchange,"symbol":run.symbol,
             "source":run.source,"added":self.added,"last_count":self.last_count,"error":self.error,
             "failures":self.failures,"ready":ready,"reused":self.reused,"fetched":self.fetched,
             "return_pct":self.summary.as_ref().map(|s|s.return_pct),
@@ -144,6 +144,10 @@ pub(crate) async fn control(db: &Store, a: &Access, id: &str, enabled: bool) -> 
 fn at_close(mut run: Research, cursor: i64) -> Result<Research> {
     run.until = cursor;
     run.end = input_stamp(cursor)?;
+    if let Some(p) = &mut run.playback {
+        p.total_windows =
+            ((cursor - run.from) / i64::from(p.coverage_seconds.max(1))).max(0) as u64;
+    }
     run.rolling_snapshot = false;
     Ok(run)
 }
@@ -199,7 +203,7 @@ pub(crate) async fn detail(db: &Store, a: &Access, id: &str) -> Result<Value> {
         let job=json!({
             "id":format!("auto-{}-{}",r.seed,r.cursor),"status":"done","name":r.name,
             "rolling_snapshot":true,"follow_id":r.seed,"symbol":run.symbol,"source":run.source,"exchange":run.exchange,
-            "start":run.start,"end":run.end,"sample_seconds":run.sample_seconds,"profile":run.profile,
+            "start":run.start,"end":run.end,"sample_seconds":run.sample_seconds,"runtime":run.runtime,"playback":run.playback,"profile":run.profile,
             "research_settings":run.research_settings,"completed_at":r.updated,"result":result
         });
         Ok(json!({"follow":follow,"job":job}))

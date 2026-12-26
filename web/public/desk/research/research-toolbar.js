@@ -72,7 +72,7 @@ window.ResearchToolbar=(()=>{
     }
     function sync(){
       const p=profile(),pos=p?.custom_position||p?.rules||p?.a1_full;
-      const wallet=frozenSource(p)?{initial_usdt:replaySettings(p).costs.simulation.capital,leverage:replaySettings(p).context.leverage}:state.defaults?.[p?.id]??{
+      const wallet=p?.projection||p?.execution_modules?.calibrated?{initial_usdt:replaySettings(p).costs.simulation.capital,leverage:replaySettings(p).context.leverage}:state.defaults?.[p?.id]??{
         initial_usdt:10,
         leverage:pos?.leverage??null
       };
@@ -151,7 +151,7 @@ window.ResearchToolbar=(()=>{
           state.followLatest=false;
           syncContract(saved);
           setExchange(job.exchange);
-          useMarketAndDates(job.symbol,job.start,job.end,job.sample_seconds);
+          useMarketAndDates(job.symbol,job.start,job.end,job.sample_seconds,job);
           updateHint();
           restoreSettings({initial_usdt:job.result?.capital,...job.research_settings});
           if(!$("research-win-rate").disabled)

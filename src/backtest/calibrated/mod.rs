@@ -4,7 +4,7 @@ mod account;
 mod broker;
 mod chronological;
 mod input;
-pub(crate) use input::{Chart, PARTS, bundle_hashes, bundle_ready};
+pub(crate) use input::{Chart, PARTS, Tape, bundle_hashes, bundle_ready, prices, verified_tail};
 pub(crate) fn index_input(profile: &Profile, path: &Path) -> Result<usize> {
     profile.validate()?;
     let (tape, rows) = input::open(path, &profile.execution_modules, || Ok(()))?;
@@ -35,6 +35,15 @@ use session::Session;
 use std::path::Path;
 
 pub fn snapshot(profile: &Profile, from: i64, until: i64) -> Result<Job> {
+    timed_snapshot(profile, from, until, None, &[])
+}
+pub(crate) fn timed_snapshot(
+    profile: &Profile,
+    from: i64,
+    until: i64,
+    runtime: Option<crate::market::policy::Runtime>,
+    replacements: &[crate::market::archive::Replacement],
+) -> Result<Job> {
     profile.validate()?;
     let cfg = &profile.execution_modules;
     let market = &cfg.context;
@@ -48,16 +57,31 @@ pub fn snapshot(profile: &Profile, from: i64, until: i64) -> Result<Job> {
             && until % step == 0,
         "选定时间不在校准归档范围内或未对齐采样周期"
     );
+    for r in replacements {
+        ensure!(
+            r.exchange != market.venue
+                && r.exchange.parse::<crate::exchange::venue::Venue>().is_ok()
+                && crate::exchange::venue::symbol_ok(&r.symbol)
+                && matches!(r.step, 10 | 60 | 300)
+                && r.from > 0
+                && r.to > r.from
+                && r.to <= until
+                && r.from % i64::from(r.step) == 0
+                && r.to % i64::from(r.step) == 0
+                && (r.to - r.from) as u64 / u64::from(r.step) == r.rows,
+            "公开行情补源记录与回测不符"
+        );
+    }
     let spec = serde_json::from_value(json!({
         "format":strategy::STRATEGY_FORMAT,"id":profile.id,"name":profile.name,
         "symbol":market.contract,"period_secs":market.interval,"timing":"close",
         "leverage":market.leverage,"hedge":cfg.hedge,"groups":{},"sizing":{"method":"fixed","notional_usdt":market.cap},
         "risk":{"max_notional_usdt":market.cap},
-        "calibrated":{"policy":cfg,"until":until}
+        "calibrated":{"policy":cfg,"until":until,"runtime":runtime}
     }))?;
     let data = serde_json::from_value(json!({
         "version":"calibrated.v1","interval_secs":market.interval,
-        "trade_from":from,"archive":s.archive
+        "trade_from":from,"archive":s.archive,"replacements":replacements
     }))?;
     Ok(Job {
         format: JOB_FORMAT.into(),
@@ -78,7 +102,13 @@ pub fn validate(job: &Job) -> Result<u64> {
         name: a.name.clone(),
         execution_modules: bound.policy.clone(),
     };
-    let rebuilt = snapshot(&profile, start, bound.until)?;
+    let rebuilt = timed_snapshot(
+        &profile,
+        start,
+        bound.until,
+        bound.runtime,
+        &job.data.replacements,
+    )?;
     ensure!(
         serde_json::to_value(job)? == serde_json::to_value(rebuilt)?,
         "校准策略和任务快照不一致"
@@ -98,9 +128,16 @@ pub fn run(
     let cfg = &bound.policy;
     let d = Decisions::new(cfg)?;
     let (tape, rows) = input::open(dir, cfg, || progress(0, total))?;
+    let provenance = (!job.data.replacements.is_empty())
+        .then(|| crate::domain::fingerprint(&job.data.replacements))
+        .transpose()?;
+    ensure!(
+        tape.replacements_hash == provenance,
+        "补源记录与行情归档指纹不匹配"
+    );
     let stage = Staging::new(output)?;
     let report = stage.path();
-    if cfg.hedge {
+    if cfg.hedge || bound.runtime.is_some() {
         let summary = chronological::run(job, report, d, tape, rows, |n| progress(n, total))?;
         progress(total, total)?;
         stage.publish(output)?;

@@ -20,7 +20,7 @@ impl Tape {
             .is_some_and(|slice| !slice.contains(&0))
     }
 
-    pub fn market(
+    pub(super) fn market(
         &mut self,
         d: &Decisions<'_>,
         send: f64,

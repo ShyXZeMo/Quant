@@ -107,6 +107,8 @@ async fn compute(tape: Source, q: Input, preview: bool) -> Result<Value> {
         rolling_snapshot: false,
         signal_version: None,
         signal_source: Default::default(),
+        playback: None,
+        runtime: None,
         evaluation_ms: None,
         research_settings: Settings::default(),
         source: tape.key().into(),
@@ -135,6 +137,7 @@ async fn compute(tape: Source, q: Input, preview: bool) -> Result<Value> {
         simulation,
         basis: None,
         data: Dataset {
+            ordered: None,
             replacements: vec![],
             cross,
             version: "图表候选".into(),

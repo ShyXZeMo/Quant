@@ -26,7 +26,9 @@
 
 用 `strategy_get` 读取统一配置。顶层 `margin_mode` 为 `isolated`（逐仓）或 `crossed`（全仓）。旧配置可能只有 `bitget_margin_mode`，保存时两个字段不能共存。全仓使用共享保证金，停止任务不会自动还原交易所设置。
 
-对启用了精细撮合的策略，`strategy_list` 会返回 `venue`、`sample_seconds` 和 `realtime`。无法实时运行时，查看 `realtime_block`。在保存草稿时可分别调整 `/projection/reference`、`/projection/allocation`、`/projection/risk` 和 `/projection/protection`。先用 `strategy_check` 核对依赖，再保存。
+研究和直接启动均可指定 `signal_source`、`sample_seconds` 和 `runtime`。例如 `"runtime":{"evaluation":"20ms","matching":"trades"}`。交易所成交以实际回执为准。普通策略研究可从 `market_archives` 返回的 `trade_archives` 选择数据集，传入 `trade_archive`。用 `backtest_results` 查看每份报告的 `playback`，比较前检查 `same_playback`、`same_market_and_window` 和 `same_tape`。[字段与枚举](api.md#行情与执行设置)
+
+对启用了精细分仓的策略，`strategy_list` 会返回 `venue`、`sample_seconds` 和 `realtime`。无法实时运行时，查看 `realtime_block`。在保存草稿时可分别调整 `/projection/reference`、`/projection/allocation`、`/projection/risk` 和 `/projection/protection`。先用 `strategy_check` 核对依赖，再保存。
 
 选用保存版本直接运行，平台、合约和采样需匹配。历史归档或报告不授予实时运行权限。插件授权范围和交易所设置变更流程保持不变。
 

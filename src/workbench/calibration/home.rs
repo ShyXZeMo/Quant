@@ -69,7 +69,7 @@ pub(super) fn open(root: &Path) -> Result<Library> {
     Ok(catalog)
 }
 
-fn load_profile(dir: &Path, key: &str) -> Result<Value> {
+pub(super) fn load_profile(dir: &Path, key: &str) -> Result<Value> {
     let draft: Value = decode(&read(&dir.join(format!("{key}.json")), 262144)?)?;
     ensure!(draft["id"] == key, "本机策略标识不匹配");
     Ok(draft)

@@ -327,6 +327,40 @@ impl Portfolio {
         }
         Ok(steps)
     }
+    /// Empty verified windows settle marks and fees only. They can never
+    /// cross a passive target or trigger an addition on a stale quote.
+    pub fn idle(
+        &mut self,
+        d: &Decisions<'_>,
+        end: f64,
+        mark: f64,
+        funding: Option<f64>,
+        edges: Vec<Edge>,
+    ) -> Result<Vec<Step>> {
+        ensure!(
+            end == self.primary.last_close as f64 + f64::from(d.cfg.context.interval),
+            "空采样时间不连续"
+        );
+        if let Some(delta) = funding {
+            self.fund(end, delta)?;
+        }
+        for leg in self.legs_mut() {
+            leg.last_close = end as i64;
+            leg.samples += 1;
+        }
+        let mut steps = self.marked(d, end, mark)?;
+        if steps.is_empty() {
+            for edge in edges {
+                steps.extend(self.edge(d, end, edge)?);
+            }
+        }
+        if steps.is_empty() {
+            let mut step = self.primary.step(d, end);
+            self.summarize(d, &mut step);
+            steps.push(step);
+        }
+        Ok(steps)
+    }
     pub fn sample(
         &mut self,
         d: &Decisions<'_>,
@@ -351,6 +385,60 @@ impl Portfolio {
             ensure!(e.visible() <= at, "参照信号晚于可见采样");
             steps.extend(self.edge(d, at, e)?);
         }
+        self.assess(d, bar, mark, Some(prev), &mut steps)?;
+        if steps.is_empty() {
+            let mut s = self.primary.step(d, at);
+            self.summarize(d, &mut s);
+            steps.push(s);
+        }
+        Ok(steps)
+    }
+    /// Evaluate only executable prices. Does not advance funding, OHLC,
+    /// slow lookbacks, close counters or the calibration watermark.
+    pub fn intrabar(
+        &mut self,
+        d: &Decisions<'_>,
+        at: f64,
+        quote: f64,
+        end: i64,
+    ) -> Result<Vec<Step>> {
+        ensure!(
+            at >= self.primary.last_close as f64
+                && at >= (end - i64::from(d.cfg.context.interval)) as f64
+                && at < end as f64
+                && quote.is_finite()
+                && quote > 0.,
+            "盘中执行价格或时刻无效，当前 {at:.6}，上次收盘 {}，窗口截止 {end}",
+            self.primary.last_close
+        );
+        self.quote(quote);
+        let mut steps = vec![];
+        if self
+            .legs()
+            .any(|f| f.active.is_some() && f.pending.is_none())
+        {
+            self.assess(
+                d,
+                [at, quote, at, quote],
+                self.primary.mark,
+                None,
+                &mut steps,
+            )?;
+        }
+        Ok(steps)
+    }
+    fn assess(
+        &mut self,
+        d: &Decisions<'_>,
+        bar: [f64; 4],
+        mark: f64,
+        previous: Option<f64>,
+        steps: &mut Vec<Step>,
+    ) -> Result<()> {
+        let at = bar[0];
+        if self.short.is_none() {
+            return self.primary.evaluate(d, bar, mark, None, previous, steps);
+        }
         // Existing baskets evaluate additions in admission order. For
         // a tie use the original pulse time, independent of direction.
         let mut order = [0, 1];
@@ -364,19 +452,14 @@ impl Portfolio {
             let local = self.scoped(d, i, None);
             let start = steps.len();
             self.apply(i, |f| {
-                let settled = f.settled.filter(|&t| t > prev && t <= at);
-                f.evaluate(&local, bar, mark, settled, prev, &mut steps)
+                let settled = previous.and_then(|prev| f.settled.filter(|&t| t > prev && t <= at));
+                f.evaluate(&local, bar, mark, settled, previous, steps)
             })?;
             for s in &mut steps[start..] {
                 self.summarize(d, s);
             }
         }
-        if steps.is_empty() {
-            let mut s = self.primary.step(d, at);
-            self.summarize(d, &mut s);
-            steps.push(s);
-        }
-        Ok(steps)
+        Ok(())
     }
 }
 

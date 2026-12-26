@@ -156,12 +156,18 @@ async fn reports(db: &Store, a: &Access, selected: Option<&str>) -> Result<Vec<V
     let mut options = vec![];
     for (id, metadata) in records {
         let run = crate::workbench::report::decode(&metadata)?;
+        // Inspect archived playbacks in research. They contain a fixed event
+        // tape, not a reusable live market. The saved profile can still start
+        // directly with its own independently chosen execution settings.
+        if run.frozen_events() {
+            continue;
+        }
         // Changing another profile also increments the library revision.
         // Compare the actual rule snapshot, including unsaved research drafts.
         let current =
             run.profile["id"].as_str().and_then(|id| library.find(id)) == Some(&run.profile);
         options.push(json!({"id":id,"name":run.profile["name"],"profile_id":run.profile["id"],"exchange":run.exchange,
-            "symbol":run.symbol,"start":run.start,"end":run.end,"source":run.source,"sample_seconds":run.sample_seconds,
+            "symbol":run.symbol,"start":run.start,"end":run.end,"source":run.source,"sample_seconds":run.sample_seconds,"runtime":run.runtime,"playback":run.playback,
             "research_settings":run.research_settings,"revision":run.revision,"matches_current":current}));
     }
     Ok(options)

@@ -266,7 +266,7 @@ impl Basket {
         d: &Decisions<'_>,
         held: NetPosition,
         bar: [f64; 4],
-        previous: f64,
+        previous: Option<f64>,
         settled: Option<f64>,
     ) -> Result<Option<Passive>> {
         let side = self.dir();

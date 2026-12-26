@@ -52,7 +52,7 @@
 .cmp-metrics {grid-template-columns:repeat(auto-fit,minmax(min(100%,145px),1fr))}
 .cmp-metric {display:grid;gap:6px;align-content:start;padding:12px;background:var(--panel);border-radius:9px}
 .cmp-metric strong {font:600 17px var(--mono)}
-#strategy-detail.cmp-precision :is(#position-workspace,#factor-step-4,#sizing-settings,#performance-panel,.task-review,.local-paper-history,#module-permission) {display:none!important}
+#strategy-detail.cmp-precision :is(#factor-step-4,#performance-panel,.task-review,.local-paper-history,#module-permission) {display:none!important}
 
 @container (width < 540px){
   .cmp-top {gap:5px;padding:12px;flex-wrap:wrap}
@@ -102,3 +102,42 @@
 .cmp-mode-choice[aria-pressed=true] {border-color:#a3ca79;background:#a5d98110;color:var(--lime)}
 .cmp-mode-choice[aria-pressed=true] strong::before {background:var(--lime);box-shadow:inset 0 0 0 3px #202b1f;border-color:var(--lime)}
 .cmp-mode-choice:focus-visible {outline:2px solid var(--lime);outline-offset:2px}
+
+/* The template picker is the same in each step. Keep the two edit
+   surfaces visually distinct from the saved strategy list. */
+#cmp-reuse .cmp-caption small {
+  color:var(--lime);border-radius:6px;background:color-mix(in srgb,var(--lime) 7%,transparent);
+  padding:3px 8px;font-weight:500;
+}
+#cmp-reuse .cmp-body {gap:12px;background:var(--inner)}
+#cmp-reuse .cmp-choices {
+  display:flex;gap:4px;justify-self:start;background:var(--panel);
+  border:1px solid var(--border);border-radius:9px;padding:3px;
+}
+#cmp-reuse .cmp-tab {border:0;background:transparent;color:var(--muted);border-radius:6px;padding:5px 14px;cursor:pointer}
+#cmp-reuse .cmp-tab[aria-pressed=true] {color:var(--lime);background:color-mix(in srgb,var(--lime) 11%,transparent);font-weight:600}
+#cmp-reuse .cmp-tab:hover {color:var(--ink)}
+#cmp-reuse select {font-family:inherit;text-overflow:ellipsis}
+#cmp-reuse [hidden] {display:none!important}
+#cmp-reuse .cmp-note {font-size:12px;color:var(--muted)}
+#cmp-reuse .cmp-warn {color:var(--amber)}
+.cmp-preview {font-size:12px;min-width:0;color:var(--muted)}
+.cmp-preview summary {cursor:pointer;color:var(--lime);padding-block:4px;width:fit-content}
+.cmp-diff {max-height:236px;overflow:auto;overscroll-behavior:contain;background:var(--panel);padding:0 12px;margin-top:8px;border:1px solid var(--border);border-radius:8px}
+.cmp-diff>div {display:grid;grid-template-columns:minmax(0,2fr) repeat(2,minmax(0,1fr));gap:10px;padding:9px 0;align-items:center;line-height:1.5}
+.cmp-diff>div+div {border-top:1px solid var(--border)}
+.cmp-diff del,.cmp-diff ins {font-family:var(--mono);overflow-wrap:anywhere}
+.cmp-diff ins {color:var(--lime);text-decoration:none}
+.cmp-diff ins:before {content:"→ ";color:var(--muted)}
+#strategy-config-panel #cmp-stage-position {margin:14px 0 0}
+#sizing-settings #cmp-position {padding:0;border:0;background:transparent}
+#sizing-settings #cmp-position>strong {font-size:13px}
+#sizing-settings .cmp-mode-choice {cursor:pointer;padding:10px 12px}
+#sizing-settings .cmp-mode-choice:hover {border-color:var(--lime)}
+#sizing-settings .cmp-mode-choice[aria-pressed=true] {border-color:color-mix(in srgb,var(--lime) 60%,transparent)}
+@container (width < 540px) {
+  .cmp-diff>div {grid-template-columns:repeat(2,minmax(0,1fr));gap:5px}
+  .cmp-diff span {grid-column:1/-1}
+  .cmp-reuse .button {width:100%}
+  #cmp-reuse .cmp-choices {display:grid;grid-template-columns:1fr 1fr;justify-self:stretch}
+}

@@ -65,7 +65,7 @@ const ComponentFields=(()=>{
     function button(label,action,cls="cmp-action"){
       const b=node("button",cls,label);b.type="button";b.onclick=action;return b;
     }
-    function panel(id,title,hint,children,enabled=true,setEnabled){
+    function panel(id,title,hint,children,enabled=true,setEnabled,options={}){
       const host=node("section","cmp-card");
       host.id="cmp-"+id;host.dataset.enabled=String(enabled);
       const top=node("div","cmp-top"),caption=node("div","cmp-caption");
@@ -83,16 +83,17 @@ const ComponentFields=(()=>{
       if(!enabled)return host;
       const body=node("div","cmp-body"),control=button("",null,"cmp-open");
       const show=on=>{
+        if(on&&options.lazy&&!body.hasChildNodes())body.append(...children().filter(Boolean));
         body.hidden=!on;
         control.setAttribute("aria-expanded",String(on));
         control.setAttribute("aria-label",(on?"收起":"配置")+title);
-        control.textContent=on?"收起 ▴":"配置 ▾";
+        control.textContent=on?"收起 ▴":(options.open||"配置")+" ▾";
         if(on)expanded.add(id);else expanded.delete(id);
       };
       control.onclick=()=>show(body.hidden);
       body.id=host.id+"-body";control.setAttribute("aria-controls",body.id);
       top.append(control);host.append(body);
-      body.append(...children().filter(Boolean));
+      if(!options.lazy)body.append(...children().filter(Boolean));
       show(expanded.has(id));
       return host;
     }

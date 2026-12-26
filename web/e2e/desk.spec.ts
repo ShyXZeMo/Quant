@@ -2,7 +2,7 @@ import { expect, test, type Page } from '@playwright/test'
 import { base, fits, password, shot, startWorkspace } from './harness'
 
 import { syntheticTape } from './calibrated'
-import { checkProjectionCopy, checkTemplateCombinations } from './composition'
+import { checkProjectionCopy, checkTemplateCombinations, chooseVariant } from './composition'
 
 startWorkspace()
 let serial = 0
@@ -1403,9 +1403,9 @@ test('盘中窗口进度和真实错误分开展示，恢复后显示逐笔评�
   const summary = page.locator('#qx-run-summary [data-feed]')
   for (const [phase, label] of [
     ['connecting', '连接中'],
-    ['aligning', '补齐中'],
+    ['aligning', '对齐中'],
     ['idle', '待成交'],
-    ['streaming', '逐笔 200 ms'],
+    ['streaming', '200 毫秒'],
   ]) {
     task.feed_state = phase
     await expect(summary).toContainText(label)
@@ -2450,9 +2450,9 @@ test('因子策略可以逐阶段添加校准组件，复用原来的复制与�
   await page.locator('[data-strategy-step="1"]').click()
   const reuse = page.locator('#cmp-reuse')
   await reuse.locator('.cmp-open').click()
-  await reuse.locator('[data-component-key=from]').selectOption('T-Components')
+  await reuse.locator('[data-library="saved"]').click()
   await reuse.locator('[data-component-key=stage]').selectOption('direction')
-  const copyStage = reuse.getByRole('button', { name: '复制到草稿' })
+  const copyStage = reuse.getByRole('button', { name: '应用到草稿' })
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await copyStage.hover()
   const colors = await copyStage.evaluate((el) => {
@@ -2461,7 +2461,7 @@ test('因子策略可以逐阶段添加校准组件，复用原来的复制与�
   })
   expect(colors[0]).not.toBe(colors[1])
   await copyStage.click()
-  await expect(reuse).toContainText('已复制到草稿')
+  await expect(reuse).toContainText('已应用到草稿')
   await shot(page, 'component-reuse')
   await reuse.getByRole('button', { name: '查看配置' }).click()
   await expect(page.locator('#cmp-direction .cmp-open')).toBeFocused()
@@ -2479,7 +2479,7 @@ test('因子策略可以逐阶段添加校准组件，复用原来的复制与�
   await page.locator('[data-strategy-step="1"]').click()
   await page.setViewportSize({ width: 390, height: 844 })
   await reuse.locator('.cmp-open[aria-expanded=false]').click()
-  await reuse.locator('[data-component-key=from]').selectOption('T-Components')
+  await reuse.locator('[data-library="saved"]').click()
   await reuse.locator('[data-component-key=stage]').selectOption('recovery')
   await copyStage.click()
   await fits(page)
@@ -2492,7 +2492,7 @@ test('因子策略可以逐阶段添加校准组件，复用原来的复制与�
   await page.locator('#copy-profile').click()
   await page.locator('#p-id').fill('T-With-Dependencies')
   await reuse.locator('.cmp-open').click()
-  await reuse.locator('[data-component-key=from]').selectOption('T-Components')
+  await reuse.locator('[data-library="saved"]').click()
   await reuse.locator('[data-component-key=stage]').selectOption('rules')
   await copyStage.click()
   await expect(reuse.locator('.cmp-reused')).toContainText('同时添加')
@@ -2500,20 +2500,20 @@ test('因子策略可以逐阶段添加校准组件，复用原来的复制与�
   await expect(page.locator('#cmp-basis')).toHaveAttribute('data-enabled', 'true')
   await expect(page.locator('#cmp-reference-market')).toContainText('BTC_USDT')
   await expect(page.locator('#cmp-price')).toHaveAttribute('data-enabled', 'false')
-  await reuse.getByRole('button', { name: '撤销复制' }).click()
+  await reuse.getByRole('button', { name: '撤销应用' }).click()
   await expect(page.locator('#cmp-direction')).toHaveAttribute('data-enabled', 'false')
   await expect(page.locator('#cmp-reference-market')).toHaveAttribute('data-enabled', 'false')
   await page.locator('[data-strategy-step="3"]').click()
   await page.locator('#cmp-direction .cmp-switch').click()
   await copyStage.click()
-  await expect(reuse.locator('.cmp-reused')).toContainText('与来源不同')
+  await expect(reuse.locator('.cmp-reused')).toContainText('与模板不同')
   await expect(page.locator('#cmp-direction [data-component-key=cadence]')).toHaveValue('monthly')
   await expect(page.locator('#cmp-basis')).toHaveAttribute('data-enabled', 'false')
   await page.locator('#cmp-direction .cmp-switch').click()
   await copyStage.click()
   await page.locator('[data-strategy-step="1"]').click()
   await page.locator('#p-name').fill('复制后修改')
-  await reuse.getByRole('button', { name: '撤销复制' }).click()
+  await reuse.getByRole('button', { name: '撤销应用' }).click()
   await expect(reuse.locator('.cmp-reused')).toContainText('保留最新修改')
   await expect(page.locator('#p-name')).toHaveValue('复制后修改')
   await page.locator('#save-profile').click()
@@ -2540,7 +2540,7 @@ test('内置模板跨策略组合可以重复复制并原样通过后端校验',
   expect(errors).toEqual([])
 })
 
-test('统一组件库能组合不同来源的条件和评分，重名指标自动改引用且可撤销', async ({ page }) => {
+test('模板库能组合已存条件和评分，重名指标自动改引用且可撤销', async ({ page }) => {
   test.setTimeout(90000)
   const errors = await register(page)
   await page.goto(base + '/#strategies')
@@ -2558,15 +2558,16 @@ test('统一组件库能组合不同来源的条件和评分，重名指标自�
   const reuse = page.locator('#cmp-reuse')
   await reuse.locator('.cmp-open').click()
   const choose = async (part: string, mode?: string) => {
-    await reuse.locator('[data-component-key=from]').selectOption('ETH-A1')
+    await reuse.locator('[data-library="saved"]').click()
     await reuse.locator('[data-component-key=stage]').selectOption('part-' + part)
+    await chooseVariant(page, part === 'entry' ? 'direction > 0' : 'trend == 1')
     if (mode) await reuse.locator('[data-component-key=mode]').selectOption(mode)
-    await reuse.getByRole('button', { name: '复制到草稿' }).click()
-    await expect(reuse.locator('.cmp-reused')).toContainText('已复制到草稿')
+    await reuse.getByRole('button', { name: '应用到草稿' }).click()
+    await expect(reuse.locator('.cmp-reused')).toContainText('已应用到草稿')
     await expect(page.locator('#p-id')).toHaveValue('T-Recipe')
   }
   await choose('entry', 'any')
-  await reuse.getByRole('button', { name: '撤销复制' }).click()
+  await reuse.getByRole('button', { name: '撤销应用' }).click()
   await expect(page.locator('#cmp-direction-scores')).toHaveAttribute('data-enabled', 'false')
   await choose('entry', 'all')
   await choose('entry', 'all')
@@ -2708,10 +2709,10 @@ test('旧版评分导出导入后使用统一配置，在同一 ID 切换执行�
   await expect(page.locator('#execution-family')).toHaveValue('stage')
   const reuse = page.locator('#cmp-reuse')
   await reuse.locator('.cmp-open').click()
-  await reuse.locator('[data-component-key=from]').selectOption('D2-1')
+  await reuse.locator('[data-library="saved"]').click()
   for (const part of ['part-setup', 'part-retest']) {
     await reuse.locator('[data-component-key=stage]').selectOption(part)
-    await reuse.getByRole('button', { name: '复制到草稿' }).click()
+    await reuse.getByRole('button', { name: '应用到草稿' }).click()
     await expect(reuse.locator('.cmp-reused')).toContainText('联动分仓不能叠加')
     await expect(page.locator('details[data-section=setup] > summary')).toContainText('未启用')
     await expect(page.locator('details[data-section=confirmation] > summary')).toContainText('未启用')

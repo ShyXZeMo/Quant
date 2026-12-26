@@ -130,6 +130,9 @@ impl Preview {
                 self.stride *= 2;
             }
         }
+        self.activity(step)
+    }
+    fn activity(&mut self, step: &Step) {
         for f in &step.fills {
             self.fills.push_back(f.clone());
         }
@@ -196,6 +199,16 @@ impl Details {
 
     pub fn push(&mut self, number: u64, step: Step) -> Result<()> {
         self.preview.sample(number, &step);
+        self.last = Some(step.point.clone());
+        self.equity.push(step.point.clone())?;
+        self.events(step)
+    }
+    // Intermediate prints are not additional closed equity samples.
+    pub(super) fn intrabar(&mut self, step: Step) -> Result<()> {
+        self.preview.activity(&step);
+        self.events(step)
+    }
+    fn events(&mut self, step: Step) -> Result<()> {
         for row in step.fills {
             self.trades.push(row)?;
         }
@@ -234,8 +247,6 @@ impl Details {
                 visible_at: step.point.visible_at,
             })?;
         }
-        self.last = Some(step.point.clone());
-        self.equity.push(step.point)?;
         Ok(())
     }
 

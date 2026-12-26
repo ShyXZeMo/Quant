@@ -123,6 +123,20 @@ impl Engine {
         bar: Bar,
         receipts: &[Receipt],
     ) -> Result<Step> {
+        self.advance_on(job, plan, bar, bar, receipts)
+    }
+
+    /// A signal venue supplies indicators only. Cash, sizing, stops and
+    /// receipts always use the executing contract.
+    pub(crate) fn advance_on(
+        &mut self,
+        job: &Job,
+        plan: &Plan,
+        bar: Bar,
+        signal: Bar,
+        receipts: &[Receipt],
+    ) -> Result<Step> {
+        ensure!(signal.ts == bar.ts, "信号和执行行情的收盘边界不同");
         if self.last.is_none() {
             job.data.verify_boundary(bar.ts)?;
         }
@@ -135,7 +149,7 @@ impl Engine {
             risk.low = bar.close;
             risk.high = bar.close;
         }
-        let result = self.evaluate(job, plan, bar, risk, receipts, None)?;
+        let result = self.evaluate(job, plan, [bar, signal, risk], receipts, None)?;
         self.evaluated_ms = None;
         self.samples += 1;
         self.last = Some(bar);
@@ -152,17 +166,37 @@ impl Engine {
         at_ms: i64,
         receipts: &[Receipt],
     ) -> Result<Step> {
-        let start = self.last.context("盘中评估缺少已收盘行情")?.ts;
         ensure!(
             job.strategy.timing == crate::strategy::Timing::Intrabar
-                && at_ms / 1000 == bar.ts
+                && self.evaluated_ms.is_none_or(|t| at_ms > t),
+            "盘中成交时间重复或要求收盘确认"
+        );
+        self.ordered(job, plan, [bar, bar], at_ms, receipts)
+    }
+    /// The caller consumed a de-duplicated exchange sequence. Two distinct
+    /// trades may share the same timestamp. A close-only strategy still
+    /// needs its main candle before it can emit a closed-candle signal.
+    pub(crate) fn ordered(
+        &mut self,
+        job: &Job,
+        plan: &Plan,
+        pair: [Bar; 2],
+        at_ms: i64,
+        receipts: &[Receipt],
+    ) -> Result<Step> {
+        let [bar, signal] = pair;
+        let start = self.last.context("盘中评估缺少已收盘行情")?.ts;
+        ensure!(
+            at_ms / 1000 == bar.ts
+                && signal.ts == bar.ts
                 && bar.ts >= start
                 && bar.ts < start + i64::from(job.data.interval_secs)
-                && self.evaluated_ms.is_none_or(|t| at_ms > t)
+                && self.evaluated_ms.is_none_or(|t| at_ms >= t)
                 && bar.funding_bps.is_none(),
             "盘中成交时间无效、重复或不在当前采样窗口"
         );
         bar.validate(1)?;
+        signal.validate(1)?;
         let elapsed = (bar.ts - start) as u32;
         let preview = self.market.forming(elapsed);
         let closed = std::mem::replace(&mut self.market, preview);
@@ -172,7 +206,7 @@ impl Engine {
         risk.open = bar.close;
         risk.low = bar.close;
         risk.high = bar.close;
-        let result = self.evaluate(job, plan, bar, risk, receipts, Some(at_ms));
+        let result = self.evaluate(job, plan, [bar, signal, risk], receipts, Some(at_ms));
         self.market = closed;
         if result.is_ok() {
             self.evaluated_ms = Some(at_ms);
@@ -180,15 +214,69 @@ impl Engine {
         result
     }
 
-    fn evaluate(
+    /// Advance time on a certified empty interval without using the last
+    /// stale quote as a new signal or an execution price.
+    pub(crate) fn idle(
         &mut self,
         job: &Job,
         plan: &Plan,
         bar: Bar,
-        risk: Bar,
+        signal: Bar,
+        receipts: &[Receipt],
+    ) -> Result<Step> {
+        validate_next(self.last, bar, job.data.interval_secs)?;
+        let mut s = self.receive(job, bar, bar.ts * 1000, receipts)?;
+        self.observe(job, plan, signal, s.point.equity);
+        self.evaluated_ms = None;
+        self.samples += 1;
+        self.last = Some(bar);
+        s.observed_ms = None;
+        Ok(s)
+    }
+    pub(crate) fn retime(&mut self, step: u32) {
+        self.market.set_interval(step);
+    }
+    /// Settlement without a strategy evaluation. A 200 ms signal timer must
+    /// neither miss a paper fill nor re-submit an order during a partial fill.
+    pub(crate) fn receive(
+        &mut self,
+        job: &Job,
+        bar: Bar,
+        ms: i64,
+        receipts: &[Receipt],
+    ) -> Result<Step> {
+        let mut fills = Vec::with_capacity(receipts.len());
+        self.account.begin(
+            self.last.context("缺少收盘行情")?.ts,
+            bar.open,
+            job.instrument.units(),
+        );
+        for r in receipts {
+            fills.push(self.account.apply(job, r, bar.visible())?);
+        }
+        if let Some(clock) = &mut self.learning {
+            clock.settle(&fills);
+        }
+        let point = self.account.mark(job, bar)?;
+        self.evaluated_ms = Some(ms);
+        Ok(Step {
+            observed_ms: Some(ms),
+            fills,
+            orders: vec![],
+            cancelled: vec![],
+            signal: None,
+            point,
+        })
+    }
+    fn evaluate(
+        &mut self,
+        job: &Job,
+        plan: &Plan,
+        prices: [Bar; 3],
         receipts: &[Receipt],
         at_ms: Option<i64>,
     ) -> Result<Step> {
+        let [bar, signal, risk] = prices;
         let now = bar.visible();
         let start = self
             .last
@@ -200,11 +288,11 @@ impl Engine {
             fills.push(self.account.apply(job, r, now)?);
         }
         let point = self.account.mark(job, bar)?;
-        let (mut state, ready) = self.observe(job, plan, bar, point.equity);
+        let (mut state, ready) = self.observe(job, plan, signal, point.equity);
         let closed = at_ms.is_none();
-        let raw = self.confirmation.decide(plan, &self.market, bar, &state);
+        let raw = self.confirmation.decide(plan, &self.market, signal, &state);
         let (raw, candidate) = if let Some(clock) = &mut self.qualification {
-            let signal = clock.update(plan, &self.market, bar, job.data.interval_secs, raw)?;
+            let signal = clock.update(plan, &self.market, signal, job.data.interval_secs, raw)?;
             (signal.as_ref().map(|s| s.side), signal)
         } else {
             (raw, None)
@@ -218,6 +306,7 @@ impl Engine {
                         components,
                         account: &self.account,
                         bar,
+                        signal,
                         state: &mut state,
                         closed,
                     },
@@ -245,7 +334,7 @@ impl Engine {
                 clock.preview_elapsed = at_ms.map(|_| (bar.ts - start) as u32);
                 clock.decide(
                     job,
-                    bar,
+                    signal,
                     raw,
                     free,
                     allow
@@ -256,6 +345,8 @@ impl Engine {
             })
             .transpose()?;
         let raw = flow.map_or(raw, |f| f.side);
+        state.set(Var::Price, bar.close);
+        state.set(Var::Mark, bar.mark());
         let inputs = Inputs {
             flow,
             job,

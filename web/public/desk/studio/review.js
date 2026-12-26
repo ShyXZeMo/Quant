@@ -16,9 +16,11 @@ function renderPositionWorkspace(profile=state.draft){
   const model=positionWorkspaceModel(profile);
   const activeStage=model.staged,proportional=!!plan?.margin;
   const sizing=state.sizing?activeSizing():null;
-  txt("position-workspace-mode",(sizing?PositionSizing.routeTitle(state.sizing):model.heading)+" · "+model.margin);
+  txt("position-workspace-mode",(profile.projection?"精细分仓":sizing?PositionSizing.routeTitle(state.sizing):model.heading)+" · "+model.margin);
   const fields=[];
-  if(!activeStage&&model.formula)fields.push(["仓位算法","sizing-method","",sizing?.method.title||"比例公式"]);
+  if(profile.projection)fields.push(["仓位算法",null,"","分批风险预算"],
+    ["名义仓位上限",null,"",profile.projection.context.cap+" USDT"]);
+  else if(!activeStage&&model.formula)fields.push(["仓位算法","sizing-method","",sizing?.method.title||"比例公式"]);
   else if(!activeStage||proportional||profile.a1_full)
     fields.push(["开仓预算",activeStage?"stage-margin-pct":"demo-slider"," %","沿用模板"]);
   fields.push(["合约杠杆",model.formula?"stage-leverage":"position-leverage"," 倍",plan?.leverage?plan.leverage+" 倍":"沿用模板"]);
@@ -26,7 +28,7 @@ function renderPositionWorkspace(profile=state.draft){
     fields.push(["名义仓位上限","stage-cap"," USDT","待填写"]);
     if(sizing?.shared)fields.push(["仓位算法","sizing-method","",sizing.method.title]);
   }
-  else if(sizing?.key==="fixed"&&!sizing.shared||!sizing&&profile.custom_position?.fixed_notional_usdt)
+  else if(!profile.projection&&(sizing?.key==="fixed"&&!sizing.shared||!sizing&&profile.custom_position?.fixed_notional_usdt))
     fields.push(["每笔名义金额","fixed-order-notional"," USDT","待填写"]);
   else if(sizing&&!model.formula)fields.push(["仓位算法","sizing-method","",sizing.method.title]);
   const grid=$("position-workspace-fields");
@@ -310,7 +312,7 @@ function explainLaunchMode(){
   const live=StrategyComponents.realtime();
   if(live){
     const m=live.context;
-    txt("launch-mode-note",live.reason||["跟随执行账户",m.contract,ruleModel()?.hedge?"双向共享预算":"单向持仓",m.interval+" 秒实时信号",mode==="paper"?"逐笔模拟成交":"交易所成交回执"].join(" · "));
+    txt("launch-mode-note",live.reason||["跟随执行账户",m.contract,ruleModel()?.hedge?"双向共享预算":"单向持仓","默认 "+m.interval+" 秒采样",mode==="paper"?"撮合方式可选":"交易所成交回执"].join(" · "));
     return;
   }
   const tip=mode==="paper"?"":QuantLaunch.strategyHint({rules:ruleModel(),

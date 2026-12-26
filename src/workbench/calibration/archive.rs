@@ -62,24 +62,48 @@ pub(super) fn publish(
     root: &Path,
     rows: &Ledger,
 ) -> Result<()> {
+    store_tape(data, root, serde_json::to_vec(&rows.0)?, |digest, path| {
+        let source = &mut program.profile.execution_modules.calibrated;
+        source.archive = digest.to_owned();
+        source.start = data.index.start;
+        source.until = data.index.until;
+        if let Some(dir) = path {
+            calibrated::index_input(&program.profile, dir)?;
+        }
+        Ok(())
+    })
+}
+
+pub(super) fn store_tape(
+    data: &Bundle,
+    root: &Path,
+    bytes: Vec<u8>,
+    index: impl FnOnce(&str, Option<&Path>) -> Result<()>,
+) -> Result<()> {
+    fs::create_dir_all(root)?;
     let mut files = std::collections::BTreeMap::new();
     for name in MARKET {
         files.insert(name, data.index.files[name].clone());
     }
-    let bytes = serde_json::to_vec(&rows.0)?;
     ensure!(bytes.len() <= 64 * 1024 * 1024, "决策记录超过可核验范围");
     files.insert("signals.json", dataset::hash(&bytes));
     let i = &data.index;
-    let manifest = serde_json::to_vec(&json!({"version":1,"venue":i.venue,"symbol":i.symbol,
-        "interval":i.interval,"start":i.start,"until":i.until,"files":files}))?;
+    let mut manifest = json!({"version":1,"venue":i.venue,"symbol":i.symbol,
+        "interval":i.interval,"start":i.start,"until":i.until,"files":files});
+    if let Some(width) = i.fallback_interval {
+        manifest["fallback_interval"] = json!(width);
+    }
+    if let Some(width) = i.mark_interval {
+        manifest["mark_interval"] = json!(width);
+    }
+    if !i.replacements.is_empty() {
+        manifest["replacements_hash"] = json!(fingerprint(&i.replacements)?);
+    }
+    let manifest = serde_json::to_vec(&manifest)?;
     let digest = dataset::hash(&manifest);
     let dest = root.join(&digest);
-    let source = &mut program.profile.execution_modules.calibrated;
-    source.archive = digest;
-    source.start = i.start;
-    source.until = i.until;
     if calibrated::bundle_ready(&dest) {
-        return Ok(());
+        return index(&digest, None);
     }
     let stage = Staging::new(&dest)?;
     let path = stage.path();
@@ -88,7 +112,7 @@ pub(super) fn publish(
     }
     fs::write(path.join("manifest.json"), manifest)?;
     fs::write(path.join("signals.json"), bytes)?;
-    calibrated::index_input(&program.profile, path)?;
+    index(&digest, Some(path))?;
     if let Err(e) = stage.publish(&dest)
         && !calibrated::bundle_ready(&dest)
     {
@@ -189,16 +213,49 @@ pub(crate) async fn prepare(
     let root = super::super::calibrated::root(db, ws);
     let run = run.clone();
     let progress = progress.clone();
+    let mut c = compile(&run.profile)?;
+    let original = Bundle::workspace(&local, &c)?;
+    ensure!(
+        run.source == format!("derived-{}", original.hash),
+        "行情或模型在排队时已更新，请按新版本重新提交"
+    );
+    let data = if run.signal_source.is_some() {
+        let cache = super::super::history::cache::Cache::workspace(db, ws).await?;
+        super::historical::download(&run, &local, original, &mut c, &progress, &cache).await?
+    } else {
+        original
+    };
     tokio::task::spawn_blocking(move || {
-        let mut c = compile(&run.profile)?;
-        let data = Bundle::workspace(&local, &c)?;
-        ensure!(
-            run.source == format!("derived-{}", data.hash),
-            "行情或模型在排队时已更新，请按新版本重新提交"
-        );
+        let runtime = if run.signal_source.is_some() {
+            // Public historical observations contain candles only. Keep the
+            // requested clock on Research and settle strictly on those candles.
+            crate::market::policy::Runtime {
+                evaluation: crate::market::policy::Evaluation::Close,
+                matching: crate::market::policy::Matching::Bars,
+            }
+        } else {
+            run.playback.map(|p| p.runtime).unwrap_or_default()
+        };
+        let data = super::resample::prepare(
+            data,
+            &mut c,
+            &local,
+            run.sample_seconds,
+            runtime.evaluation,
+            &progress,
+        )?;
         let _stamp = build(&data, &mut c, &local.join("cache"), &root, &progress)?;
         super::super::calibrated::overrides(&mut c.profile, &run.research_settings)?;
-        calibrated::snapshot(&c.profile, run.from, run.until)
+        let dynamic = runtime.evaluation.intrabar()
+            || runtime.matching == crate::market::policy::Matching::Bars
+            || (run.runtime.is_some() && !c.profile.execution_modules.costs.allow_open_fallback);
+        calibrated::timed_snapshot(
+            &c.profile,
+            run.from,
+            run.until,
+            dynamic.then_some(runtime),
+            &data.index.replacements,
+        )
     })
     .await?
 }

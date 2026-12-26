@@ -33,7 +33,9 @@ pub struct Settings {
 #[serde(default, deny_unknown_fields)]
 #[derive(Default)]
 pub struct Request {
+    pub trade_archive: Option<String>,
     pub exchange: Option<String>,
+    pub signal_source: Option<SignalSource>,
     pub symbol: String,
     pub start: String,
     pub end: String,
@@ -42,6 +44,7 @@ pub struct Request {
     pub profile: Option<Value>,
     pub research_settings: Option<Settings>,
     pub sample_seconds: Option<u32>,
+    pub runtime: Option<crate::market::policy::Runtime>,
     pub prefer_existing: bool,
     pub prefer_recent: bool,
     pub lookup_only: bool,
@@ -58,6 +61,21 @@ pub enum SignalSource {
     #[default]
     Account,
     Strategy,
+    Gate,
+    Bitget,
+    Okx,
+    Binance,
+}
+impl SignalSource {
+    pub(crate) fn venue(self) -> Option<&'static str> {
+        match self {
+            Self::Gate => Some("gate"),
+            Self::Bitget => Some("bitget"),
+            Self::Okx => Some("okx"),
+            Self::Binance => Some("binance"),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -70,7 +88,11 @@ pub struct Research {
     /// selection and must keep their dataset's auxiliary markets and hash.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signal_source: Option<SignalSource>,
-    /// Only affects new public intrabar events, never historical input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<crate::market::policy::Runtime>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playback: Option<crate::market::policy::Playback>,
+    /// Compatibility with clients that used a numeric intrabar interval.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evaluation_ms: Option<u32>,
     #[serde(default = "gate")]
@@ -123,6 +145,9 @@ fn ceil(at: i64, step: i64) -> i64 {
     ((at + step - 1) / step) * step
 }
 
+pub(crate) fn public_step(venue: &str, step: u32) -> u32 {
+    step.max(if venue == "gate" { 10 } else { 60 })
+}
 fn minute_grid(step: u32) -> i64 {
     let (mut a, mut b) = (60, i64::from(step));
     while b > 0 {
@@ -147,36 +172,103 @@ pub(crate) fn input_stamp(at: i64) -> Result<String> {
 pub(super) const HISTORY_CAPITAL: f64 = 10.;
 
 impl Research {
+    pub(crate) fn trade_archive(&self) -> Option<&str> {
+        let (id, hash) = self.source.strip_prefix("ticks-")?.rsplit_once('-')?;
+        (crate::domain::valid_id(id)
+            && hash.len() == 64
+            && hash.bytes().all(|c| c.is_ascii_hexdigit()))
+        .then_some(id)
+    }
+    pub(crate) fn frozen_events(&self) -> bool {
+        self.trade_archive().is_some()
+            || self.source.starts_with("derived-")
+            || self.source == super::calibrated::SOURCE
+    }
+    pub(super) fn ordered(&self) -> bool {
+        self.source == "public"
+            && self.signal_version.is_none()
+            && (self.runtime.is_some()
+                || self.signal_exchange() != self.exchange
+                || !super::calibration::feed::native(&self.exchange, self.sample_seconds))
+    }
+    /// Historical reports can still be replayed exactly. Only switch their
+    /// *subsequent* real-time stream when an ordered input is necessary.
+    pub(super) fn requires_prints(&self) -> bool {
+        self.runtime.is_some_and(|r| {
+            r.evaluation.intrabar() || r.matching == crate::market::policy::Matching::Trades
+        }) || self.signal_exchange() != self.exchange
+            || !super::calibration::feed::native(&self.exchange, self.sample_seconds)
+    }
     pub(crate) fn signal_mode(&self) -> SignalSource {
-        if self.signal_version.is_some() {
-            self.signal_source.unwrap_or(SignalSource::Strategy)
-        } else {
-            SignalSource::Account
-        }
+        self.signal_source
+            .unwrap_or(if self.signal_version.is_some() {
+                SignalSource::Strategy
+            } else {
+                SignalSource::Account
+            })
     }
     pub(crate) fn signal_exchange(&self) -> &str {
-        if self.signal_mode() == SignalSource::Strategy {
-            self.profile["projection"]["context"]["venue"]
+        match self.signal_mode() {
+            SignalSource::Account => &self.exchange,
+            SignalSource::Strategy => self.profile["projection"]["context"]["venue"]
                 .as_str()
-                .unwrap_or_default()
-        } else {
-            &self.exchange
+                .unwrap_or(&self.exchange),
+            SignalSource::Gate => "gate",
+            SignalSource::Bitget => "bitget",
+            SignalSource::Okx => "okx",
+            SignalSource::Binance => "binance",
         }
+    }
+    pub(crate) fn execution_clock(
+        &self,
+        strategy: &crate::strategy::Strategy,
+    ) -> crate::market::policy::Runtime {
+        use crate::market::policy::{Evaluation as E, Matching as M};
+        let precise = self.signal_version.is_some();
+        let old = match self.evaluation_ms {
+            Some(20) => E::Ms20,
+            Some(200) => E::Ms200,
+            _ if precise => E::Close,
+            _ => E::Ms200,
+        };
+        let mut runtime = self
+            .runtime
+            .unwrap_or_default()
+            .resolve(old, if precise { M::Trades } else { M::Bars });
+        if self.runtime.is_none_or(|r| r.evaluation == E::Auto)
+            && (self.source != "public" || strategy.timing != crate::strategy::Timing::Intrabar)
+        {
+            runtime.evaluation = E::Close;
+        }
+        runtime
     }
 
     pub async fn resolve(
         db: &Store,
         a: &Access,
         source: &Source,
-        request: Request,
+        mut request: Request,
         now: i64,
     ) -> Result<Self> {
         let until = parse(&request.end)?;
+        if let Some(mode) = request.signal_source {
+            ensure!(
+                !matches!(mode, SignalSource::Account | SignalSource::Strategy),
+                "历史行情请选择交易所或使用当前归档"
+            );
+            ensure!(
+                request
+                    .exchange
+                    .as_deref()
+                    .is_none_or(|v| Some(v) == mode.venue()),
+                "回测的信号来源和历史行情平台不一致"
+            );
+        }
         ensure!(
             until > 0 && until <= now,
             "结束时间必须是已经收盘的历史时间"
         );
-        let profile = match (request.strategy_id, request.profile) {
+        let profile = match (request.strategy_id.take(), request.profile.take()) {
             (Some(id), None) => {
                 let catalog = Catalog::load(db, a, None).await?;
                 ensure!(
@@ -192,6 +284,13 @@ impl Research {
             serde_json::to_vec(&profile)?.len() <= 262144,
             "策略草稿过大"
         );
+        if request.trade_archive.is_some() {
+            ensure!(
+                !super::calibrated::selected(&profile) && !super::calibration::selected(&profile),
+                "该策略已绑定模型及行情版本，请通过工作区行情选项读取"
+            );
+            return super::calibration::tape::resolve(db, &a.workspace, profile, request, until);
+        }
         if super::calibration::selected(&profile) {
             let c = super::calibration::compile(&profile)?;
             let opts = &c.profile.execution_modules;
@@ -206,7 +305,10 @@ impl Research {
             };
             let mut run = Self {
                 exchange: request
-                    .exchange
+                    .signal_source
+                    .and_then(SignalSource::venue)
+                    .map(str::to_owned)
+                    .or(request.exchange)
                     .unwrap_or_else(|| opts.context.venue.clone()),
                 symbol: request.symbol,
                 profile,
@@ -218,7 +320,9 @@ impl Research {
                 source: String::new(),
                 rolling_snapshot: request.rolling_snapshot,
                 signal_version: None,
-                signal_source: Default::default(),
+                signal_source: request.signal_source,
+                playback: None,
+                runtime: request.runtime,
                 evaluation_ms: None,
                 from,
                 until,
@@ -227,6 +331,11 @@ impl Research {
             return Ok(run);
         }
         if super::calibrated::selected(&profile) {
+            ensure!(
+                request.signal_source.is_none()
+                    && request.runtime.is_none_or(|r| r == Default::default()),
+                "旧版指令快照不可变，请使用策略组件重新生成信号后切换行情和时钟"
+            );
             let selected = super::calibrated::parse(&profile)?;
             let cfg = &selected.execution_modules;
             let mut settings = request.research_settings.unwrap_or_default();
@@ -253,6 +362,8 @@ impl Research {
                 rolling_snapshot: request.rolling_snapshot,
                 signal_version: None,
                 signal_source: Default::default(),
+                playback: None,
+                runtime: request.runtime,
                 evaluation_ms: None,
                 from,
                 until,
@@ -260,20 +371,34 @@ impl Research {
             super::calibrated::resolve(&mut run, request.all_history, now)?;
             return Ok(run);
         }
-        let exchange = source.venue(request.exchange.as_deref())?;
+        let source = if request.signal_source.is_some() {
+            &Source::Public
+        } else {
+            source
+        };
+        let exchange = source.venue(
+            request
+                .signal_source
+                .and_then(SignalSource::venue)
+                .or(request.exchange.as_deref()),
+        )?;
         let step = match source {
             Source::File { archive, .. } => archive.interval_secs,
             Source::Sample => request.sample_seconds.unwrap_or(10),
             Source::Public => request.sample_seconds.unwrap_or(60),
         };
         ensure!(
-            step > 0 && (matches!(source, Source::File { .. }) || [10, 60, 300].contains(&step)),
-            "采样周期请选 10 秒、1 分钟或 5 分钟"
+            step > 0
+                && (matches!(source, Source::File { .. })
+                    || crate::market::policy::SAMPLES.contains(&step)),
+            "不支持这个历史采样周期"
         );
-        ensure!(
-            !matches!(source, Source::Public) || exchange == "gate" || step >= 60,
-            "该平台的公开行情至少选择 1 分钟采样"
-        );
+        let requested = request.sample_seconds.unwrap_or(step);
+        let step = match source {
+            Source::Public => public_step(&exchange, step),
+            Source::Sample if step < 10 => 10,
+            _ => step,
+        };
         let from = if request.all_history {
             0
         } else {
@@ -294,6 +419,8 @@ impl Research {
             rolling_snapshot: request.rolling_snapshot,
             signal_version: None,
             signal_source: Default::default(),
+            playback: None,
+            runtime: request.runtime,
             evaluation_ms: None,
             from,
             until,
@@ -323,6 +450,12 @@ impl Research {
             run.from % i64::from(step) == 0 && run.until % i64::from(step) == 0,
             "时间范围须与 {step} 秒行情对齐"
         );
+        run.playback = Some(crate::market::policy::Playback::bars(
+            run.runtime,
+            requested,
+            step,
+            run.until - run.from,
+        ));
         Ok(run)
     }
 
@@ -382,7 +515,7 @@ impl Research {
     }
 
     pub fn key(&self) -> Result<String> {
-        fingerprint(&(
+        let base = (
             &self.exchange,
             &self.profile,
             &self.symbol,
@@ -391,7 +524,24 @@ impl Research {
             &self.research_settings,
             self.sample_seconds,
             &self.source,
-        ))
+        );
+        // The same exchange may be a frozen local archive or a public feed.
+        // Preserve historical keys for requests that predate both overrides.
+        let requested = self.playback.map(|p| p.requested_seconds);
+        if self.signal_source.is_some()
+            || self.runtime.is_some()
+            || requested.is_some_and(|s| s != self.sample_seconds)
+        {
+            fingerprint(&(
+                base,
+                self.signal_source,
+                self.runtime,
+                requested,
+                self.playback.and_then(|p| p.marks),
+            ))
+        } else {
+            fingerprint(&base)
+        }
     }
 
     /// Launch metadata only. The regular bar engine still rejects frozen
@@ -500,6 +650,31 @@ impl Research {
         check_range(&bars, 300, first, boundary).context("预热期行情不完整")?;
         Ok((boundary, bars))
     }
+    pub(crate) async fn research_basis(
+        &self,
+        db: &Store,
+        a: &Access,
+        plan: &Plan,
+    ) -> Result<Option<crate::backtest::Basis>> {
+        let basis = match (&plan.strategy.sizing, &self.research_settings.basis_id) {
+            (
+                crate::strategy::Sizing::Historical { .. }
+                | crate::strategy::Sizing::Settled { .. },
+                id,
+            ) => {
+                let id = id
+                    .as_deref()
+                    .context("请在更多设置中选取同策略的已完成回测作为凯利样本")?;
+                let ok:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM desk_runs WHERE workspace=? AND job_id=? AND hidden=0 AND source=?)")
+                    .bind(&a.workspace).bind(id).bind(&self.source).fetch_one(&db.app).await?;
+                ensure!(ok, "样本须来自本工作区的同一行情源");
+                Some(db.basis(a, id).await?)
+            }
+            (_, Some(_)) => bail!("当前仓位算法无需回测样本"),
+            (_, None) => None,
+        };
+        Ok(basis)
+    }
     pub async fn prepare(&self, db: &Store, a: &Access, source: Source) -> Result<Job> {
         self.prepare_tracked(db, a, source, &Preparation::default())
             .await
@@ -526,23 +701,7 @@ impl Research {
                 readable(tape.until)
             );
         }
-        let basis = match (&plan.strategy.sizing, &self.research_settings.basis_id) {
-            (
-                crate::strategy::Sizing::Historical { .. }
-                | crate::strategy::Sizing::Settled { .. },
-                id,
-            ) => {
-                let id = id
-                    .as_deref()
-                    .context("请在更多设置中选取同策略的已完成回测作为凯利样本")?;
-                let ok:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM desk_runs WHERE workspace=? AND job_id=? AND hidden=0 AND source=?)")
-                    .bind(&a.workspace).bind(id).bind(&self.source).fetch_one(&db.app).await?;
-                ensure!(ok, "样本须来自本工作区的同一行情源");
-                Some(db.basis(a, id).await?)
-            }
-            (_, Some(_)) => bail!("当前仓位算法无需回测样本"),
-            (_, None) => None,
-        };
+        let basis = self.research_basis(db, a, &plan).await?;
         if let Some((instrument, data)) = self.prepared_market(db, a, &source, &plan).await? {
             progress.add(
                 ((self.until - self.from) / i64::from(self.sample_seconds)) as u64,
@@ -600,6 +759,7 @@ impl Research {
         replacements.extend(meta.replacements);
         super::history::cache::coalesce(&mut replacements);
         let data = Dataset {
+            ordered: None,
             replacements,
             cross,
             version: format!("{} / {}s / {}", inst.exchange, step, &meta.id[..12]),
@@ -742,6 +902,19 @@ mod tests {
         let mut run: Research = serde_json::from_value(legacy.clone())?;
         assert_eq!(serde_json::to_value(&run)?, legacy);
         assert_eq!(run.signal_mode(), SignalSource::Strategy);
+        let original = run.key()?;
+        run.playback = Some(crate::market::policy::Playback::bars(None, 10, 10, 300));
+        assert_eq!(run.key()?, original);
+        run.playback = Some(crate::market::policy::Playback::bars(None, 1, 10, 300));
+        assert_ne!(run.key()?, original);
+        run.playback = None;
+        run.signal_source = Some(SignalSource::Gate);
+        assert_ne!(run.key()?, original);
+        run.runtime = Some(Default::default());
+        let public = run.key()?;
+        run.signal_source = None;
+        assert_ne!(run.key()?, public);
+        run.runtime = None;
         let fixed = fingerprint(&run)?;
         run.signal_source = Some(SignalSource::default());
         assert_ne!(fingerprint(&run)?, fixed);

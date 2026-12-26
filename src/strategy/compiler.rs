@@ -260,10 +260,9 @@ impl Plan {
                 "多周期确认需要一分钟或更细的连续行情"
             );
         }
-        ensure!(
-            self.strategy.timing != Timing::Intrabar || interval < self.strategy.period_secs,
-            "盘中策略需要小于主周期的采样数据"
-        );
+        // Equal widths are valid. Ordered prints may still drive the
+        // forming period, and candle-only replay can evaluate its close.
+        // The divisibility checks above protect actual indicator boundaries.
         Ok(())
     }
 

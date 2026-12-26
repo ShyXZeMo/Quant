@@ -67,7 +67,8 @@ function updateStageScope(locked){
   $("stage-reference").disabled=locked||!portable;
   $("stage-reference").required=false;
   $("stage-hedge").disabled=locked||!portable;
-  $("stage-holding").hidden=!portable;
+  $("stage-hedge").closest("label").hidden=formula;
+  $("stage-holding").hidden=!portable||formula&&!dual;
   const margin=marginPlan();
   for(const id of ["stage-margin-pct","stage-capital"]){
     $(id).closest("label").hidden=!margin;

@@ -20,6 +20,33 @@ const RiskComponents=(()=>{
     if(!m.hedge&&r.long_share_pct!=null)out.push("多空预算比例需要双向持仓。");
     return out;
   }
+  // The budget card is shared by every execution route. The linked plan
+  // keeps its own sharing policy and the basic plan keeps its native draft.
+  function position(ui,host,m,precise){
+    if(modulesOn()&&!portableStage())return;
+    const {node,button,refresh}=ui,linked=modulesOn();
+    const dual=linked?$("stage-hedge").value==="dual":!!m.hedge;
+    const mode=node("section","cmp-card cmp-mode"),group=node("div","cmp-mode-options");
+    group.setAttribute("role","group");group.setAttribute("aria-label","持仓模式");
+    const fixed=linked?$("stage-sharing").value==="split":!precise&&m.risk.long_share_pct!=null;
+    for(const [value,title,detail] of [
+      [false,"单向持仓","同一时间只持有一个方向"],
+      [true,"双向持仓",fixed?"多空按设定比例分配预算":"先触发先占用，多空共享剩余额度"]
+    ]){
+      const pick=button("",()=>{
+        if(value===dual)return;
+        if(linked)$("stage-hedge").value=value?"dual":"single";
+        else m.hedge=value;
+        refresh();
+        $("cmp-position")?.querySelector('[aria-pressed="true"]')?.focus({preventScroll:true});
+      },"cmp-mode-choice");
+      pick.dataset.mode=value?"dual":"single";
+      pick.setAttribute("aria-pressed",String(value===dual));
+      pick.append(node("strong",null,title),node("small",null,detail));group.append(pick);
+    }
+    mode.id="cmp-position";
+    mode.append(node("strong",null,"持仓模式"),group);host.append(mode);
+  }
   function render(ui,slots,m){
     const {panel,grid,button,choice,input,toggle,refresh,note}=ui,r=m.risk;
     const staged=modulesOn(),lots=m.execution?.lots;
@@ -99,7 +126,7 @@ const RiskComponents=(()=>{
         }))
     ],!!a,on=>{
       if(on){
-        m.allocation={pilot_pct:50,reserve_risk_usdt:1,pullback_pct:1,add_delay_secs:60};
+        m.allocation=ModuleTemplates.defaults.allocation();
         m.max_adds=1;
       }else{delete m.allocation;m.max_adds=0;}
     }));
@@ -117,5 +144,5 @@ const RiskComponents=(()=>{
       })
     ]));
   }
-  return {render,issues,stageConflict};
+  return {position,render,issues,stageConflict};
 })();

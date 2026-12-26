@@ -53,15 +53,64 @@ pub(super) struct Batch {
     start: Option<String>,
     /// UTC 截止时间，不允许将来数据。
     end: Option<String>,
-    /// 10、60 或 300 秒，默认 60 秒。本地归档使用原采样周期。
+    /// 可指定 Gate、Bitget、OKX 或 Binance 作为公开行情来源。
+    signal_source: Option<crate::workbench::replay::SignalSource>,
+    /// 普通策略使用工作区逐笔归档时指定数据集 ID，和 signal_source 互斥。
+    trade_archive: Option<String>,
+    /// 历史采样为 1、5、10、30、60 或 300 秒。缺少逐笔数据时返回估算标记。
     sample_seconds: Option<u32>,
+    runtime: Option<crate::market::policy::Runtime>,
     /// 仅单个方案可开启。首次完成后固定起点，后台只计算新增行情。
     #[serde(default)]
     follow: bool,
 }
 
 impl Batch {
-    fn window(&self, tape: &Source, now: i64) -> Result<(String, String, u32)> {
+    fn window(
+        &self,
+        tape: &Source,
+        now: i64,
+        catalog: &Catalog,
+        library: &Value,
+    ) -> Result<(String, String, u32)> {
+        let mut first = 0;
+        let mut last = now;
+        let mut grid = 1u32;
+        let mut preferred = 60;
+        for item in &self.variants {
+            let p = catalog.find(&item.strategy_id).context("未找到策略")?;
+            let id = self
+                .trade_archive
+                .as_deref()
+                .or_else(|| p["projection"]["dataset"].as_str());
+            if let Some(id) = id {
+                let data = library
+                    .as_array()
+                    .and_then(|rows| rows.iter().find(|r| r["id"] == id))
+                    .context("工作区中未找到指定逐笔归档")?;
+                preferred = data["interval"].as_u64().context("缺少归档周期")? as u32;
+                if self.signal_source.is_none() {
+                    first = first.max(data["start"].as_i64().context("缺少归档起点")?);
+                    last = last.min(data["until"].as_i64().context("缺少归档截止时间")?);
+                    grid = grid.max(preferred);
+                    continue;
+                }
+            }
+            let venue = self
+                .signal_source
+                .and_then(replay::SignalSource::venue)
+                .or(self.exchange.as_deref())
+                .unwrap_or("gate");
+            grid = grid.max(
+                if self.signal_source.is_some() || matches!(tape, Source::Public) {
+                    replay::public_step(venue, 1)
+                } else if matches!(tape, Source::Sample) {
+                    10
+                } else {
+                    1
+                },
+            );
+        }
         let step = match tape {
             Source::File { archive, .. } => {
                 ensure!(!self.follow, "归档不支持自动回测");
@@ -72,7 +121,7 @@ impl Batch {
                 );
                 archive.interval_secs
             }
-            _ => self.sample_seconds.unwrap_or(60),
+            _ => self.sample_seconds.unwrap_or(preferred),
         };
         ensure!(step > 0, "采样周期无效");
         if self.all_history {
@@ -89,8 +138,10 @@ impl Batch {
             (None, None) => {
                 let days = self.days.unwrap_or(7);
                 ensure!(days > 0, "天数必须大于零");
-                let end = tape.range(now).1.min(now) / i64::from(step) * i64::from(step);
-                let start = end - i64::from(days) * 86400;
+                let width = i64::from(step.max(grid));
+                let end = tape.range(now).1.min(last) / width * width;
+                let start = (end - i64::from(days) * 86400).max(first);
+                ensure!(start < end, "没有共同的已收盘行情");
                 Ok((replay::input_stamp(start)?, replay::input_stamp(end)?, step))
             }
             _ => anyhow::bail!("请同时指定区间的起点和终点"),
@@ -108,9 +159,18 @@ pub(super) async fn submit(ctx: &Context<'_>, q: Batch) -> Result<Value> {
     );
     let c = Catalog::load(ctx.db, ctx.access(), None).await?;
     ensure!(c.revision == q.revision, "策略版本已变化，请重新读取");
-    let tape = Source::open(ctx.db, ctx.access(), &q.source)?;
+    ensure!(
+        q.signal_source.is_none() || q.trade_archive.is_none(),
+        "逐笔归档与公开行情不能同时指定"
+    );
+    let tape = if q.signal_source.is_some() || q.trade_archive.is_some() {
+        Source::Public
+    } else {
+        Source::open(ctx.db, ctx.access(), &q.source)?
+    };
     let now = Utc::now().timestamp() - if q.follow { follow::PUBLISH_DELAY } else { 0 };
-    let (start, end, step) = q.window(&tape, now)?;
+    let library = crate::workbench::calibration::library(ctx.db, &ctx.access().workspace);
+    let (start, end, step) = q.window(&tape, now, &c, &library)?;
     let mut runs = Vec::with_capacity(q.variants.len());
 
     for (i, v) in q.variants.into_iter().enumerate() {
@@ -142,6 +202,9 @@ pub(super) async fn submit(ctx: &Context<'_>, q: Batch) -> Result<Value> {
             profile: Some(profile),
             research_settings: v.settings,
             sample_seconds: Some(step),
+            runtime: q.runtime,
+            signal_source: q.signal_source,
+            trade_archive: q.trade_archive.clone(),
             all_history: q.all_history,
             ..Default::default()
         };
@@ -156,10 +219,14 @@ pub(super) async fn submit(ctx: &Context<'_>, q: Batch) -> Result<Value> {
     let mut keys = HashSet::new();
     for (i, run) in runs.iter_mut().enumerate() {
         if q.all_history {
+            let shifted = run.from != first || run.until != last;
             run.from = first;
             run.until = last;
             run.start = replay::input_stamp(first)?;
             run.end = replay::input_stamp(last)?;
+            if shifted {
+                crate::workbench::calibration::resize(ctx.db, &ctx.access().workspace, run)?;
+            }
         }
         ensure!(
             keys.insert(run.key()?),
@@ -180,10 +247,10 @@ pub(super) async fn submit(ctx: &Context<'_>, q: Batch) -> Result<Value> {
         .reserve_group(ctx.access(), &runs, true, purpose)
         .await?;
     let jobs:Vec<_>=result.into_iter().zip(&runs).enumerate().map(|(index,((id,created),run))|
-        json!({"index":index,"job_id":id,"strategy_id":run.profile["id"],"symbol":run.symbol,"created":created})).collect();
+        json!({"index":index,"job_id":id,"strategy_id":run.profile["id"],"symbol":run.symbol,"exchange":run.exchange,"source":run.source,"signal_source":run.signal_source,"trade_archive":run.trade_archive(),"sample_seconds":run.sample_seconds,"playback":run.playback,"created":created})).collect();
     Ok(
-        json!({"revision":c.revision,"source":q.source,"exchange":runs[0].exchange,"start":runs[0].start,"end":runs[0].end,"timezone":"UTC",
-        "sample_seconds":step,"follow":q.follow,"jobs":jobs,"next":"backtest_results"}),
+        json!({"revision":c.revision,"source":runs[0].source,"exchange":runs[0].exchange,"start":runs[0].start,"end":runs[0].end,"timezone":"UTC",
+        "sample_seconds":runs[0].sample_seconds,"requested_seconds":step,"follow":q.follow,"jobs":jobs,"next":"backtest_results"}),
     )
 }
 

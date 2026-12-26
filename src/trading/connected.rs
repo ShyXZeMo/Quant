@@ -17,6 +17,7 @@ pub(crate) struct Session {
     digest: TapeHash,
     plan: Plan,
     job: Job,
+    book: crate::exchange::PaperBook,
 }
 
 impl Session {
@@ -29,6 +30,51 @@ impl Session {
             trader.ledger.previous().await?.is_none(),
             "账户已有历史任务，请先对账并创建新任务"
         );
+        Self::warm(trader, job)
+    }
+    /// Warm with verified native candles, then switch the empty execution
+    /// clock at their common boundary. No sub-minute history is invented.
+    pub async fn ordered(trader: Trader, job: Job, step: u32) -> Result<Self> {
+        let previous = trader.ledger.previous().await?;
+        let mut s = Self::warm(trader, job)?;
+        s.plan.validate_interval(step)?;
+        ensure!(s.last() % i64::from(step) == 0, "起始时间与采样边界不同");
+        s.job.data.interval_secs = step;
+        s.image.state.retime(step);
+        s.image.scope = s.trader.scope(&s.job)?;
+        if let Some(old) = previous {
+            ensure!(
+                s.trader.key.environment == "paper"
+                    && old.scope == s.image.scope
+                    && old.paused_at.is_none(),
+                "执行依据已变更或尚待对账，无法恢复原任务"
+            );
+            // Nothing in the disconnected interval may be turned into
+            // historical fills. Re-prime indicators, retain risk and cash.
+            let prev = old.state;
+            ensure!(
+                prev.account.orders().next().is_none()
+                    && Side::BOTH
+                        .into_iter()
+                        .all(|side| prev.account.lots(side) == 0)
+                    && !prev.account.liquidating,
+                "逐笔中断时仍有持仓或委托，无法推测成交，请保留原流水并新建模拟任务"
+            );
+            ensure!(
+                prev.last.is_some_and(|b| b.ts <= s.last())
+                    && prev.evaluated_ms.is_none_or(|at| at < s.last() * 1000),
+                "恢复时点早于账本最新行情"
+            );
+            let state = &mut s.image.state;
+            state.account = prev.account;
+            state.orders = prev.orders;
+            state.signals = prev.signals;
+            state.cancelled = prev.cancelled;
+            state.samples = prev.samples;
+        }
+        Ok(s)
+    }
+    fn warm(trader: Trader, job: Job) -> Result<Self> {
         ensure!(
             job.data.references.is_empty() && job.strategy.events.is_none(),
             "该信号依赖额外行情或事件，当前未接入交易所跟随"
@@ -64,6 +110,7 @@ impl Session {
             job,
             image,
             digest,
+            book: Default::default(),
         })
     }
 
@@ -114,13 +161,90 @@ impl Session {
             .await?;
         Ok(orders)
     }
+    /// Every ordered execution print is eligible for the paper matcher.
+    /// Only the evaluator is throttled. A newly submitted order cannot
+    /// consume the print that caused it, including equal exchange times.
+    pub(crate) fn paper_fills(
+        &self,
+        bar: Bar,
+        ms: i64,
+        volume: Option<f64>,
+        id: u64,
+    ) -> Result<Vec<ExternalFill>> {
+        ensure!(
+            self.trader.key.environment == "paper",
+            "实盘不能使用模拟成交"
+        );
+        let rows = self
+            .book
+            .fill(&self.image.state.account, &self.job, bar, ms, volume)?;
+        Ok(rows
+            .into_iter()
+            .map(|receipt| ExternalFill {
+                id: format!("paper_{}_{}_{}", receipt.order_id, ms, id),
+                receipt,
+            })
+            .collect())
+    }
+    fn track(&mut self, ms: i64, orders: &[Order]) {
+        self.book.track(&self.image.state.account, ms, orders)
+    }
+    pub async fn print(
+        &mut self,
+        bar: Bar,
+        signal: Option<Bar>,
+        ms: i64,
+        fills: Vec<ExternalFill>,
+    ) -> Result<Vec<Order>> {
+        if signal.is_none() && fills.is_empty() {
+            return Ok(vec![]);
+        }
+        let receipts = fills.iter().map(|r| r.receipt.clone()).collect::<Vec<_>>();
+        let old = self.image.state.evaluated_ms;
+        let step = if let Some(signal) = signal {
+            self.image
+                .state
+                .ordered(&self.job, &self.plan, [bar, signal], ms, &receipts)?
+        } else {
+            self.image.state.receive(&self.job, bar, ms, &receipts)?
+        };
+        ensure!(
+            self.trader.key.environment == "paper" || step.cancelled.is_empty(),
+            "存在未经交易所确认的撤单"
+        );
+        let orders = step.orders.clone();
+        self.track(ms, &orders);
+        self.trader
+            .record_trade(&self.image, bar, step, fills, old)
+            .await?;
+        Ok(orders)
+    }
     pub async fn advance(&mut self, bar: Bar, fills: Vec<ExternalFill>) -> Result<Vec<Order>> {
+        self.advance_on(bar, bar, fills).await
+    }
+    pub async fn advance_on(
+        &mut self,
+        bar: Bar,
+        signal: Bar,
+        fills: Vec<ExternalFill>,
+    ) -> Result<Vec<Order>> {
         let receipts = fills.iter().map(|f| f.receipt.clone()).collect::<Vec<_>>();
-        let step = self
-            .image
-            .state
-            .advance(&self.job, &self.plan, bar, &receipts)?;
-        ensure!(step.cancelled.is_empty(), "存在未经交易所确认的撤单");
+        let step = if (signal.liquidity_lots == Some(0) && signal.volume == 0.)
+            || (bar.liquidity_lots == Some(0) && bar.volume == 0.)
+        {
+            self.image
+                .state
+                .idle(&self.job, &self.plan, bar, signal, &receipts)?
+        } else {
+            self.image
+                .state
+                .advance_on(&self.job, &self.plan, bar, signal, &receipts)?
+        };
+        ensure!(
+            self.trader.key.environment == "paper" || step.cancelled.is_empty(),
+            "存在未经交易所确认的撤单"
+        );
+        self.track(bar.ts * 1000, &step.orders);
         self.digest.push(bar);
         self.image.history = self.digest.hex();
         let orders = step.orders.clone();
@@ -134,5 +258,98 @@ impl Session {
             )
             .await?;
         Ok(orders)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{storage::Store, strategy::Timing};
+    #[tokio::test]
+    async fn ordered_restart_keeps_flat_paper_cash_and_refuses_an_open_ledger() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Store::open(dir.path()).await?;
+        let mut job: Job = crate::domain::decode(include_bytes!("../../examples/rising.json"))?;
+        job.data.bars.truncate(3);
+        job.data.trade_from = job.data.bars.last().map(|b| b.ts);
+        let start = || async {
+            Session::ordered(
+                Trader::open(&db, "test", "restart", &job, false, false).await?,
+                job.clone(),
+                10,
+            )
+            .await
+        };
+        let mut s = start().await?;
+        s.image.state.account.cash = 17.25;
+        s.image.state.account.next_id = 21;
+        s.image.state.orders = 20;
+        s.trader
+            .ledger
+            .stream(&s.image, &s.trader.view(&s.image), &[])
+            .await?;
+        drop(s);
+        let s = start().await?;
+        assert_eq!(s.image.state.account.cash, 17.25);
+        assert_eq!(s.image.state.account.next_id, 21);
+        assert_eq!(s.image.state.orders, 20);
+        drop(s);
+        let other = Trader::open(&db, "test", "restart", &job, false, false).await?;
+        assert!(Session::ordered(other, job, 60).await.is_err());
+        Ok(())
+    }
+    #[tokio::test]
+    async fn ordered_same_ms_receipts_advance_independently_of_signal_clock() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let db = Store::open(folder.path()).await?;
+        let mut job: Job = crate::domain::decode(include_bytes!("../../examples/rising.json"))?;
+        job.strategy.period_secs = 180;
+        job.strategy.timing = Timing::Intrabar;
+        job.strategy.first = true;
+        job.strategy.warmup = 1;
+        job.strategy.clean_warmup = 0;
+        job.data.bars.truncate(3);
+        let start = job.data.bars.last().unwrap().ts;
+        job.data.trade_from = Some(start);
+        let lot = job.instrument.units();
+        let trader = Trader::open(&db, "test", "two_ticks", &job, false, false).await?;
+        let mut session = Session::ordered(trader, job.clone(), 10).await?;
+        let bar = Bar {
+            ts: start,
+            open: 100.,
+            high: 101.,
+            low: 100.,
+            close: 101.,
+            volume: lot,
+            ..Default::default()
+        };
+        let ms = start * 1000 + 900;
+        let orders = session.print(bar, Some(bar), ms, vec![]).await?;
+        assert_eq!(orders.len(), 1);
+        assert_eq!(session.exposure_after(&[])?, [0, 0]);
+        for id in 1..=3 {
+            let fills = session.paper_fills(bar, ms, Some(lot), id)?;
+            assert_eq!(fills.len(), 1);
+            assert!(session.print(bar, None, ms, fills).await?.is_empty());
+        }
+        assert_eq!(session.exposure_after(&[])?, [3, 0]);
+        assert_eq!(session.last(), start);
+        assert_eq!(session.image.state.samples, 3);
+        let seen: Vec<i64> = sqlx::query_scalar(
+            "SELECT json_extract(step,'$.observed_ms') FROM decisions ORDER BY ts",
+        )
+        .fetch_all(&session.trader.ledger.db)
+        .await?;
+        assert_eq!(seen, vec![ms; 4]);
+        let close = Bar {
+            ts: start + 10,
+            ..bar
+        };
+        session.advance(close, vec![]).await?;
+        assert_eq!(session.last(), start + 10);
+        drop(session);
+        let trader = Trader::open(&db, "test", "two_ticks", &job, false, false).await?;
+        assert!(Session::ordered(trader, job, 10).await.is_err());
+        Ok(())
     }
 }

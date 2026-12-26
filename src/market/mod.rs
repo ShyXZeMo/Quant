@@ -3,6 +3,7 @@ pub mod archive;
 pub mod collector;
 mod events;
 mod frames;
+pub mod policy;
 mod references;
 pub(crate) use references::Publications;
 
@@ -29,6 +30,9 @@ pub struct CrossClose {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Dataset {
+    /// Server-bound historical clock. Standard candle jobs predate this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ordered: Option<policy::Ordered>,
     /// Provenance of public research candles, including 5m warm-up and reference contracts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replacements: Vec<archive::Replacement>,
@@ -67,6 +71,17 @@ impl Dataset {
     pub fn validate(&self, plan: &Plan) -> Result<()> {
         ensure!(valid_name(&self.version), "数据版本必填");
         plan.validate_interval(self.interval_secs)?;
+        if let Some(clock) = &self.ordered {
+            ensure!(
+                self.archive.is_some()
+                    && self.trade_from.is_some_and(|t| t < clock.until)
+                    && clock.until <= 8_000_000_000
+                    && clock.until % i64::from(self.interval_secs) == 0
+                    && policy::SAMPLES.contains(&self.interval_secs)
+                    && plan.strategy.calibrated.is_none(),
+                "逐笔回放需要已核验的本地行情、起止和采样周期"
+            );
+        }
         if let Some(start) = self.trade_from {
             ensure!(
                 (0..=253402300799).contains(&start) && start % i64::from(self.interval_secs) == 0,

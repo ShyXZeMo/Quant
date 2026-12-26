@@ -219,11 +219,13 @@ function backtestBody(fresh=false,allHistory=false,align=true){
   if(issue)throw new Error(issue);
   const symbol=contractFor(p)||$("symbol").value.trim().toUpperCase();
   if(!/^[A-Z0-9_]{1,40}$/.test(symbol))throw new Error("请填写有效的合约代码。");
-  const exchange=researchExchange(),archive=frozenSource(p)?null:QuantDesk.archive();
+  const exchange=researchExchange(),archive=p?.projection||frozenSource(p)||externalHistory(p)?null:QuantDesk.archive();
   if(archive&&archive.instrument.symbol!==symbol)throw Error("所选归档为 "+archive.instrument.symbol+"，请更换策略或行情。");
   const body={symbol,exchange,start,end,prefer_existing:!fresh};
-  if(frozenSource(p))body.sample_seconds=replaySettings(p).context.interval;
-  else if(!$("bt-sampling").disabled)body.sample_seconds=Number($("bt-sampling").value);
+  if(!p.execution_modules?.calibrated)body.runtime=clocks.read();
+  if(externalHistory(p))body.signal_source=clocks.signal.value;
+  if(tradeArchive(p))body.trade_archive=tradeArchive(p).id;
+  if(!archive)body.sample_seconds=Number(clocks.sample.value);
   const input=researchProfile(p);
   if(input===p&&$("profile").value!==DRAFT){
     if(!Number.isInteger(state.revision))throw new Error("未读取到策略库版本，请刷新后重试。");
@@ -294,8 +296,22 @@ async function refresh(keepPages=false){
         sample.options[0].textContent=file.interval_secs+" 秒 · 归档周期";
       }
       setExchange(QuantDesk.venue());
-      $("bt-origin").textContent=QuantDesk.label()+" · 盘中信号按所选频率采样。每笔订单在下一可成交开盘模拟撮合。";
-      sample.onchange=()=>{syncWindow();updateHint();state.toolbar?.schedule({immediate:true});};
+      // One debounce for the whole group. Selecting a market should not close
+      // the menu or start a separate job for each successive adjustment.
+      const refresh=()=>{
+        syncWindow();updateHint();
+        const large=!state.customDates&&utcSeconds(instant("end"))-selectedStart()>31*86400;
+        state.toolbar?.schedule({keepMenu:true,lookup:large});
+      };
+      sample.onchange=clocks.evaluate.onchange=clocks.matching.onchange=refresh;
+      clocks.signal.onchange=()=>{
+        const p=profile();
+        if(!p?.projection&&!frozenSource(p)&&QuantDesk.network()==="mainnet")setExchange(clocks.signal.value);
+        if(!canFollow(p)){state.followLatest=false;state.tail=null;}
+        const range=frozenSource(p);
+        if(!state.customDates||range&&(selectedStart()<range.start||utcSeconds(instant("end"))>range.until))defaultDates(p);
+        refresh();
+      };
     }
     state.componentSources=catalog.component_sources||[];state.profiles=catalogProfiles(catalog);state.equivalents=catalog.equivalent_profiles;state.revision=catalog.revision;
     state.defaults=catalog.research_defaults||{};state.archiveOnly=catalog.archive_only||[];

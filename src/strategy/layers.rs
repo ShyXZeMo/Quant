@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Binding {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<crate::market::policy::Runtime>,
     pub policy: Policy,
     pub until: i64,
 }
@@ -202,6 +204,11 @@ fn bps(n: f64) -> bool {
 
 impl Policy {
     pub(crate) fn compile(&self) -> Result<Rules> {
+        self.compile_for(true)
+    }
+    /// Only archived decisions need to lie on the selected execution grid.
+    /// A running cursor has already verified the source on its original grid.
+    pub(crate) fn compile_for(&self, replay: bool) -> Result<Rules> {
         let m = &self.context;
         m.instrument().validate()?;
         ensure!(
@@ -221,8 +228,7 @@ impl Policy {
                 && s.start > 0
                 && s.until > s.start
                 && s.until <= 8_000_000_000
-                && s.start % step == 0
-                && s.until % step == 0,
+                && (!replay || (s.start % step == 0 && s.until % step == 0)),
             "校准归档指纹或时间范围无效"
         );
         let costs = &self.costs;

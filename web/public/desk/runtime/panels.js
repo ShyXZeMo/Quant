@@ -82,14 +82,15 @@ const QuantTerminal = (()=>{
   function feedStatus(m){
     const key=m.task?.feed_state;
     if(m.task?.state!=="running"||!key||m.runnerOnline===false||m.task.error)return null;
-    const rate=m.job?.evaluation_ms,step=m.job?.sample_seconds,at=m.activity?.view?.last_ts;
-    const close=at&&step?"下次收盘 "+clock(at+step):"仍按基础 K 线收盘评估";
-    if(m.job?.result?.realtime&&key==="streaming")return {key,label:step+" 秒",detail:"逐笔确认首价 · "+step+" 秒收盘评估"};
+    const job=m.job,step=job?.sample_seconds,at=m.activity?.view?.last_ts;
+    const rate=QuantExecution.frequency(job);
+    const close=at&&step?"下次收盘 "+clock(at+step) :"首根采样尚未收盘";
+    const detail=[step?QuantExecution.time(step)+" K 线":"",rate+"评估",QuantExecution.matching(job,m.task.remote)].filter(Boolean).join(" · ");
     const state={
-      connecting:["连接中","正在连接逐笔行情 · "+close],
-      aligning:["补齐中","当前逐笔窗口不完整 · "+close],
-      idle:["待成交","等待新的逐笔成交 · "+close],
-      streaming:[rate?"逐笔 "+rate+" ms":"逐笔","按实时成交评估"+(rate?"，最短间隔 "+rate+" 毫秒":"")],
+      connecting:["连接中","连接行情 · "+close],
+      aligning:["对齐中","对齐行情时间 · "+close],
+      idle:["待成交","等待新成交 · "+close],
+      streaming:[rate,detail],
     }[key];
     return state?{key,label:state[0],detail:state[1]}:null;
   }
@@ -112,7 +113,7 @@ const QuantTerminal = (()=>{
     selectStrategy.style.setProperty("--name-width",Math.min(30,Math.max(8,Array.from(name).reduce((n,c)=>n+(c.charCodeAt(0)>255?1:.61),0)+2.6))+"em");
     txt("qx-run-symbol",[QuantDesk.platform(m.record?.exchange||QuantDesk.venue()),m.symbol,m.account?.label,m.account&&environment(m)].filter(Boolean).join(" · "));
     const feed=feedStatus(m);
-    const summary=!m.id||m.job?.direct||feed?facts([["杠杆",num(r?.leverage??p?.rules?.leverage??p?.custom_position?.leverage)+"×"],["评估",feed?.label||(m.job?.evaluation_ms?m.job.evaluation_ms+" ms":r?m.job.sample_seconds+" 秒":"启动时选")],["任务权益",num(m.activity?.point?.equity)],["成交",num(m.activity?.view?.fills)]]):facts([["杠杆",num(r?.leverage??p?.rules?.leverage??p?.custom_position?.leverage)+"×"],["收益率",pct(r?.return_pct,true)],
+    const summary=!m.id||m.job?.direct||feed?facts([["杠杆",num(r?.leverage??p?.rules?.leverage??p?.custom_position?.leverage)+"×"],["评估",feed?.label||(r?QuantExecution.frequency(m.job):"启动时选")],["任务权益",num(m.activity?.point?.equity)],["成交",num(m.activity?.view?.fills)]]):facts([["杠杆",num(r?.leverage??p?.rules?.leverage??p?.custom_position?.leverage)+"×"],["收益率",pct(r?.return_pct,true)],
       ["最大回撤",pct(r?.max_drawdown_pct)],["成交",r?.fills??"—"]]);
     if(feed){
       const cell=summary.children[1];
@@ -155,7 +156,7 @@ const QuantTerminal = (()=>{
     if(settingsKey!==stamp){
       settingsKey=stamp;
       const box=$("qx-run-settings");
-      box.replaceChildren(facts([["行情来源",E.source(source)],["策略周期",inputs(p).minutes+" 分钟"],["基础 K 线",r?m.job.sample_seconds+" 秒":"启动时选"],["盘中评估",m.job?.evaluation_ms?m.job.evaluation_ms+" 毫秒":"按策略周期"],
+      box.replaceChildren(facts([["行情来源",E.source(source)],["策略周期",inputs(p).minutes+" 分钟"],["基础 K 线",r?m.job.sample_seconds+" 秒":"启动时选"],["评估频率",r?QuantExecution.frequency(m.job):"启动时选"],["撮合方式",r?QuantExecution.matching(m.job,m.task?.remote):"启动时选"],
         ["初始资金",num(r?.capital)],["杠杆",num(r?.leverage??p?.rules?.leverage??p?.custom_position?.leverage)+"×"],["手续费",r?.simulation?r.simulation.fee_bps+" bp":"—"],
         ["止损 · 多",p?.rules?.risk?.stop_long],["止损 · 空",p?.rules?.risk?.stop_short],["开仓比例公式",p?.rules?.risk?.size]]));
       if(changed)box.append(note("策略库已更新或该版本来自草稿。此任务沿用已保存的策略快照。"));
@@ -356,7 +357,7 @@ const QuantTerminal = (()=>{
     const s=signals.find(x=>key(x)===m.candidate)||signals[0],e=s?.evidence;
     const g=r?.rules||inputs(p).groups;
     const status=runLabel(t),point=a?.point,feed=feedStatus(m);
-    const sample=m.job?.evaluation_ms?m.job.evaluation_ms+" ms":r?m.job.sample_seconds+" 秒":"启动时选";
+    const sample=r?QuantExecution.time(m.job.sample_seconds):"启动时选";
     const time=point?.ts||(!m.task?r?.end_ts:null);
     const current=!r?"data":m.active&&a?.view?.pending?"execution":t?"monitor":s?"signal":"regime";
     rt.currentStep=current;
@@ -364,9 +365,9 @@ const QuantTerminal = (()=>{
     const source=E.source(m.record?.source||QuantDesk.selected());
     const title=p?.name||"请选择策略";
     const body=m.job?.direct?facts([["交易合约",m.symbol],["基础 K 线",m.job.sample_seconds+" 秒"],
-      ...(r?.realtime?[["信号行情",QuantDesk.platform(a?.requirements?.signal_exchange||r.signal_exchange||m.job.exchange)],
-      ["执行平台",QuantDesk.platform(m.job.exchange)]]:[]),
-      ["判断方式",feed?feed.detail:m.job.evaluation_ms?"逐笔 · "+sample:m.job.timing==="close"?"收盘确认":"K 线采样"],
+      ["行情来源",m.job.source==="sample"?"示例行情":QuantDesk.platform(a?.requirements?.signal_exchange||r.signal_exchange||m.job.exchange)],
+      ["执行平台",QuantDesk.platform(m.job.exchange)],["评估频率",QuantExecution.frequency(m.job)],
+      ["撮合方式",QuantExecution.matching(m.job,m.task?.remote)],
       ["最新评估",clock(a?.requirements?.ts||time)],["最新价",num(a?.requirements?.price??point?.close)],["收盘样本",num(a?.view?.samples)]])
       :facts([["交易合约",m.symbol],["K 线周期",inputs(p).minutes?inputs(p).minutes+" 分钟":"—"],["采样",sample],
       ["数据行",num(r?.samples)],["起始 · 北京",clock(r?.start_ts)],["截止 · 北京",clock(r?.end_ts)],
@@ -400,7 +401,7 @@ const QuantTerminal = (()=>{
       e?E.checks(g?.market,e.market_checks,e.market,"市场过滤"):requirements(m,g,true),e?E.indicators(s,{...p,computed:r.indicators}):tools(m));
     stage("signal",s?dir(s.side):waiting,s?E.label(s):stamp,...(s?[menu,E.details(s,{...p,computed:r.indicators},g)]:[requirements(m,g,false),tools(m)]));
     const ord=e?.order;
-    if(precise)stage("execution",waiting,t?.remote?"交易所回执":"逐笔撮合",
+    if(precise)stage("execution",waiting,QuantExecution.matching(m.job,t?.remote),
       executionPositions(m,ord),tools(m));
     else stage("execution",ord?"已生成委托":s?"未委托":m.activity?.view?.pending?"回执核对中":"暂无新委托",ord?"#"+ord.id:s?E.label(s):waiting,
       facts([["信号时间",clock(s?.ts)],["下单手数",num(ord?.lots)],["合约乘数",num(r.instrument?.contract_size)],["每手张数",num(r.instrument?.lot_size)],

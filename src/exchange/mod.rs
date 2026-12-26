@@ -1,5 +1,7 @@
 //! Execution adapters return receipts only. The decision engine owns all state changes.
 pub mod credentials;
+mod paper;
+pub(crate) use paper::PaperBook;
 pub mod private;
 pub mod public;
 pub mod venue;
@@ -24,13 +26,26 @@ pub(crate) fn simulate_at(
     open_time: i64,
     price_at: f64,
 ) -> Result<Vec<Receipt>> {
+    simulate_visible(account, job, bar, open_time, price_at, |_| true)
+}
+pub(crate) fn simulate_visible(
+    account: &Account,
+    job: &Job,
+    bar: Bar,
+    open_time: i64,
+    price_at: f64,
+    eligible: impl Fn(u64) -> bool,
+) -> Result<Vec<Receipt>> {
     let mut remaining = bar.liquidity_lots.unwrap_or(i64::MAX);
     let mut receipts = Vec::new();
     let mut orders: Vec<_> = account.orders().collect();
     orders.sort_by_key(|o| (o.action.increase(), o.id));
     let mut interim = (orders.len() > 1).then(|| account.clone());
     for order in orders {
-        if remaining == 0 || order.visible_at + i64::from(job.simulation.latency_secs) > open_time {
+        if remaining == 0
+            || !eligible(order.id)
+            || order.visible_at + i64::from(job.simulation.latency_secs) > open_time
+        {
             continue;
         }
         let mut lots = remaining

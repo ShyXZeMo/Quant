@@ -315,6 +315,7 @@ function selectFactorEditor(rules){
     for(const id of ["score-legacy-migration","strategy-review-overlap",
                      "duplicate-filter-actions","combo-bt-note","open-strategy-overlaps"])$(id).hidden=true;
   }
+  StrategyComponents.load(p);
   if(ruleModel())renderRules();
   syncWorkTabs();scheduleRuleFeed(0);
 }

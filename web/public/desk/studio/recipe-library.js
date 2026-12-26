@@ -102,7 +102,7 @@ const RecipeLibrary=(()=>{
     for(const [d,k] of SignalLayers.refs({scores}))roots.add(d[k].toLowerCase());
     if(scene)roots.add(scene.metric.toLowerCase());
     const defs=donor.indicator_library;
-    for(const id of roots)if(!defs.some(d=>d.id.toLowerCase()===id))throw Error("来源缺少指标 "+id);
+    for(const id of roots)if(!defs.some(d=>d.id.toLowerCase()===id))throw Error("模板缺少指标 "+id);
     const template=all?defs:indicatorSubset(defs,roots);
     const {additions,resolvedIds:ids}=resolveIndicatorTemplate(template,target.indicator_library);
     if(target.indicator_library.length+additions.length>128)throw Error("合并后超过 128 个指标，请先移除未使用项。");
@@ -116,7 +116,7 @@ const RecipeLibrary=(()=>{
   const conflictAt=(message,part)=>Object.assign(Error(message),{part});
   function adoptLinked(out,donor,part){
     const other=donor.execution_modules;
-    if(out.projection)throw Error("请先关闭精细撮合，再复用联动分仓。");
+    if(out.projection)throw Error("请先关闭精细分仓，再复用联动分仓。");
     if(part==="linked"){
       const conflict=RiskComponents.stageConflict(out.rules);
       if(conflict)throw conflictAt(conflict,out.rules.allocation?"allocation":out.rules.reductions?.length?"reductions":"lots");
@@ -141,12 +141,12 @@ const RecipeLibrary=(()=>{
     out.rules.hedge=!!out.execution_modules.context.hedge||out.execution_modules.context.long_pct!=null;
   }
   function mix(profile,source,key,mode="replace"){
-    if(!entries(source).some(([k])=>k==="part-"+key))throw Error("来源未配置这一阶段。");
+    if(!entries(source).some(([k])=>k==="part-"+key))throw Error("模板未配置这一阶段。");
     const out=structuredClone(profile),s=structuredClone(source),m=out.rules,other=s.rules;
     if(!m)throw Error("只读历史版本请先复制为可编辑策略。");
     if(!["replace","all","any"].includes(mode))throw Error("请选择组合方式。");
     const linked=key.startsWith("linked");
-    if(riskPages[key]&&out.projection)throw Error("精细撮合使用独立的分批和保护规则，请先关闭精细撮合。");
+    if(riskPages[key]&&out.projection)throw Error("精细分仓使用独立的分批和保护规则，请先关闭精细分仓。");
     if(out.execution_modules&&!linked&&riskPages[key]&&!["exit","exit_long","exit_short","pause","expiry","performance"].includes(key))
       throw conflictAt("基础执行模块与当前联动分仓重复，请先切换到基础执行。","linked");
     if(linked)adoptLinked(out,s,key);
@@ -166,19 +166,19 @@ const RecipeLibrary=(()=>{
     if(scoreKeys.includes(key))required.push(key);
     for(const k of required){
       const layer=other.scores?.[k];
-      if(!layer)throw Error("来源缺少"+SignalLayers.names[k]);
+      if(!layer)throw Error("模板缺少"+SignalLayers.names[k]);
       scores[k]=structuredClone(layer);
     }
     const {rewrite,added}=bindIndicators(m,other,formulas,scores,key==="indicators",scene);
     if(policy?.expression)policy.expression=rewrite(policy.expression);
     for(const [k,layer] of Object.entries(scores)){
       if(key!==k&&m.scores?.[k]&&!same(m.scores[k],layer))
-        throw conflictAt("当前"+SignalLayers.names[k]+"与来源不同。请先明确复用该评分层，避免改变其他条件。",k);
+        throw conflictAt("当前"+SignalLayers.names[k]+"与模板不同。请先明确复用该评分层，避免改变其他条件。",k);
       m.scores??={};m.scores[k]=layer;
     }
     if(formulas.some(x=>/\bevent_(?:risk|score|age|confidence|surprise|count)\b/i.test(x))){
-      if(!other.events)throw Error("来源缺少事件配置。");
-      if(m.events&&!same(m.events,other.events))throw Error("请先复用来源的事件因子，再复制相关条件。");
+      if(!other.events)throw Error("模板缺少事件配置。");
+      if(m.events&&!same(m.events,other.events))throw Error("请先应用模板中的事件因子，再复制相关条件。");
       m.events=other.events;
     }
     for(const k of conditions){

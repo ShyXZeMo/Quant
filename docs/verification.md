@@ -28,6 +28,10 @@ python tools/binding_check.py --binary target/debug/quantxzemo --web web/dist
 
 ## 重点检查
 
+- 运行 `cargo test --locked --lib -- independent_clocks_share ordinary_tape_clocks evaluation_never_changes historical_mark_grids missing_tail_estimates`。覆盖四种评估频率、两种模拟撮合、完整与缺失的归档窗口、尾部无交易和部分成交。
+- 使用临时工作区选择同一平台的本机逐笔归档和公开 K 线，检查报告分别保留所选来源。切换到仅有分钟线的公开历史时，确认秒级请求显示实际可用周期和估算标记。重新打开报告核对来源与选择项。
+- 运行模式切到交易所时检查撮合锁定为交易所回执，不提交订单。用合成行情测试边界标记价、同毫秒不同成交和已结束窗口的迟到消息。
+
 - 盘中行情按新成交触发。分别验证 200 毫秒与 20 毫秒的最短评估间隔、重复成交过滤、断线重连、同秒多个信号、恢复后防重以及收盘指标只推进一次。
 - 多周期策略验证参照行情延迟、过期缓存和单分钟缺口。仅在同一交易所、同一合约、连续且已收盘的一分钟数据齐全时聚合五分钟线。真实缺口未恢复时停止推进。
 - 验证多账户任务独立、A3-1 与 D2-1 双向持仓、策略切换、账户位置稳定、重试收起旧异常、移除暂停或异常任务后保留流水，以及未决委托阻止更新。用固定响应区分交易所资产、合约和持仓模式问题。
@@ -129,3 +133,13 @@ cargo test --locked --release --lib compare_streaming_execution -- --ignored --n
 `public_signal_clock` 是另一个默认跳过的可选验证。它连接公开行情、用临时模拟账本检查实时窗口，不需要交易所凭据。通过 `QX_PUBLIC_VENUE` 选择执行平台，`QX_PUBLIC_INTERVALS` 指定观察窗口个数。需要对照时再设置 `QX_PUBLIC_SIGNAL`。使用 `public_minute_clock_with_dual_positions` 或 `public_five_minute_clock_with_dual_positions` 可以用内置合成规则单独核对公开的 1 分钟或 5 分钟收盘。这两项不需要本机研究数据，默认跳过。公开行情受网络、交易所发布时间与限流影响，不能替代离线一致性检查。
 
 Bitget 的实时 1 分钟、5 分钟精细撮合允许交易所用上一根收盘价作为开盘价。验证时要对比上一笔、首笔、最高价、最低价、收盘价和成交量。信号时钟用实际首笔，指标保留交易所发布的 K 线。收盘时如果交易所仍返回旧数据，只补读同平台的公开行情。补读超时要保留错误，不得再次发单或用其他交易所的价格推进。标记价使用 `type=mark`，出现非零成交量时拒绝当作标记价处理。
+
+### 验证公开历史和估算标记
+
+`external_candle_replay` 默认跳过。设置 `QX_PUBLIC_VENUE`、`QX_PUBLIC_STEP`（秒）和 `QX_PUBLIC_HOURS`（小时），再运行下列命令。测试使用临时目录和公开行情，默认使用合成规则。也可在本机指定上文的行情与策略文件。公开数据不足时，核对回测的请求周期、实际周期、逐笔覆盖率及估算标记。再次准备时应命中相同归档。跨平台补源记录必须与不可变归档匹配。
+
+```sh
+cargo test --locked --release --lib external_candle_replay -- --ignored --nocapture
+```
+
+常规离线测试 `independent_clocks_share_calibration_but_not_future_prices` 会验证不同评估频率和撮合方式的组合，并检查缺失补源记录的任务无法生成报告。`overlapping_research_inputs_report_each_substituted_close_once` 检查同一时段不会重复计数。

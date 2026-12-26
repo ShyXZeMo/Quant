@@ -1,0 +1,406 @@
+//! Loss-sensitive direct execution. The public signal feed, candle builder,
+//! evaluator and broker share ordering, but have separate watermarks.
+use super::{
+    Access, Account, Guards, Job, Order, PositionMode, Research, Result, Runner, Session, Source,
+    Store, Task, Trader, ensure, order_batch, verify_inventory,
+};
+use crate::{
+    config::JOB_FORMAT,
+    domain::{Bar, Instrument},
+    market::policy::{Matching, Runtime, Trigger},
+    trading::ExternalFill,
+    workbench::{
+        calibration::feed, connected, cross, direct, layered::markets::Markets, quotes,
+        ticks::CLOSE_LAG_MS,
+    },
+};
+use anyhow::Context;
+use chrono::Utc;
+use tokio::time::{Duration, Instant, sleep};
+
+fn now() -> i64 {
+    Utc::now().timestamp_millis()
+}
+
+pub(in crate::workbench) async fn execute(
+    db: &Store,
+    task: &Task,
+    a: &Access,
+    account: Account,
+    run: Research,
+    report: Option<Job>,
+) -> Result<()> {
+    if !task.current(db).await? {
+        return Ok(());
+    }
+    let mut warm = Warm::prepare(&run, report).await?;
+    let trader = Trader::open(
+        db,
+        &task.workspace,
+        &format!("desk-{}", task.id),
+        &warm.job,
+        task.remote,
+        false,
+    )
+    .await?;
+    let mode = PositionMode::required(warm.job.strategy.hedge);
+    let runner = if task.remote {
+        let leverage = warm.job.strategy.leverage;
+        let runner = connected::runner(db, task, a, account, &run, leverage).await?;
+        if !task.current(db).await? {
+            return Ok(());
+        }
+        Some(runner)
+    } else {
+        None
+    };
+    if !task.feed(db, Some("aligning")).await? {
+        return Ok(());
+    }
+    {
+        let mut future = std::pin::pin!(warm.align());
+        loop {
+            tokio::select! {
+                result=&mut future=>break result?,
+                _=sleep(Duration::from_millis(400))=>if !task.current(db).await? {return Ok(());}
+            }
+        }
+    }
+    let mut desk = warm.arm(trader, runner, mode).await?;
+    if let Some(runner) = &desk.runner {
+        if !task.current(db).await? {
+            return Ok(());
+        }
+        let job = desk.session.job();
+        runner
+            .prepare_settings(
+                &run.symbol,
+                mode,
+                job.strategy.leverage,
+                job.simulation.capital,
+            )
+            .await?;
+    }
+    if !task.feed(db, Some("streaming")).await? {
+        return Ok(());
+    }
+    let mut checked = Instant::now();
+    loop {
+        if checked.elapsed() >= Duration::from_millis(400) {
+            if !task.current(db).await? {
+                return Ok(());
+            }
+            checked = Instant::now();
+        }
+        if desk.next().await? && !task.feed(db, Some("streaming")).await? {
+            return Ok(());
+        }
+    }
+}
+
+struct Warm {
+    job: Job,
+    signal: Instrument,
+    markets: Markets,
+    runtime: Runtime,
+    step: u32,
+}
+impl Warm {
+    async fn prepare(run: &Research, report: Option<Job>) -> Result<Self> {
+        let (plan, simulation) = match &report {
+            Some(old) => (old.compile()?, old.simulation.clone()),
+            None => {
+                let (plan, simulation) = run.execution()?;
+                direct::supported(&plan.strategy)?;
+                (plan, simulation)
+            }
+        };
+        let runtime = run.execution_clock(&plan.strategy);
+        let step = run.sample_seconds;
+        let instrument = Source::Public
+            .instrument(&run.exchange, &run.symbol)
+            .await?;
+        if let Some(job) = &report {
+            ensure!(
+                instrument == job.instrument
+                    && step == job.data.interval_secs
+                    && job.data.references.is_empty()
+                    && job.strategy.events.is_none(),
+                "合约规格、采样或信号依据不支持跟随，请重新核对"
+            );
+        }
+        let signal = if run.signal_exchange() == run.exchange {
+            instrument.clone()
+        } else {
+            Source::Public
+                .instrument(run.signal_exchange(), &run.symbol)
+                .await?
+        };
+        // Standalone indicators can be primed from closed native candles.
+        // Never expand a one-minute bar into guessed sub-minute prices.
+        let mut prefix = run.clone();
+        prefix.sample_seconds = if feed::native(&signal.exchange, step) {
+            step
+        } else {
+            60
+        };
+        let data = direct::activation_data(&mut prefix, &Source::Public, &plan, &signal).await?;
+        let markets = Markets::new(&instrument, &signal, step).await?;
+        let job = Job {
+            format: JOB_FORMAT.into(),
+            strategy: plan.strategy,
+            simulation,
+            instrument,
+            data,
+            basis: report.and_then(|job| job.basis),
+        };
+        job.compile()?;
+        Ok(Self {
+            job,
+            signal,
+            markets,
+            runtime,
+            step,
+        })
+    }
+    async fn align(&mut self) -> Result<()> {
+        let native = self.job.data.interval_secs;
+        let start = self.markets.start(i64::from(native));
+        let from = self.job.data.trade_from.context("启动缺少预热边界")?;
+        let (_, _, _) = self.markets.align(start, i64::from(native)).await?;
+        let extension = async {
+            let edge = start - i64::from(native);
+            ensure!(edge >= from, "预热边界不晚于准备时点");
+            // Opening two subscriptions can span more than one candle.
+            // Fetch the last close with the publication-aware reader even
+            // when several older closes must be appended before it.
+            let (mut bars, last) = tokio::try_join!(
+                quotes::recent(&self.signal, native, from, edge),
+                quotes::closed(&self.signal, native, edge)
+            )?;
+            bars.push(last);
+            Ok(bars)
+        };
+        let (bars, linked) = tokio::try_join!(
+            extension,
+            cross::collect(
+                &Source::Public,
+                &self.signal,
+                &self.job.strategy,
+                from,
+                start
+            )
+        )?;
+        crate::workbench::replay::check_range(&bars, native, from, start)?;
+        self.job.data.bars.extend(bars);
+        self.job.data.cross.extend(linked);
+        self.job.data.trade_from = Some(start);
+        Ok(())
+    }
+    async fn arm(
+        self,
+        trader: Trader,
+        runner: Option<Runner<'_>>,
+        mode: PositionMode,
+    ) -> Result<Desk<'_>> {
+        let session = Session::ordered(trader, self.job, self.step).await?;
+        Ok(Desk {
+            session,
+            runner,
+            guards: Guards::default(),
+            mode,
+            markets: self.markets,
+            signal: self.signal,
+            runtime: self.runtime,
+            trigger: Trigger::default(),
+            receipts: vec![],
+            checked: Instant::now(),
+        })
+    }
+}
+
+struct Desk<'a> {
+    session: Session,
+    runner: Option<Runner<'a>>,
+    guards: Guards,
+    mode: PositionMode,
+    markets: Markets,
+    signal: Instrument,
+    runtime: Runtime,
+    trigger: Trigger,
+    receipts: Vec<ExternalFill>,
+    checked: Instant,
+}
+impl Desk<'_> {
+    async fn verify(&mut self) -> Result<()> {
+        if let Some(r) = &self.runner {
+            let snapshot = r.snapshot().await?;
+            verify_inventory(&self.session, &self.receipts, &snapshot)?;
+            self.guards
+                .check_exposure(self.session.exposure_after(&self.receipts)?)?;
+            if self.guards.0.iter().any(Option::is_some) {
+                self.guards
+                    .verify(&r.api, &self.session.job().instrument, self.mode)
+                    .await?;
+            }
+            self.checked = Instant::now();
+        }
+        Ok(())
+    }
+    async fn submit(&mut self, mut orders: Vec<Order>, bar: Bar, ms: i64) -> Result<()> {
+        if self.runner.is_none() || orders.is_empty() {
+            return Ok(());
+        }
+        self.verify().await?;
+        let r = self.runner.as_ref().unwrap();
+        if !r.task.current(r.db).await? {
+            return Ok(());
+        }
+        ensure!(now() - ms < 5000, "行情已过期，停止提交委托");
+        order_batch(self.mode, &mut orders)?;
+        for order in &orders {
+            r.submit(
+                &self.session,
+                order,
+                bar.close,
+                &mut self.guards,
+                &mut self.receipts,
+            )
+            .await?;
+        }
+        Ok(())
+    }
+    async fn next(&mut self) -> Result<bool> {
+        let start = self.session.last();
+        let step = i64::from(self.session.job().data.interval_secs);
+        let end = start + step;
+        self.markets.read().await?;
+        ensure!(
+            now() < (end + step.max(15)) * 1000,
+            "实时成交已过期，停止推进"
+        );
+        let Some((p, signal)) = self.markets.next() else {
+            return Ok(false);
+        };
+        if p.ms >= end * 1000 {
+            let lag = end * 1000 + CLOSE_LAG_MS - now();
+            if lag > 0 {
+                sleep(Duration::from_millis(lag as u64)).await;
+            }
+            self.close(start, end).await?;
+            return Ok(true);
+        }
+        ensure!(p.ms >= start * 1000, "收盘后收到上一周期的成交");
+        let lag = p.ms - now();
+        if lag > 0 {
+            sleep(Duration::from_millis(lag as u64)).await;
+        }
+        self.markets.execution.raw.marks_through(p.ms)?;
+        if let Some(s) = &mut self.markets.signal {
+            s.raw.marks_through(p.ms)?;
+        }
+        let shared = self.markets.signal.is_none();
+        let tape = if signal {
+            self.markets.signal.as_mut().unwrap()
+        } else {
+            &mut self.markets.execution
+        };
+        let first = tape.first.is_none();
+        tape.next = None;
+        tape.push(p, end)?;
+        let due = (shared || signal) && self.trigger.due(self.runtime.evaluation, p.ms);
+        let sample = if due { Some(tape.forming(p.ms)?) } else { None };
+        let bar = self.markets.execution.latest(p.ms)?;
+        let fills = if self.runner.is_some() {
+            // A returned exchange fill can postdate a buffered trade.
+            // Never give the earlier quote access to such a receipt.
+            if self
+                .receipts
+                .iter()
+                .any(|f| f.receipt.visible_at > bar.visible())
+            {
+                return Ok(false);
+            }
+            std::mem::take(&mut self.receipts)
+        } else if !signal && (self.runtime.matching == Matching::Trades || first) {
+            let units = (self.runtime.matching == Matching::Trades).then_some(p.volume);
+            self.session.paper_fills(bar, p.ms, units, p.id)?
+        } else {
+            vec![]
+        };
+        let orders = self.session.print(bar, sample, p.ms, fills).await?;
+        self.submit(orders, bar, p.ms).await?;
+        Ok(false)
+    }
+    async fn close(&mut self, start: i64, end: i64) -> Result<()> {
+        self.markets.execution.raw.marks_through(end * 1000 - 1)?;
+        let mut bar = self.markets.execution.finish(end, end - start)?.bar;
+        let signal = if let Some(s) = &mut self.markets.signal {
+            s.raw.marks_through(end * 1000 - 1)?;
+            s.finish(end, end - start)?.bar
+        } else {
+            bar
+        };
+        let job = self.session.job();
+        let mark = bar.mark();
+        let (linked, funding) = tokio::try_join!(
+            cross::collect(&Source::Public, &self.signal, &job.strategy, start, end),
+            feed::settlement(&job.instrument, start, end, mark)
+        )?;
+        bar.funding_bps = funding.map(|amount| amount / mark * 10000.);
+        self.session.set_cross(linked);
+        if self.runner.is_some()
+            && (!self.receipts.is_empty() || self.checked.elapsed() >= Duration::from_secs(10))
+        {
+            self.verify().await?;
+        }
+        bar.visible_at = Some(end.max(now() / 1000));
+        let orders = self
+            .session
+            .advance_on(bar, signal, std::mem::take(&mut self.receipts))
+            .await?;
+        self.submit(orders, bar, end * 1000).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workbench::catalog::Catalog;
+    use serde_json::json;
+
+    #[tokio::test]
+    #[ignore = "unsigned public market, private temporary paper ledger only"]
+    async fn public_ordinary_clock() -> Result<()> {
+        let name = std::env::var("QX_PUBLIC_PROFILE").unwrap_or_else(|_| "A3-1".into());
+        let lib = Catalog::default();
+        let profile = lib.find(&name).context("未找到测试策略")?.clone();
+        let step = std::env::var("QX_PUBLIC_STEP")?.parse::<u32>()?;
+        let n = std::env::var("QX_PUBLIC_INTERVALS")?.parse::<i64>()?;
+        let venue = std::env::var("QX_PUBLIC_VENUE")?;
+        let run: Research = serde_json::from_value(json!({
+            "profile":profile,"exchange":venue,"symbol":"ETH_USDT",
+            "runtime":{"evaluation":std::env::var("QX_PUBLIC_EVALUATION")?,"matching":std::env::var("QX_PUBLIC_MATCHING")?},
+            "signal_source":std::env::var("QX_PUBLIC_SIGNAL").unwrap_or_else(|_|"account".into()),
+            "sample_seconds":step,"source":"public","research_settings":{},"rolling_snapshot":false,
+            "start":"","end":"","from":0,"until":0
+        }))?;
+        let temp = tempfile::tempdir()?;
+        let db = Store::open(temp.path()).await?;
+        let mut warm = Warm::prepare(&run, None).await?;
+        let trader = Trader::open(&db, "audit", "audit-paper", &warm.job, false, false).await?;
+        let mode = PositionMode::required(warm.job.strategy.hedge);
+        warm.align().await?;
+        let mut desk = warm.arm(trader, None, mode).await?;
+        let start = desk.session.last();
+        for i in 1..=n {
+            while !desk.next().await? {}
+            assert_eq!(desk.session.last(), start + i * i64::from(step));
+            eprintln!(
+                "verified public interval {i}, close lag {} ms",
+                now() - desk.session.last() * 1000
+            );
+        }
+        Ok(())
+    }
+}

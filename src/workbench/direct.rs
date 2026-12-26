@@ -29,6 +29,7 @@ pub struct Direct {
     pub(crate) symbol: String,
     pub(crate) sample_seconds: u32,
     pub(crate) evaluation_ms: Option<u32>,
+    pub(crate) runtime: Option<crate::market::policy::Runtime>,
     pub(crate) source: String,
     #[serde(default)]
     pub(crate) signal_source: super::replay::SignalSource,
@@ -41,15 +42,31 @@ impl Direct {
             "直接启动请选择公开行情或示例行情"
         );
         ensure!(
-            [10, 60, 300].contains(&self.sample_seconds),
-            "采样周期请选 10 秒、1 分钟或 5 分钟"
+            crate::market::policy::SAMPLES.contains(&self.sample_seconds),
+            "采样周期请选 1、5、10、30、60 或 300 秒"
         );
         ensure!(
             matches!(self.evaluation_ms, None | Some(20 | 200)),
             "盘中评估间隔仅支持 20 或 200 毫秒"
         );
+        ensure!(
+            self.evaluation_ms.is_none()
+                || self
+                    .runtime
+                    .is_none_or(|r| r.evaluation == crate::market::policy::Evaluation::Auto),
+            "请只指定一种评估频率"
+        );
         ensure!(quotes::symbol_ok(&self.symbol), "合约代码无效");
         if self.source == "sample" {
+            ensure!(
+                [10, 60, 300].contains(&self.sample_seconds),
+                "示例行情支持 10、60、300 秒"
+            );
+            ensure!(
+                self.runtime.is_none_or(|r| !r.evaluation.intrabar()
+                    && r.matching != crate::market::policy::Matching::Trades),
+                "示例模拟没有真实逐笔成交，请选择公开行情或使用收盘评估和 K 线撮合"
+            );
             ensure!(
                 matches!(self.symbol.as_str(), "ETH_USDT" | "BTC_USDT" | "SOL_USDT"),
                 "示例行情只有 ETH、BTC 和 SOL"
@@ -74,6 +91,8 @@ impl Direct {
             revision: Some(self.revision),
             symbol: self.symbol,
             sample_seconds: self.sample_seconds,
+            playback: None,
+            runtime: self.runtime,
             evaluation_ms: self.evaluation_ms,
             source: self.source,
             research_settings: Default::default(),
@@ -86,11 +105,13 @@ impl Direct {
         if super::calibration::selected(&run.profile) {
             run.signal_source = Some(self.signal_source);
             super::calibration::online::bind(db, &a.workspace, &mut run)?;
-        } else {
+        } else if self.signal_source != super::replay::SignalSource::Account {
             ensure!(
-                self.signal_source == super::replay::SignalSource::Account,
-                "仅实时信号模块可单独选择原始信号源"
+                run.source == "public"
+                    && self.signal_source != super::replay::SignalSource::Strategy,
+                "请为公开行情选择指定交易所或跟随执行账户"
             );
+            run.signal_source = Some(self.signal_source);
         }
         Ok(run)
     }
@@ -130,18 +151,18 @@ fn describe(
         "revision":run.revision,"research_settings":run.research_settings,
         "result":{"capital":sim.capital,"leverage":s.leverage,"max_notional_usdt":s.risk.max_notional_usdt,
             "sizing":s.sizing,"position_mode":PositionMode::required(s.hedge).name(),"exchange_block":run.exchange_block(s)}});
+    view["runtime"] = json!(run.execution_clock(s));
+    view["result"]["signal_source"] = json!(run.signal_mode());
+    view["result"]["signal_exchange"] =
+        if account.is_some() || run.signal_mode() != super::replay::SignalSource::Account {
+            json!(run.signal_exchange())
+        } else {
+            Value::Null
+        };
     if run.signal_version.is_some() {
         view["result"]["sizing"] = json!({"method":"layered"});
         view["result"]["realtime"] = json!(true);
-        view["result"]["signal_source"] = json!(run.signal_mode());
-        view["result"]["signal_exchange"] =
-            if account.is_some() || run.signal_mode() == super::replay::SignalSource::Strategy {
-                json!(run.signal_exchange())
-            } else {
-                Value::Null
-            };
         view["result"]["venues"] = json!(["gate", "bitget", "okx", "binance"]);
-        view["evaluation_ms"] = Value::Null;
     }
     if detail {
         view["profile"] = run.profile.clone();

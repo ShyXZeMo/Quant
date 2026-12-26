@@ -165,3 +165,11 @@
   #tester-settings .bt-calendar>small {grid-row:1 / span 2;writing-mode:vertical-rl;letter-spacing:2px}
   #tester-settings #strategy-fields .bt-instant input {padding-inline:2px}
 }
+
+#tester-config .bt-clocks {display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:10px 12px;margin:12px 0 4px}
+#tester-config .bt-clocks label{display:grid;min-width:0;gap:6px;margin:0;font-size:12px;color:var(--muted)}
+#tester-config .bt-clocks select{width:100%;min-width:0;max-width:100%;padding:7px 6px;text-overflow:ellipsis}
+#bt-origin.is-estimate{color:#d8bf86}
+.bt-resolution{display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px;font-size:12px;margin:6px 0 12px;color:var(--muted)}
+.bt-resolution strong{padding:4px 8px;border-radius:5px;background:#b6d99e18;color:var(--lime)}
+.bt-resolution[data-estimated=true] strong{background:#d8a75718;color:#deb976}

@@ -1,7 +1,7 @@
 //! A closed 10-second window cannot be reconstructed from minute candles.
 //! The calibration worker shares one bounded public tape per instrument,
 //! independent of workspaces, portfolios and private exchange clients.
-use super::{Bar, Batch, Compiled, Index, Market, auxiliary, rates};
+use super::{Bar, Batch, Candles, Compiled, Index, Market, rates};
 use crate::workbench::{
     tape::Source,
     ticks::{CLOSE_LAG_MS, Stream},
@@ -106,7 +106,7 @@ impl Tape {
         let inst = super::contract(&i.symbol, &i.venue, 1.)?;
         let (funding, ()) = tokio::try_join!(
             rates(&inst, batch.start, until),
-            auxiliary(i, c, m, batch.start, until, prime)
+            Candles::Native.auxiliary(i, c, m, batch.start, until, prime)
         )?;
         batch.funding = funding;
         Ok(batch)
@@ -139,7 +139,7 @@ impl Tape {
                 sleep(Duration::from_millis(delay as u64)).await;
             }
             stream.raw.marks_through(end * 1000 - 1)?;
-            let window = stream.close(end)?;
+            let window = stream.finish(end, STEP)?;
             let (bar, first) = (window.bar, window.first);
             bar.validate(STEP as u32)?;
             self.push(Sample { bar, first, prior });

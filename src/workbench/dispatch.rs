@@ -2,6 +2,7 @@
 //! for POST. Any ambiguous outcome reserves the account for reconciliation.
 mod layered;
 mod mode;
+pub(super) mod ordered;
 mod route;
 use super::{
     accounts::Account,

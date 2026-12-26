@@ -19,6 +19,10 @@ pub(super) struct Archives {
     offset: usize,
 }
 pub(super) async fn archives(ctx: &Context<'_>, q: Archives) -> Result<Value> {
+    let mut tapes = crate::workbench::calibration::library(ctx.db, &ctx.access().workspace);
+    if let Some(rows) = tapes.as_array_mut() {
+        rows.retain(|r| q.symbol.as_ref().is_none_or(|s| r["symbol"] == *s));
+    }
     let shared = ctx.db.public_archives();
     let private = ctx.db.workspace(&ctx.access().workspace).join("inputs");
     tokio::task::spawn_blocking(move||{
@@ -32,7 +36,7 @@ pub(super) async fn archives(ctx: &Context<'_>, q: Archives) -> Result<Value> {
                     "bars":row.rows,"replacement_segments":row.replacements.len()}))
             }
         }
-        Ok(json!({"total":items.len(),"offset":q.offset,"archives":items.into_iter().skip(q.offset).take(30).collect::<Vec<_>>()}))
+        Ok(json!({"trade_archives":tapes,"total":items.len(),"offset":q.offset,"archives":items.into_iter().skip(q.offset).take(30).collect::<Vec<_>>()}))
     }).await?
 }
 

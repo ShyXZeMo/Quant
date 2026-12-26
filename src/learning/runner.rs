@@ -72,8 +72,7 @@ impl Recipe {
             "参照模式的主周期须为 5 分钟的倍数，采样周期必须整除 5 分钟"
         );
         ensure!(
-            self.sample_closes
-                || (plan.strategy.timing == crate::strategy::Timing::Intrabar && step < 300),
+            self.sample_closes || plan.strategy.timing == crate::strategy::Timing::Intrabar,
             "收盘策略需要启用周期收盘采样"
         );
         match &self.price {
@@ -431,24 +430,49 @@ impl Cursor {
         row: [f64; 7],
         out: &mut impl Sink,
     ) -> Result<()> {
+        let [end, _, first, price, high, low, volume] = row;
+        if first == end {
+            ensure!(volume == 0. && high == low, "空窗口含有交易");
+            return Ok(());
+        }
+        self.admit(p, data, Some(end as i64), first, price, out)
+    }
+    /// A close-based decision still needs the next true opening. For an
+    /// intrabar decision the next ordered print supplies that observation.
+    fn admit(
+        &mut self,
+        p: &Pipeline,
+        data: &Sources,
+        end: Option<i64>,
+        first: f64,
+        price: f64,
+        out: &mut impl Sink,
+    ) -> Result<()> {
         if self.pending.is_empty() {
             return Ok(());
         }
-        let [end, _, first, price, _, _, _] = row;
+
         if p.plan.strategy.hedge && self.pending.len() > 1 {
             self.pending.sort_by_key(|(_, a)| a.pulse.at);
         }
         for (lane, mut a) in std::mem::take(&mut self.pending) {
-            if end as i64 - a.at != p.step {
-                if lane != 0 && lane != self.labels.lane && end as i64 - a.pulse.at <= 86400 {
+            let observed = a.observed.unwrap_or(a.at as f64);
+            if a.observed.is_none() {
+                let Some(end) = end else {
                     self.pending.push((lane, a));
+                    continue;
+                };
+                if end - a.at != p.step {
+                    if lane != 0 && lane != self.labels.lane && end - a.pulse.at <= 86400 {
+                        self.pending.push((lane, a));
+                    }
+                    continue;
                 }
-                continue;
+                if (first as i64) / p.step != a.at / p.step {
+                    continue;
+                }
             }
-            if first < a.at as f64
-                || first > a.at as f64 + f64::from(p.config.max_open_delay_secs)
-                || (first as i64) / p.step != a.at / p.step
-            {
+            if first < observed || first > observed + f64::from(p.config.max_open_delay_secs) {
                 continue;
             }
             if lane == 0 {
@@ -488,7 +512,7 @@ impl Cursor {
                     &mut self.current
                 };
                 if let Some(active) = active {
-                    active.finish(a.at as f64);
+                    active.finish(observed);
                 }
                 self.flush(out)?;
                 let watch = if short {
@@ -534,7 +558,9 @@ impl Cursor {
     }
 
     pub fn quote(&mut self, p: &Pipeline, at: i64, price: f64, out: &mut impl Sink) -> Result<()> {
-        let t = at as f64;
+        self.quote_at(p, at as f64, price, out)
+    }
+    fn quote_at(&mut self, p: &Pipeline, t: f64, price: f64, out: &mut impl Sink) -> Result<()> {
         for active in self.current.iter_mut().chain(&mut self.short) {
             active.follow(&p.exits, &p.management, t, price, self.funding);
         }
@@ -553,15 +579,24 @@ impl Cursor {
         self.flush(out)
     }
 
-    fn protect(&mut self, p: &Pipeline, data: &Sources, b: Bar, out: &mut impl Sink) -> Result<()> {
-        let t = b.ts as f64;
+    fn protect(
+        &mut self,
+        p: &Pipeline,
+        data: &Sources,
+        b: Bar,
+        forming: Option<f64>,
+        out: &mut impl Sink,
+    ) -> Result<()> {
+        let t = forming.unwrap_or(b.ts as f64);
         let m = &p.management;
         for (i, slot) in self.slots.iter().enumerate() {
             let Some(h) = slot.holding().filter(|h| h.start < t) else {
                 continue;
             };
             let mut probability = None;
-            if let Some(cfg) = &p.config.recovery {
+            if forming.is_none()
+                && let Some(cfg) = &p.config.recovery
+            {
                 if let Some(records) = self.labels.records(i) {
                     records.observe(h.net_at(m, t, m.fill(b.close, -h.side())));
                 }
@@ -619,10 +654,23 @@ impl Cursor {
         candle: Option<[f64; 6]>,
         out: &mut impl Sink,
     ) -> Result<()> {
-        self.quote(p, bar.ts, bar.close, out)?;
+        let empty = first == bar.ts as f64;
+        if empty {
+            ensure!(
+                bar.volume == 0. && bar.high == bar.low && bar.ts > self.last,
+                "无效的空采样"
+            );
+        } else {
+            self.quote(p, bar.ts, bar.close, out)?;
+        }
         if let Some(k) = candle {
             ensure!(k[0] == bar.ts as f64, "主周期收盘时间不一致");
             self.commit(p, k, out)?;
+        }
+        if empty {
+            self.last = bar.ts;
+            self.progress.samples += 1;
+            return Ok(());
         }
         self.advance(p, data, bar, first, out)
     }
@@ -646,13 +694,67 @@ impl Cursor {
             self.ranking
                 .observe(calibration, t, first, b.close, p.step)?;
         }
-        self.protect(p, data, b, out)?;
+        self.protect(p, data, b, None, out)?;
+        self.decide(p, data, b, None, out)?;
+        self.last = t;
+        self.progress.samples += 1;
+        Ok(())
+    }
+
+    /// Ordered trades confirm pending admissions regardless of the signal
+    /// cadence. Forming previews do not grow indicator or calibration history.
+    pub(crate) fn print(
+        &mut self,
+        p: &Pipeline,
+        data: &Sources,
+        at: f64,
+        mut b: Bar,
+        due: bool,
+        out: &mut impl Sink,
+    ) -> Result<()> {
+        ensure!(
+            (self.last as f64..(self.last + p.step) as f64).contains(&at)
+                && b.close.is_finite()
+                && b.close > 0.,
+            "逐笔观察越过采样边界或价格无效"
+        );
+        self.admit(p, data, None, at, b.close, out)?;
+        if !due {
+            return Ok(());
+        }
+        b.ts = at as i64;
+        b.mark = Some(self.mark);
+        self.quote_at(p, at, b.close, out)?;
+        self.protect(p, data, b, Some(at), out)?;
+        self.decide(p, data, b, Some(at), out)
+    }
+
+    fn decide(
+        &mut self,
+        p: &Pipeline,
+        data: &Sources,
+        b: Bar,
+        observed: Option<f64>,
+        out: &mut impl Sink,
+    ) -> Result<()> {
+        let t = b.ts;
         let m = &p.management;
-        let boundary = t % 300 == 0;
-        if (!boundary || (p.config.sample_closes && t % m.period == 0))
-            && let Some(raw) =
-                self.sampler
-                    .evaluate(p.plan, b, m.policy.accounting.capital, boundary)
+        let boundary = observed.is_none() && t % 300 == 0;
+        let capital = m.policy.accounting.capital;
+        let mut fresh = false;
+        // Existing calibrated samples and their labels use seconds as
+        // identity. Re-evaluate price and risk on every due print, but never
+        // grant a second admission for an already emitted signal timestamp.
+        let raw = if observed.is_some() {
+            (self.signal != t)
+                .then(|| self.sampler.preview(p.plan, b, capital))
+                .flatten()
+        } else if !boundary || (p.config.sample_closes && t % m.period == 0) {
+            self.sampler.evaluate(p.plan, b, capital, boundary)
+        } else {
+            None
+        };
+        if let Some(raw) = raw
             && let Some(frame) = self
                 .sampler
                 .frame()
@@ -668,7 +770,13 @@ impl Cursor {
                 percentile: None,
             };
             let cross = data.cross.as_ref().and_then(|r| r.at(t));
-            let signal = self.filter.submit(&p.filter, pulse, m.period, cross)?;
+            let signal = if observed.is_some() {
+                let measured = self.filter.measure(&p.config.screen, pulse, cross, false)?;
+                self.filter.route(&p.filter, measured, m.period, cross)?
+            } else {
+                self.filter.submit(&p.filter, pulse, m.period, cross)?
+            };
+            fresh = true;
             if let Some(filter) = &p.training {
                 self.labels
                     .decisions
@@ -679,6 +787,9 @@ impl Cursor {
             out.signal(&signal);
         }
         for (_, retry) in &mut self.pending {
+            if observed.is_some() || retry.observed.is_some() {
+                continue;
+            }
             retry.at = t;
             retry.price = b.close;
             retry.mark = self.mark;
@@ -686,9 +797,10 @@ impl Cursor {
         for watch in [&mut self.watch, &mut self.short_watch] {
             if let Some(w) = watch
                 && let Some(cfg) = &p.config.confirmation
-                && let Some(side) = w.update(cfg, t, b.close, self.mark, self.signal == t)
+                && let Some(side) = w.update(cfg, t, b.close, self.mark, fresh)
             {
                 let a = Admission {
+                    observed,
                     pulse: w.pulse,
                     side,
                     at: t,
@@ -705,19 +817,26 @@ impl Cursor {
         if let Some(pulse) = self.filter.take(t, b.close) {
             let score = match &p.config.price {
                 Some(PriceModel::Rolling { calibration }) => {
-                    2. * self.ranking.sample(
-                        calibration,
-                        &self.last_frame,
-                        t,
-                        b.close,
-                        pulse.side,
-                    )? - 1.
+                    let rank = if observed.is_some() {
+                        self.ranking
+                            .preview(&self.last_frame, t, b.close, pulse.side)?
+                    } else {
+                        self.ranking.sample(
+                            calibration,
+                            &self.last_frame,
+                            t,
+                            b.close,
+                            pulse.side,
+                        )?
+                    };
+                    2. * rank - 1.
                 }
                 _ => 0.,
             };
             self.pending.push((
                 0,
                 Admission {
+                    observed,
                     pulse,
                     side: pulse.side,
                     at: t,
@@ -735,6 +854,7 @@ impl Cursor {
             self.pending.push((
                 self.labels.lane,
                 Admission {
+                    observed,
                     pulse,
                     side: pulse.side,
                     at: t,
@@ -745,8 +865,6 @@ impl Cursor {
                 },
             ));
         }
-        self.last = t;
-        self.progress.samples += 1;
         Ok(())
     }
     pub fn refresh(&mut self, p: &Pipeline, data: &Sources, at: i64) -> Result<()> {

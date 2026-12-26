@@ -31,6 +31,8 @@ async fn volume_gated_entries_on_completed_bars() -> anyhow::Result<()> {
         rolling_snapshot: false,
         signal_version: None,
         signal_source: Default::default(),
+        playback: None,
+        runtime: None,
         evaluation_ms: None,
     };
     let (plan, simulation) = research.compile()?;
@@ -45,6 +47,7 @@ async fn volume_gated_entries_on_completed_bars() -> anyhow::Result<()> {
         strategy: plan.strategy.clone(),
         basis: None,
         data: Dataset {
+            ordered: None,
             replacements: vec![],
             cross: vec![],
             version: "multi-timeframe".into(),

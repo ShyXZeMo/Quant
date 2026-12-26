@@ -141,5 +141,5 @@ ts,open,high,low,close,volume,liquidity_lots
 ### 持仓方式与运行行情
 
 - 普通因子与精细撮合使用 `rules.hedge`。联动分仓用 `execution_modules.context.hedge` 选择双向共享，或沿用旧版的 `execution_modules.context.long_pct` 固定比例。切回共享时清除固定比例。通过插件编辑时，持仓方式会同步到基础规则。
-- 实时精细撮合的 `signal_source` 是启动参数。省略或填 `account` 按每个账户取价。仅在需要保留原数据源时填 `strategy`。同一批次可以有多家交易所，信号来源选择和信号版本必须一致。
+- `signal_source`、`sample_seconds`、评估频率和模拟撮合均为独立启动参数。省略或填 `account` 按每个账户取价。也可指定信号平台。精细分仓需要保留原数据源时填 `strategy`。同一批次可以有多家交易所，信号来源选择和信号版本必须一致。
 - 订单按执行账户的合约精度取整。先计算本次任务的总可用额度，再扣除同一任务对侧已占用和未完成的增仓。减仓到账后才释放对应预算。

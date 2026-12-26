@@ -167,6 +167,16 @@ impl Window {
             }
         }
         self.merge(&mut rows, recent, None)?;
+        if step == 10 && rows.len() as i64 != (self.end - self.start) / 10 {
+            // Prefer real same-market prints before cross-market estimates.
+            // Failure leaves the original gap for the regular fallback policy.
+            if let Err(error) = super::confirmed::short_gaps(inst, &mut rows).await
+                && !quotes::temporary(&error)
+                && !quotes::missing(&error)
+            {
+                return Err(error);
+            }
+        }
         Ok(rows)
     }
 

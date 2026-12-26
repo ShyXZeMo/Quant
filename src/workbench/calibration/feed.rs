@@ -16,7 +16,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 mod funding;
 pub(super) mod observed;
-use funding::rates;
+pub(super) use funding::rates;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -75,13 +75,21 @@ async fn range(inst: &Instrument, step: u32, start: i64, end: i64) -> Result<Vec
                 .with_context(source)?,
         ]);
     }
-    let rows = quotes::recent(inst, step, start, end)
-        .await
-        .with_context(source)?;
+    let rows = if inst.exchange == "gate" && step <= 300 {
+        crate::workbench::history::range(inst, step, start, end).await
+    } else {
+        quotes::recent(inst, step, start, end).await
+    }
+    .with_context(source)?;
     complete(&rows, i64::from(step), start, end).with_context(source)?;
     Ok(rows)
 }
-async fn marks(inst: &Instrument, interval: u32, start: i64, end: i64) -> Result<Vec<Bar>> {
+pub(super) async fn marks(
+    inst: &Instrument,
+    interval: u32,
+    start: i64,
+    end: i64,
+) -> Result<Vec<Bar>> {
     let feed = Feed::new(inst, interval)?;
     let mut cursor = start;
     let mut rows = vec![];
@@ -100,99 +108,6 @@ fn last<const N: usize>(rows: &[[f64; N]], start: i64) -> i64 {
 fn quote(b: Bar) -> [f64; 5] {
     [b.ts as f64, b.open, b.high, b.low, b.close]
 }
-async fn prices(
-    index: &Index,
-    m: &mut Market,
-    spec: &FeedSpec,
-    start: i64,
-    until: i64,
-    delay: u32,
-) -> Result<()> {
-    let venue = spec
-        .price_venue
-        .as_deref()
-        .context("数据源尚未启用组合价格的增量行情")?;
-    let main = contract(&index.symbol, venue, 1.)?;
-    let peer = contract(index.reference.as_ref().context("缺少计价参照")?, venue, 1.)?;
-    let from = start - i64::from(delay);
-    let five = from / 300 * 300 - 289 * 300;
-    let to = until / 300 * 300;
-    // The account feed already fetched these closed five-minute bars for
-    // indicator warm-up. Reuse only a contiguous same-market extension.
-    if venue == index.venue {
-        let after = last(&m.asset, five) as f64;
-        let start = m.five.partition_point(|r| r[0] <= after);
-        let mut previous = after;
-        for bar in &m.five[start..] {
-            if bar[0] != previous + 300. || bar[0] > to as f64 {
-                break;
-            }
-            m.asset.push([bar[0], bar[1], bar[2], bar[3], bar[4]]);
-            previous = bar[0];
-        }
-    }
-    let (a, b, c) = tokio::try_join!(
-        range(&main, 300, last(&m.asset, five), to),
-        range(&peer, 300, last(&m.relative, five), to),
-        range(
-            &main,
-            60,
-            last(&m.minute, from / 60 * 60 - 12 * 60),
-            until / 60 * 60
-        )
-    )?;
-    m.asset.extend(a.into_iter().map(quote));
-    m.relative.extend(b.into_iter().map(quote));
-    m.minute.extend(c.into_iter().map(quote));
-    let feed = Feed::new(&main, 300)?;
-    let mut cursor = last(&m.quoted, five);
-    while cursor < to {
-        let hi = (cursor + feed.page_size().min(900) * 300).min(to);
-        let raw = quotes::window(feed.spot_url(cursor, hi), hi).await?;
-        let rows = feed.spot_bars(&raw, cursor, hi)?;
-        complete(&rows, 300, cursor, hi).context("组合价格的现货收盘尚未发布")?;
-        m.quoted.extend(rows.into_iter().map(quote));
-        cursor = hi;
-    }
-    Ok(())
-}
-
-async fn cross_market(
-    index: &Index,
-    c: &Compiled,
-    m: &mut Market,
-    start: i64,
-    until: i64,
-) -> Result<()> {
-    let Some(name) = &c.recipe.screen.reference else {
-        return Ok(());
-    };
-    let reference = contract(name, &index.venue, 1.)?;
-    let main = contract(&index.symbol, &index.venue, 1.)?;
-    let left = start / 300 * 300 - 50 * 300;
-    let from = last(&m.main, left);
-    m.main.extend(
-        m.five
-            .iter()
-            .filter(|r| r[0] > from as f64)
-            .map(|b| [b[0], b[4]]),
-    );
-    let candles = range(&reference, 300, last(&m.peer, left), until / 300 * 300).await?;
-    m.peer
-        .extend(candles.into_iter().map(|b| [b.ts as f64, b.close]));
-    if c.recipe.screen.basis.is_some() {
-        let begin = start / 3600 * 3600 - 3600;
-        let to = until / 3600 * 3600;
-        let (a, b) = tokio::try_join!(
-            cross::spot(&main, last(&m.spot, begin), to),
-            cross::spot(&reference, last(&m.other, begin), to)
-        )?;
-        m.spot.extend(a.into_iter().map(|(t, v)| [t as f64, v]));
-        m.other.extend(b.into_iter().map(|(t, v)| [t as f64, v]));
-    }
-    Ok(())
-}
-
 /// The finest public observation expires quickly. Missing intervals are
 /// accounted for explicitly. Older verified data is never re-dated.
 pub(super) async fn gather(
@@ -222,7 +137,7 @@ pub(super) async fn gather(
         range(&inst, index.interval, start, until),
         marks(&inst, index.interval, start - step, until),
         rates(&inst, start, until),
-        auxiliary(index, c, m, start, until, start > previous)
+        Candles::Native.auxiliary(index, c, m, start, until, start > previous)
     )?;
     Ok(Batch {
         start,
@@ -234,46 +149,163 @@ pub(super) async fn gather(
 }
 
 pub(super) fn capable(venue: &str, step: u32) -> bool {
-    venue.parse::<crate::exchange::venue::Venue>().is_ok() && matches!(step, 10 | 60 | 300)
+    venue.parse::<crate::exchange::venue::Venue>().is_ok()
+        && crate::market::policy::SAMPLES.contains(&step)
 }
 pub(in crate::workbench) fn native(venue: &str, step: u32) -> bool {
-    capable(venue, step) && (step >= 60 || venue == "gate")
+    capable(venue, step) && (step >= 60 || (venue == "gate" && step == 10))
 }
 
-/// Prime only the slower, confirmed inputs when a venue does not publish
-/// subminute klines. The fast clock begins with the next full WS window.
-pub(super) async fn auxiliary(
-    index: &Index,
-    c: &Compiled,
-    m: &mut Market,
-    start: i64,
-    until: i64,
-    prime: bool,
-) -> Result<()> {
-    let cfg = index.refresh.as_ref().context("数据源没有增量配置")?;
-    let base = contract(&index.symbol, &index.venue, cfg.source_volume)?;
-    let warmup = i64::try_from(c.plan.strategy.warmup.max(c.plan.strategy.clean_warmup))? + 64;
-    let period = i64::from(c.plan.strategy.period_secs);
-    let preload = if prime {
-        ((warmup * period / 300).max(600) + 24).min(9400)
-    } else {
-        60
-    };
-    ensure!(
-        !prime || warmup * period / 300 <= preload,
-        "预热超过公开行情覆盖范围"
-    );
-    let first = last(&m.five, start / 300 * 300 - preload * 300);
-    let five = range(&base, 300, first, until / 300 * 300).await?;
-    m.five.extend(
-        five.into_iter()
-            .map(|b| [b.ts as f64, b.open, b.high, b.low, b.close, b.volume]),
-    );
-    cross_market(index, c, m, start, until).await?;
-    if let Some(PriceModel::Ensemble { delay_secs, .. }) = &c.recipe.price {
-        prices(index, m, cfg, start, until, *delay_secs).await?;
+/// Only a historical replay may ask another venue for missing public
+/// candles. Account clocks and incremental model updates always use Native.
+#[derive(Clone, Copy)]
+pub(super) enum Candles<'a> {
+    Native,
+    Research(&'a super::historical::History<'a>),
+}
+
+impl Candles<'_> {
+    async fn range(self, inst: &Instrument, step: u32, from: i64, to: i64) -> Result<Vec<Bar>> {
+        match self {
+            Self::Native => range(inst, step, from, to).await,
+            Self::Research(history) => history.bars(inst, step, from, to).await,
+        }
     }
-    Ok(())
+
+    async fn prices(
+        self,
+        index: &Index,
+        m: &mut Market,
+        spec: &FeedSpec,
+        start: i64,
+        until: i64,
+        delay: u32,
+    ) -> Result<()> {
+        let venue = spec
+            .price_venue
+            .as_deref()
+            .context("数据源尚未启用组合价格的增量行情")?;
+        let main = contract(&index.symbol, venue, 1.)?;
+        let peer = contract(index.reference.as_ref().context("缺少计价参照")?, venue, 1.)?;
+        let from = start - i64::from(delay);
+        let five = from / 300 * 300 - 289 * 300;
+        let to = until / 300 * 300;
+        // The account feed already fetched these closed five-minute bars for
+        // indicator warm-up. Reuse only a contiguous same-market extension.
+        if venue == index.venue {
+            let after = last(&m.asset, five) as f64;
+            let start = m.five.partition_point(|r| r[0] <= after);
+            let mut previous = after;
+            for bar in &m.five[start..] {
+                if bar[0] != previous + 300. || bar[0] > to as f64 {
+                    break;
+                }
+                m.asset.push([bar[0], bar[1], bar[2], bar[3], bar[4]]);
+                previous = bar[0];
+            }
+        }
+        let (a, b, c) = tokio::try_join!(
+            self.range(&main, 300, last(&m.asset, five), to),
+            self.range(&peer, 300, last(&m.relative, five), to),
+            self.range(
+                &main,
+                60,
+                last(&m.minute, from / 60 * 60 - 12 * 60),
+                until / 60 * 60
+            )
+        )?;
+        m.asset.extend(a.into_iter().map(quote));
+        m.relative.extend(b.into_iter().map(quote));
+        m.minute.extend(c.into_iter().map(quote));
+        let feed = Feed::new(&main, 300)?;
+        let mut cursor = last(&m.quoted, five);
+        while cursor < to {
+            let hi = (cursor + feed.page_size().min(900) * 300).min(to);
+            let raw = quotes::window(feed.spot_url(cursor, hi), hi).await?;
+            let rows = feed.spot_bars(&raw, cursor, hi)?;
+            complete(&rows, 300, cursor, hi).context("组合价格的现货收盘尚未发布")?;
+            m.quoted.extend(rows.into_iter().map(quote));
+            cursor = hi;
+        }
+        Ok(())
+    }
+
+    async fn cross_market(
+        self,
+        index: &Index,
+        c: &Compiled,
+        m: &mut Market,
+        start: i64,
+        until: i64,
+    ) -> Result<()> {
+        let Some(name) = &c.recipe.screen.reference else {
+            return Ok(());
+        };
+        let reference = contract(name, &index.venue, 1.)?;
+        let main = contract(&index.symbol, &index.venue, 1.)?;
+        let left = start / 300 * 300 - 50 * 300;
+        let from = last(&m.main, left);
+        m.main.extend(
+            m.five
+                .iter()
+                .filter(|r| r[0] > from as f64)
+                .map(|b| [b[0], b[4]]),
+        );
+        let candles = self
+            .range(&reference, 300, last(&m.peer, left), until / 300 * 300)
+            .await?;
+        m.peer
+            .extend(candles.into_iter().map(|b| [b.ts as f64, b.close]));
+        if c.recipe.screen.basis.is_some() {
+            let begin = start / 3600 * 3600 - 3600;
+            let to = until / 3600 * 3600;
+            let (a, b) = tokio::try_join!(
+                cross::spot(&main, last(&m.spot, begin), to),
+                cross::spot(&reference, last(&m.other, begin), to)
+            )?;
+            m.spot.extend(a.into_iter().map(|(t, v)| [t as f64, v]));
+            m.other.extend(b.into_iter().map(|(t, v)| [t as f64, v]));
+        }
+        Ok(())
+    }
+
+    /// Prime only the slower, confirmed inputs when a venue does not publish
+    /// subminute klines. The fast clock begins with the next full WS window.
+    pub(super) async fn auxiliary(
+        self,
+        index: &Index,
+        c: &Compiled,
+        m: &mut Market,
+        start: i64,
+        until: i64,
+        prime: bool,
+    ) -> Result<()> {
+        let cfg = index.refresh.as_ref().context("数据源没有增量配置")?;
+        let base = contract(&index.symbol, &index.venue, cfg.source_volume)?;
+        let warmup = i64::try_from(c.plan.strategy.warmup.max(c.plan.strategy.clean_warmup))? + 64;
+        let period = i64::from(c.plan.strategy.period_secs);
+        let preload = if prime {
+            ((warmup * period / 300).max(600) + 24).min(9400)
+        } else {
+            60
+        };
+        ensure!(
+            !prime || warmup * period / 300 <= preload,
+            "预热超过公开行情覆盖范围"
+        );
+        let first = last(&m.five, start / 300 * 300 - preload * 300);
+        let five = self.range(&base, 300, first, until / 300 * 300).await?;
+        m.five.extend(
+            five.into_iter()
+                .map(|b| [b.ts as f64, b.open, b.high, b.low, b.close, b.volume]),
+        );
+        self.cross_market(index, c, m, start, until).await?;
+        if let Some(PriceModel::Ensemble { delay_secs, .. }) = &c.recipe.price {
+            self.prices(index, m, cfg, start, until, *delay_secs)
+                .await?;
+        }
+        Ok(())
+    }
 }
 
 pub(in crate::workbench) async fn settlement(
@@ -373,7 +405,7 @@ pub(super) async fn settled(
                 }
                 let (funding, ()) = tokio::try_join!(
                     rates(&inst, start, end),
-                    auxiliary(index, c, m, start, end, false)
+                    Candles::Native.auxiliary(index, c, m, start, end, false)
                 )?;
                 return Ok(Batch {
                     start,

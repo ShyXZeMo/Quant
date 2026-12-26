@@ -102,13 +102,22 @@ impl Passive {
         }
         Ok(())
     }
-    pub fn executable(&self, d: &Decisions<'_>, side: f64, previous: f64, bar: [f64; 4]) -> bool {
+    pub fn executable(
+        &self,
+        d: &Decisions<'_>,
+        side: f64,
+        previous: Option<f64>,
+        bar: [f64; 4],
+    ) -> bool {
         let [at, price, opened, _] = bar;
         let step = f64::from(d.cfg.context.interval);
         let visible = self.posted + f64::from(d.cfg.costs.simulation.latency_secs);
-        at - step >= visible
-            && at - previous == step
-            && opened >= visible
-            && side * (price - self.level) > self.level * d.cfg.costs.limit_buffer_bps * 1e-4
+        // A verified trade has an exact time. A K-line only certifies
+        // a crossing if the entire consecutive window followed posting.
+        let covered = match previous {
+            Some(prev) => at - step >= visible && at - prev == step && opened >= visible,
+            None => at > self.posted && at >= visible,
+        };
+        covered && side * (price - self.level) > self.level * d.cfg.costs.limit_buffer_bps * 1e-4
     }
 }

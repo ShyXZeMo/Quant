@@ -64,6 +64,10 @@ impl Runner<'_> {
         self.check_layered(contract, cfg, portfolio, guards).await?;
         let mut fills = vec![];
         if o.action.increase() {
+            ensure!(
+                chrono::Utc::now().timestamp_millis() - ((t.visible * 1000.).round() as i64) < 5000,
+                "行情已过期，停止增加风险"
+            );
             let a = flow.active.as_ref().context("入场计划不存在")?;
 
             let reserved = portfolio.exposure(d).0;

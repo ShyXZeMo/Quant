@@ -49,6 +49,14 @@ impl Window {
         }
         Ok(false)
     }
+    /// The feed stopped after part of the quantity had been observed.
+    /// Limit the estimated cost to the missing quantity. This is separate
+    /// from a strategy's explicit full-order fallback on a thin market.
+    pub(super) fn estimate_tail(&self, d: &Decisions<'_>, open: f64) -> Result<f64> {
+        let px = d.execution_price(open, self.side);
+        ensure!(px > 0., "K 线估算成交价低于最小价位");
+        Ok(self.value + (self.units - self.filled).max(0.) * px)
+    }
     pub fn fallback(&self, d: &Decisions<'_>, open: f64) -> Result<f64> {
         ensure!(
             d.cfg.costs.allow_open_fallback,

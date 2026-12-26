@@ -55,31 +55,47 @@ function archiveCutoff(){
 }
 // Chart resolution and strategy sampling are independently selectable.
 const replaySettings=p=>p?.projection||p?.execution_modules;
-const frozenSource=p=>p?.projection?state.componentSources?.find(s=>s.id===p.projection.dataset):p?.execution_modules?.calibrated;
-const sourceTitle=p=>p?.projection?"组件回测":"校准归档";
-const closeStep=()=>Number($("bt-sampling")?.value)||60;
+const clocks=QuantExecution.controls("bt");
+const componentSource=p=>state.componentSources?.find(s=>s.id===p?.projection?.dataset);
+const chosen=p=>clocks.signal.dataset.profile===p?.id?clocks.signal.value:"";
+const tradeArchive=p=>{
+  const value=chosen(p);
+  if(!value.startsWith("ticks:"))return;
+  return state.componentSources?.find(a=>a.id===value.slice(6));
+};
+const externalHistory=p=>(!!p?.projection||QuantDesk.network()!=="mainnet")&&
+  QuantExecution.venues.some(([v])=>v===chosen(p));
+const frozenSource=p=>p?.projection?(externalHistory(p)?undefined:componentSource(p)):
+  p?.execution_modules?.calibrated||tradeArchive(p);
+const sourceTitle=p=>tradeArchive(p)?"逐笔归档":p?.projection?"组件回测":"校准归档";
+const closeStep=()=>{
+  const step=Number(clocks.sample.value)||60,p=profile(),archive=frozenSource(p);
+  if(archive)return Math.max(step,Number(archive.interval||replaySettings(p)?.context.interval||step));
+  if(QuantDesk.archive()&&!externalHistory(p))return QuantDesk.archive().interval_secs;
+  const min=(externalHistory(p)||QuantDesk.network()==="mainnet")&&researchExchange()!=="gate"?60:10;
+  return Math.max(step,min);
+};
 function lastClose(){
-  const archive=QuantDesk.archive(),grid=archive?60:closeStep();
+  const p=profile(),archive=externalHistory(p)||frozenSource(p)?null:QuantDesk.archive();
+  const grid=archive?60:closeStep();
   return Math.floor((archive?.to??(Date.now()/1000-5))/grid)*grid;
 }
 function researchExchange(){
-  const p=profile();
-  if(frozenSource(p))return replaySettings(p).context.venue;
+  const p=profile(),archive=frozenSource(p);
+  if(archive)return archive.venue||replaySettings(p).context.venue;
+  if(externalHistory(p))return clocks.signal.value;
   return QuantDesk.archive()?.instrument.exchange||$("ir-venue").value||"gate";
 }
 function setExchange(value){
-  const field=$("ir-venue"),archive=QuantDesk.archive();
+  const field=$("ir-venue"),p=profile(),archive=externalHistory(p)||frozenSource(p)?null:QuantDesk.archive();
   const key=archive?.instrument.exchange||value||field.value||"gate";
   if(![...field.options].some(o=>o.value===key)){
     if(!archive)return;
     field.add(new Option(key,key));
   }
   field.value=key;
-  const sample=$("bt-sampling");
-  if(!sample.disabled&&sample.options[0]?.value==="10"){
-    sample.options[0].disabled=key!=="gate"&&QuantDesk.network()==="mainnet";
-    if(sample.options[0].disabled&&sample.value==="10")sample.value="60";
-  }
+  if(!p?.projection&&!frozenSource(p)&&QuantDesk.network()==="mainnet"&&
+    [...clocks.signal.options].some(o=>o.value===key))clocks.signal.value=key;
 }
 function setInstant(key,value){
   const local=displayTime(value);

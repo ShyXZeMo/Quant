@@ -117,10 +117,16 @@ fn lots(v: f64) -> i64 {
 
 impl<'a> Decisions<'a> {
     pub fn new(cfg: &'a Policy) -> Result<Self> {
+        Self::build(cfg, true)
+    }
+    pub fn streaming(cfg: &'a Policy) -> Result<Self> {
+        Self::build(cfg, false)
+    }
+    fn build(cfg: &'a Policy, replay: bool) -> Result<Self> {
         let costs = &cfg.costs.simulation;
         Ok(Self {
             cfg,
-            rules: cfg.compile()?.into(),
+            rules: cfg.compile_for(replay)?.into(),
             room: None,
             lot: cfg.context.lot_size,
             fee: costs.fee_bps * 1e-4,

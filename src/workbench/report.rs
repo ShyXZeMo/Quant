@@ -344,6 +344,9 @@ impl Projection {
                 run.exchange, source, run.sample_seconds
             )]
         };
+        if let Some(playback) = &run.playback {
+            notes[0] = format!("{} · {}", run.exchange, playback.description());
+        }
         if let Some(basis) = &job.basis {
             notes.push(format!(
                 "凯利样本来自回测 {}。仅计入当前信号之前已经结算的交易。",
@@ -427,8 +430,12 @@ impl Projection {
                 json!("校准分仓 · QuantXZeMo")
             };
             out["calibrated"] = json!(self.trades.calibrated);
-            out["strategy_capital"] =
-                run.profile["execution_modules"]["costs"]["simulation"]["capital"].clone();
+            let config = run
+                .profile
+                .get("projection")
+                .filter(|p| p.is_object())
+                .unwrap_or(&run.profile["execution_modules"]);
+            out["strategy_capital"] = config["costs"]["simulation"]["capital"].clone();
         } else if job.strategy.scores.is_some() {
             out["engine_label"] = json!("评分策略 · QuantXZeMo");
         }
@@ -437,6 +444,8 @@ impl Projection {
         out["exchange"] = json!(run.exchange);
         out["instrument"] = json!(job.instrument);
         out["sample_seconds"] = json!(run.sample_seconds);
+        out["runtime"] = json!(run.runtime);
+        out["playback"] = json!(run.playback);
         out["position_mode"] =
             json!(crate::exchange::private::PositionMode::required(job.strategy.hedge).name());
         out["exchange_block"] = json!(super::connected::strategy_block(&job.strategy));

@@ -379,6 +379,26 @@ fn observed(t: i64, units: f64) -> Trade {
     }
 }
 #[test]
+fn missing_tail_estimates_only_units_without_prints() -> Result<()> {
+    let mut cfg = hedge_profile();
+    cfg.costs.allow_open_fallback = false;
+    let d = Decisions::new(&cfg)?;
+    let mut p = Portfolio::new(&d, fresh(&d))?;
+    let mut paper = Paper::default();
+    let s = p.edge(&d, T as f64, admit(1, 1, T))?.unwrap();
+    assert_eq!(s.orders[0].remaining(), 4);
+    assert!(p.print(&d, &mut paper, observed(T + 1, 1.), 1)?.is_empty());
+    let mut bar = observed(T + 2, 0.);
+    bar.price = 120.;
+    assert!(paper.estimate(&d, &p.primary, bar)?.is_none());
+    bar.first = true;
+    let r = paper.estimate(&d, &p.primary, bar)?.unwrap();
+    let expected = d.execution_price(100., 1.) + 3. * d.execution_price(120., 1.);
+    assert_eq!(r.value, expected);
+    assert_eq!(r.fee, expected * d.fee);
+    Ok(())
+}
+#[test]
 fn shared_wallet_reserves_first_trigger_and_never_reuses_a_print() -> Result<()> {
     for first in [-1, 1] {
         let cfg = hedge_profile();

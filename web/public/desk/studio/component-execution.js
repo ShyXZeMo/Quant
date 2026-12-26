@@ -20,8 +20,8 @@ const ComponentExecution=(()=>{
     };
   }
 
-  function render(ui,slots,p,c,source,available,model){
-    const {grid,input,toggle,fields,note,panel,ruleBlock,button,node,refresh,memory}=ui;
+  function render(ui,slots,p,source,available){
+    const {grid,input,toggle,fields,note,panel,ruleBlock,memory}=ui;
     const {context,allocation:a,protection:v,reference:r,risk}=p;
     const {size,allocation,stop,take,exit,performance,data}=slots;
     const costFields=cfg=>fields(cfg,[["capital","初始资金 · USDT",positive],["fee_bps","单边费率 · bp",positive],
@@ -35,33 +35,20 @@ const ComponentExecution=(()=>{
         if(checked)owner[key]=structuredClone(defaults);else delete owner[key];
       }));
     }
-    data.append(panel("costs","精细撮合",context.contract+" · "+context.interval+" 秒 · "+p.dataset,()=>[
-      note("下方精度用于历史回测。运行时按各账户平台读取合约精度，模拟按逐笔成交量撮合，交易所账户按实际回执结算。"),
+    data.append(panel("costs","首价确认与合约精度","首笔最大延迟 "+p.max_open_delay_secs+" 秒 · 价格步长 "+context.tick_size,()=>[
       grid(input(context,"lot_size","历史每手数量",positive),input(context,"tick_size","历史价格步长",positive),input(p,"max_open_delay_secs","首笔成交最大延迟 · 秒",integer)),
-      costFields(p.costs.simulation),
-      grid(input(p.costs.simulation,"latency_secs","委托延迟 · 秒",{...integer,optional:true}),input(p.costs,"limit_buffer_bps","限价缓冲 · bp",positive),input(p.costs,"fill_window_secs","成交窗口 · 秒",integer)),
-      grid(toggle(p,"sample_closes","评估主周期收盘"),toggle(p.costs,"allow_open_fallback","模拟成交不足时允许首价估算"),
-        source?.refresh&&toggle(p,"auto_update","后台增量校准")),
+      grid(toggle(p,"sample_closes","评估主周期收盘"),source?.refresh&&toggle(p,"auto_update","后台增量校准")),
+      note("历史精度仅用于回放。运行时使用执行账户平台的合约精度。")
     ]));
-    if(model){
-      const mode=node("section","cmp-card cmp-mode"),select=node("div","cmp-mode-options");
-      select.setAttribute("role","group");select.setAttribute("aria-label","持仓模式");
-      for(const [dual,title,detail] of [[false,"单向持仓","同一时间只持有一个方向"],[true,"双向持仓","先触发先占用，多空共享剩余额度"]]){
-        const pick=button("",()=>{
-          if(!!model.hedge===dual)return;
-          model.hedge=dual;
-          refresh();
-          $("cmp-position")?.querySelector('[aria-pressed="true"]')?.focus({preventScroll:true});
-        },"cmp-mode-choice");
-        pick.dataset.mode=dual?"dual":"single";
-        pick.setAttribute("aria-pressed",String(!!model.hedge===dual));
-        pick.append(node("strong",null,title),node("small",null,detail));select.append(pick);
-      }
-      mode.id="cmp-position";
-      mode.append(node("strong",null,"持仓模式"),select);size.append(mode);
-    }
-    size.append(panel("limits","开仓与风险预算",context.leverage+"× · 名义上限 "+context.cap+" USDT",()=>[
-      grid(input(context,"leverage","撮合杠杆 · 倍",{...integer,min:1,max:1000}),input(context,"cap","名义上限 · USDT",positive),input(a,"pilot","首仓占比 · %",positive)),
+    const sim=p.costs.simulation;
+    slots.cost.append(panel("cost","回测成本","单边费率 "+sim.fee_bps+" bp · 滑点 "+sim.slippage_bps+" bp · 成交窗口 "+p.costs.fill_window_secs+" 秒",()=>[
+      costFields(sim),
+      grid(input(sim,"latency_secs","委托延迟 · 秒",{...integer,optional:true}),input(p.costs,"limit_buffer_bps","限价缓冲 · bp",positive),input(p.costs,"fill_window_secs","成交窗口 · 秒",integer)),
+      toggle(p.costs,"allow_open_fallback","模拟成交不足时允许首价估算"),
+      note("逐笔或 K 线撮合在回测和模拟时选择。交易所账户按实际回执结算。")
+    ]));
+    size.append(panel("limits","开仓与风险预算","名义上限 "+context.cap+" USDT · 单笔风险 "+a.risk_pct+"%",()=>[
+      grid(input(context,"cap","名义上限 · USDT",positive),input(a,"pilot","首仓占比 · %",positive)),
       fields(a,[["pilot_risk_share","首仓风险占比 · %",percent],["risk_pct","单笔风险 · %",{min:0,max:100}],["budget","风险金额上限 · USDT",positive]]),
       ruleBlock("plan","首仓条件",p.entry_rules,featureNames,["plan_share","pilot_lots","pullback","pilot_bps",...addKeys],true)
     ]));

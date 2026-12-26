@@ -31,6 +31,8 @@ async fn example(step: u32) -> Result<Job> {
         rolling_snapshot: false,
         signal_version: None,
         signal_source: Default::default(),
+        playback: None,
+        runtime: None,
         evaluation_ms: None,
     };
     let source = Source::Sample;
@@ -45,6 +47,7 @@ async fn example(step: u32) -> Result<Job> {
         strategy: plan.strategy,
         basis: None,
         data: Dataset {
+            ordered: None,
             replacements: vec![],
             cross,
             version: "a1-sample".into(),

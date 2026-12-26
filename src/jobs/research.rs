@@ -296,7 +296,22 @@ pub(super) async fn materialize(db: &Store, lease: &Lease) -> Result<Option<Job>
     let progress = Preparation::default();
     progress.phase("checking");
     let prepare = async {
-        let (job, tape_hash) = if crate::workbench::calibration::selected(&run.profile) {
+        let (job, tape_hash) = if run.trade_archive().is_some() {
+            let basis = run.research_basis(db, &access, &run.compile()?.0).await?;
+            let (store, ws, snapshot, tracker) = (
+                db.clone(),
+                lease.workspace.clone(),
+                run.clone(),
+                progress.clone(),
+            );
+            let job = tokio::task::spawn_blocking(move || {
+                crate::workbench::calibration::tape::prepare(
+                    &store, &ws, &snapshot, &tracker, basis,
+                )
+            })
+            .await??;
+            (job, None)
+        } else if crate::workbench::calibration::selected(&run.profile) {
             (
                 crate::workbench::calibration::prepare(db, &lease.workspace, &run, &progress)
                     .await?,
@@ -327,6 +342,10 @@ pub(super) async fn materialize(db: &Store, lease: &Lease) -> Result<Option<Job>
         tokio::task::spawn_blocking(move || -> Result<_> {
             let total = if job.strategy.calibrated.is_some() {
                 backtest::calibrated::validate(&job)?
+            } else if let Some(clock) = job.data.ordered {
+                job.compile()?;
+                ((clock.until - job.data.trade_from.context("缺少逐笔回测起点")?)
+                    / i64::from(job.data.interval_secs)) as u64
             } else {
                 job.compile()?;
                 backtest::source(&job, &archives)?.0

@@ -198,7 +198,9 @@ impl State {
                 .as_ref()
                 .map_or((t - p.step) as f64, |v| v[i]);
             ensure!(
-                first >= (t - p.step) as f64 && first < t as f64,
+                first >= (t - p.step) as f64
+                    && (first < t as f64
+                        || (first == t as f64 && bar.volume == 0. && bar.high == bar.low)),
                 "逐笔首价时间越界"
             );
             let row = [

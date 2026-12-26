@@ -208,8 +208,12 @@ async fn verify_references(root: &Path, backup: &Backup) -> Result<()> {
         );
         let job: crate::config::Job = read_json(&root.join(&job_name))?;
         let calibrated = job.strategy.calibrated.is_some();
-        if calibrated {
-            crate::backtest::calibrated::validate(&job)?;
+        if calibrated || job.data.ordered.is_some() {
+            if calibrated {
+                crate::backtest::calibrated::validate(&job)?;
+            } else {
+                job.compile()?;
+            }
             ensure!(
                 job.data
                     .archive

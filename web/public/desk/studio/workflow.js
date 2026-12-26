@@ -27,7 +27,7 @@ function syncWorkTabs(){
   if(!model&&work.risk==="exit")work.risk="size";
   const allocation=!!factorEdit||modulesOn();
   if(!allocation&&work.risk==="allocation")work.risk="size";
-  $("direction-switch").hidden=!model||!(lastWorkflowStep===3||exit);
+  $("direction-switch").hidden=!model||!(lastWorkflowStep===3||exit&&!StrategyComponents.precise());
   $("direction-switch").setAttribute("aria-label",exit?"平仓方向":"开仓方向");
   for(const node of all("[data-direction]")){
     const name=node.dataset.direction;
@@ -59,14 +59,22 @@ function workSection(key,title,...items){
   panel.append(el("summary",title),...items);
   return panel;
 }
-function workDiff(before,after){
+function workDiff(before,after,expand=false){
   const groups={long:"做多",short:"做空",exit_long:"平多",exit_short:"平空",market:"市场过滤"};
   const titles={name:"名称",id:"ID",rules:"策略",decision_rules:"组合配置",indicator_library:"因子",groups:"条件",...groups,
-    components:"策略组件",screen:"入场筛选",direction:"方向校准",price:"价格评分",basis:"跨合约基差",confirmation:"异常确认",protection:"持仓保护",fit:"拟合",window:"样本窗口",months:"月数",minimum:"最少样本",cadence:"更新频率",recovery:"持仓恢复",projection:"精细撮合",dataset:"数据源",auto_update:"后台校准",
+    components:"策略组件",screen:"入场筛选",direction:"方向校准",price:"价格评分",basis:"跨合约基差",confirmation:"异常确认",protection:"持仓保护",fit:"拟合",window:"样本窗口",months:"月数",minimum:"最少样本",cadence:"更新频率",recovery:"持仓恢复",projection:"精细分仓",dataset:"数据源",auto_update:"后台校准",
+    calibration:"校准参数",penalty:"正则化系数",warmup_months:"预热月数",horizons_hours:"观测时长 · 小时",max_delay_secs:"行情容差 · 秒",max_open_delay_secs:"开盘容差 · 秒",discard_month_crossings:"排除跨月标签",
+    range_multiple:"振幅倍数",volume_multiple:"量能倍数",growth:"波动增幅",impulse_atr:"突破幅度 · ATR",retreat_atr:"回撤幅度 · ATR",timeout:"等待上限 · 秒",hold_secs:"持续时间 · 秒",lanes:"并行观察数",min_secs:"最短时长 · 秒",buffer:"缓冲",budget:"预算",
+    allow:"允许开仓",close:"平仓",kind:"类型",context:"合约参数",interval:"归档周期 · 秒",tick_size:"价格步长",lot_size:"每手数量",venue:"交易所",cap:"名义上限 · USDT",sample_closes:"评估主周期收盘",price_buffer_bps:"价格缓冲 · bp",
+    costs:"回测成本",simulation:"模拟参数",capital:"初始资金 · USDT",fee_bps:"单边费率 · bp",slippage_bps:"单边滑点 · bp",spread_bps:"点差 · bp",maintenance_bps:"维持保证金 · bp",latency_secs:"委托延迟 · 秒",limit_buffer_bps:"限价缓冲 · bp",fill_window_secs:"成交窗口 · 秒",allow_open_fallback:"首价估算",
+    pilot:"首仓占比 %",pilot_risk_share:"首仓风险占比",pullback:"首次回踩",deep_pullback:"二次回踩",delay_secs:"等待 · 秒",lookback_secs:"回看 · 秒",risk_pct:"单笔风险 %",entry_rules:"首仓条件",pullback_rules:"追加条件",
+    daily_losses:"单日亏损限制",price_pad:"价格缓冲",room_pad:"保证金余量",stop_atr:"止损 ATR",stop_min:"最小止损距离",stop_max:"最大止损距离",pilot_buffer:"首仓缓冲",add_buffer:"追加缓冲",min_loss_per_unit:"最小单位损失",max_basis:"最大基差",min_stop_gap:"最小止损间距",min_atr_gap:"最小间距 · ATR",
+    pilot_bps:"首仓目标 · bp",add_bps:"首次追加 · bp",deep_bps:"二次追加 · bp",min_net_bps:"最低净收益 · bp",pilot_net:"首仓净额 · USDT",relax_secs:"放宽时间 · 秒",added_net:"追加后净额 · USDT",
+    notional:"参照名义金额",accounting:"参照成本",capacity:"可用比例",take_atr:"目标 ATR",stop_band:"止损范围",take_band:"止盈范围",cooldown:"间隔 · 秒",require_free:"要求空仓",target:"止盈条件",candle:"收盘规则",quote:"报价规则",
     performance_risk:"暂停与预警",decay_window:"滚动笔数",decay_action:"滚动净亏处理",streak_action:"日内连亏处理",loss_streak:"连亏笔数",
     daily_loss_fraction:"日亏预警",drawdown_fraction:"回撤预警",wick_cooldown_bars:"影线后禁入根数",
     mode:"组合方式",threshold:"门槛",weight:"权重",formula:"公式",rows:"条件",group:"子组",expression:"表达式",contract:"合约",
-    minutes:"周期",timing:"采样",first:"仅首个信号",hedge:"双向持仓",leverage:"杠杆",bitget_margin_mode:"原 Bitget 设置",margin_mode:"保证金模式",max_adds:"加仓上限",risk:"保护",
+    minutes:"周期",timing:"信号确认",first:"仅首个信号",hedge:"双向持仓",leverage:"杠杆",bitget_margin_mode:"原 Bitget 设置",margin_mode:"保证金模式",max_adds:"加仓上限",risk:"保护",
     sizing:"仓位算法",method:"算法",fraction:"凯利系数",win_rate_pct:"净胜率 %",reward_risk:"盈亏比",notional_usdt:"名义金额 USDT",
     margin:"保证金预算",initial_usdt:"策略启动资金",pct:"比例 %",max_loss_pct:"单笔亏损预算 %",min_trades:"最少结算笔数",
     size:"可开数量占比 %",trailing:"回吐止盈",activation:"激活门槛 %",giveback:"回吐比例 %",stop_long:"多仓止损",stop_short:"空仓止损",
@@ -89,17 +97,29 @@ function workDiff(before,after){
   const rows=[];
   const describe=v=>v==null?"未设置":v===true?"开启":v===false?"关闭":typeof v!=="object"?String(v):
     v.group?groupSummary(v.group)+" · 权重 "+v.weight:v.formula?v.formula+" · 权重 "+v.weight:v.method&&PositionSizing.describe(v)||JSON.stringify(v);
-  function walk(a,b,path){
+  const choices={
+    cadence:{monthly:"每月更新",daily:"每日更新",latest:"随最新收盘更新"},
+    timing:{intrabar:"盘中允许触发",close:"主周期收盘确认"},
+    kind:{rolling:"滚动评分",ensemble:"组合评分"}
+  };
+  function walk(a,b,path,field){
     if(a===b)return;
+    if(expand){
+      if(a==null&&b&&typeof b==="object")a=Array.isArray(b)?[]:{};
+      if(b==null&&a&&typeof a==="object")b=Array.isArray(a)?[]:{};
+    }
     if(a&&b&&typeof a==="object"&&typeof b==="object"){
       for(const key of new Set([...Object.keys(a),...Object.keys(b)])){
         const label=Array.isArray(b)?"第 "+(Number(key)+1)+" 项":path.at(-1)===titles.scores&&key==="direction"?"方向评分":titles[key]||key;
-        walk(a[key],b[key],[...path,label]);
+        walk(a[key],b[key],[...path,label],key);
       }
     }else if([titles.bitget_margin_mode,titles.margin_mode].includes(path.at(-1))){
       const mode=value=>value==="crossed"?"全仓":value==="isolated"?"逐仓":"沿用原设置";
       if(mode(a)!==mode(b))rows.push([path.at(-1),mode(a),mode(b)]);
-    }else rows.push([path.join(" / "),describe(a),describe(b)]);
+    }else{
+      const show=v=>typeof v==="string"&&Object.hasOwn(choices[field]||{},v)?choices[field][v]:describe(v);
+      rows.push([path.join(" / "),show(a),show(b)]);
+    }
   }
   walk(before,after,[]);
   return rows;

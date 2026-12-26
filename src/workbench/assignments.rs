@@ -111,7 +111,12 @@ async fn research(c: &mut SqliteConnection, a: &Access, id: &str) -> Result<Rese
     let raw:String=sqlx::query_scalar("SELECT d.metadata FROM desk_runs d JOIN jobs j ON j.id=d.job_id AND j.workspace=d.workspace
         WHERE d.workspace=? AND d.job_id=? AND d.hidden=0 AND j.status='completed'")
         .bind(&a.workspace).bind(id).fetch_optional(c).await?.context("请选择本工作区已完成的回测作为开仓依据")?;
-    report::decode(&raw)
+    let run = report::decode(&raw)?;
+    ensure!(
+        !run.frozen_events(),
+        "此报告绑定了历史事件，请在回测页回放，或选用已保存的策略直接启动"
+    );
+    Ok(run)
 }
 
 #[derive(Default)]
@@ -162,13 +167,6 @@ pub async fn prepare(db: &Store, a: &Access, input: Prepare) -> Result<Vec<Prepa
         selected.add(&account, Some(target.revision))?;
         let mut variant = original.clone();
         variant.exchange = source.venue(Some(&account.exchange))?;
-        ensure!(
-            variant.source != "public"
-                || variant.exchange == "gate"
-                || variant.signal_version.is_some()
-                || variant.sample_seconds >= 60,
-            "该平台至少需要 1 分钟采样"
-        );
         ensure!(
             account.environment == "paper" || variant.source == "public",
             "交易所 API 账户只能使用公开行情"
@@ -302,6 +300,7 @@ pub(crate) async fn launch_reviewed(
             r.from,
             r.until,
             r.sample_seconds,
+            r.runtime,
             r.evaluation_ms,
         ))?;
         ensure!(

@@ -45,6 +45,7 @@ pub(in crate::workbench) async fn activation_data(
         "预热缺少最新闭合行情"
     );
     Ok(Dataset {
+        ordered: None,
         version: format!("{} / {step}s / {anchor}", contract.exchange),
         interval_secs: step,
         cross: linked,
@@ -77,7 +78,7 @@ pub(in crate::workbench) async fn start_job(
             && (!task.remote || run.source == "public"),
         "启动行情来源不正确"
     );
-    if super::super::calibration::selected(&run.profile) {
+    if super::super::calibration::selected(&run.profile) || run.ordered() {
         ensure!(cached.is_none(), "实时信号不能使用固定回测快照");
         let (plan, _) = run.execution()?;
         super::supported(&plan.strategy)?;

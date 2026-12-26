@@ -68,14 +68,18 @@ pub(super) async fn results(ctx: &Context<'_>, q: Results) -> Result<Value> {
     let mut items = Vec::new();
     let mut markets = HashSet::new();
     let mut tapes = HashSet::new();
+    let mut clocks = HashSet::new();
     let mut capitals = HashSet::new();
     let mut complete = 0;
     for row in rows {
         let run = report::decode(&row.metadata)?;
+        clocks.insert(serde_json::to_string(&(run.runtime, run.playback))?);
         markets.insert((
             run.exchange.clone(),
             run.symbol.clone(),
             run.source.clone(),
+            run.signal_source
+                .and_then(crate::workbench::replay::SignalSource::venue),
             run.from,
             run.until,
             run.sample_seconds,
@@ -92,7 +96,8 @@ pub(super) async fn results(ctx: &Context<'_>, q: Results) -> Result<Value> {
         });
         items.push(json!({"job_id":row.id,"strategy_id":run.profile["id"],"revision":run.revision,
             "source":run.source,"exchange":run.exchange,"symbol":run.symbol,"start":run.start,
-            "end":run.end,"sample_seconds":run.sample_seconds,"status":row.status,"created":row.created,
+            "end":run.end,"sample_seconds":run.sample_seconds,"signal_source":run.signal_source,"runtime":run.runtime,
+            "trade_archive":run.trade_archive(),"playback":run.playback,"status":row.status,"created":row.created,
             "phase":row.phase,"cached_bars":row.reused,"fetched_bars":row.fetched,
             "done":row.done,"total":row.total,"error":row.error,"metrics":metrics}));
     }
@@ -105,7 +110,7 @@ pub(super) async fn results(ctx: &Context<'_>, q: Results) -> Result<Value> {
     let same_capital = finished && capitals.len() == 1;
     Ok(
         json!({"completed":complete,"same_market_and_window":same_window,
-        "same_tape":same_tape,"same_capital":same_capital,"timezone":"UTC","jobs":items}),
+        "same_tape":same_tape,"same_playback":clocks.len()==1,"same_capital":same_capital,"timezone":"UTC","jobs":items}),
     )
 }
 
@@ -136,6 +141,8 @@ pub(super) async fn detail(ctx: &Context<'_>, q: Detail) -> Result<Value> {
     if matches!(q.section, Section::Profile) {
         return Ok(
             json!({"profile":run.profile,"revision":run.revision,"settings":run.research_settings,
+            "sample_seconds":run.sample_seconds,"signal_source":run.signal_source,
+            "runtime":run.runtime,"trade_archive":run.trade_archive(),"playback":run.playback,
             "source":run.source,"exchange":run.exchange,"symbol":run.symbol,"start":run.start,"end":run.end}),
         );
     }
@@ -146,7 +153,9 @@ pub(super) async fn detail(ctx: &Context<'_>, q: Detail) -> Result<Value> {
         .and_then(|r| r.summary)
         .context("回测未完成")?;
     if matches!(q.section, Section::Summary) {
-        return Ok(report::basic(&summary));
+        let mut details = report::basic(&summary);
+        details["playback"] = json!(run.playback);
+        return Ok(details);
     }
     let dir = ctx
         .db

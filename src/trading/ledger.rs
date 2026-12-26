@@ -188,7 +188,7 @@ impl Ledger {
                 .map(|o| (o.id as i64, o.filled == 0))
                 .collect(),
         };
-        self.save_image(row, view, decisions, |_, b, s| {
+        self.save_image(row, view, decisions, streaming, |_, b, s| {
             decision_key(b, s, streaming)
         })
         .await
@@ -199,22 +199,36 @@ impl Ledger {
         image: Image<'_>,
         view: &View,
         decisions: &[(Bar, Step, Vec<ExternalFill>)],
+        streaming: bool,
         key: impl Fn(usize, &Bar, &Step) -> i64,
     ) -> Result<()> {
         let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
         // A paper batch contains at most 256 input events. Persist every
         // decision, receipt, order change and its final checkpoint atomically.
         if !decisions.is_empty() {
+            // Exchange sequences can have many events stamped in the same
+            // millisecond. The row key orders the journal only. Never move
+            // observed_ms, the exchange timestamp or a receipt timestamp.
+            let mut prior: i64 = if streaming {
+                sqlx::query_scalar("SELECT coalesce(max(ts),0) FROM decisions")
+                    .fetch_one(&mut *tx)
+                    .await?
+            } else {
+                0
+            };
+            let mut keys = Vec::with_capacity(decisions.len());
             let values = decisions
                 .iter()
                 .enumerate()
                 .map(|(i, (bar, step, _))| {
-                    Ok((
-                        key(i, bar, step),
-                        bar.visible(),
-                        to_string(bar)?,
-                        to_string(step)?,
-                    ))
+                    let desired = key(i, bar, step);
+                    prior = if streaming {
+                        desired.max(prior + 1)
+                    } else {
+                        desired
+                    };
+                    keys.push(prior);
+                    Ok((prior, bar.visible(), to_string(bar)?, to_string(step)?))
                 })
                 .collect::<Result<Vec<_>>>()?;
             let mut query = QueryBuilder::new("INSERT INTO decisions(ts,visible_at,bar,step) ");
@@ -222,8 +236,8 @@ impl Ledger {
                 row.push_bind(ts).push_bind(seen).push_bind(b).push_bind(s);
             });
             query.build().execute(&mut *tx).await?;
-            for (i, (bar, step, receipts)) in decisions.iter().enumerate() {
-                let key = key(i, bar, step);
+            for (i, (_, step, receipts)) in decisions.iter().enumerate() {
+                let key = keys[i];
                 save_fills(&mut tx, key, receipts).await?;
                 for &id in &step.cancelled {
                     let updated = sqlx::query(

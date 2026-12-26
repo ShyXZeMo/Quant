@@ -140,7 +140,7 @@ impl Book {
         };
         let start = self.serial;
         self.ledger
-            .save_image(row, &view, steps, |i, _, _| start + i as i64 + 1)
+            .save_image(row, &view, steps, false, |i, _, _| start + i as i64 + 1)
             .await?;
         self.serial += steps.len() as i64;
         Ok(())

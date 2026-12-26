@@ -142,20 +142,12 @@ fn window(next: i64, period: i64, start: i64, end: i64) -> Result<Window> {
     })
 }
 
-fn settled(
-    venue: Venue,
-    id: &str,
-    raw: &Value,
-    start: i64,
-    end: i64,
-    expected: Option<i64>,
-) -> Result<Vec<(i64, f64)>> {
+fn decode(venue: Venue, id: &str, raw: &Value) -> Result<Vec<(i64, f64)>> {
     let mut list = data(venue, raw)?;
-    if venue == Venue::Bitget {
+    if venue == Venue::Bitget && !list.is_array() {
         list = &list["resultList"];
     }
     let mut out = vec![];
-    let mut covered = false;
     for item in list.as_array().context("缺少历史资金费")? {
         let (t, r) = match venue {
             Venue::Gate => (int(&item["t"])?, &item["r"]),
@@ -165,7 +157,7 @@ fn settled(
             }
             Venue::Bitget | Venue::Binance => {
                 ensure!(item["symbol"] == id, "资金费合约不符");
-                let field = if venue == Venue::Bitget {
+                let field = if venue == Venue::Bitget && !item["fundingRateTimestamp"].is_null() {
                     "fundingRateTimestamp"
                 } else {
                     "fundingTime"
@@ -181,18 +173,28 @@ fn settled(
             (1..=253402300799).contains(&t) && (-1.0..=1.0).contains(&rate),
             "资金费率越界"
         );
-        if t <= start {
-            covered = true;
-        }
-        if t > start && t <= end {
-            out.push((t, rate));
-        }
+        out.push((t, rate));
     }
     out.sort_by_key(|x| x.0);
     ensure!(
-        covered && out.windows(2).all(|v| v[0].0 < v[1].0),
+        out.windows(2).all(|v| v[0].0 < v[1].0),
+        "资金费率结算时点重复"
+    );
+    Ok(out)
+}
+
+fn select(
+    mut out: Vec<(i64, f64)>,
+    start: i64,
+    end: i64,
+    expected: Option<i64>,
+) -> Result<Vec<(i64, f64)>> {
+    out.sort_by_key(|p| p.0);
+    ensure!(
+        out.first().is_some_and(|p| p.0 <= start) && out.windows(2).all(|v| v[0].0 < v[1].0),
         "资金费率未覆盖更新区间或重复"
     );
+    out.retain(|(at, _)| *at > start && *at <= end);
     if let Some(due) = expected {
         ensure!(
             out.iter().any(|(t, _)| *t == due),
@@ -202,7 +204,43 @@ fn settled(
     Ok(out)
 }
 
-pub(super) async fn rates(inst: &Instrument, start: i64, end: i64) -> Result<Vec<(i64, f64)>> {
+/// Walk backwards from an actual settlement. Bitget v3 only returns recent
+/// rows, so page through its classic perpetual history for older ranges.
+fn page(venue: Venue, id: &str, until: i64, n: u32) -> String {
+    match venue {
+        Venue::Gate => format!(
+            "https://api.gateio.ws/api/v4/futures/usdt/funding_rate?contract={id}&limit=100&from={}&to={}",
+            until - 96 * 3600,
+            until - 1
+        ),
+        Venue::Okx => format!(
+            "https://openapi.okx.com/api/v5/public/funding-rate-history?instId={id}&limit=100&after={}",
+            until * 1000
+        ),
+        Venue::Bitget => format!(
+            "https://api.bitget.com/api/v2/mix/market/history-fund-rate?symbol={id}&productType=USDT-FUTURES&pageSize=100&pageNo={n}"
+        ),
+        Venue::Binance => format!(
+            "https://fapi.binance.com/fapi/v1/fundingRate?symbol={id}&startTime={}&endTime={}&limit=1000",
+            (until - 990 * 3600) * 1000,
+            until * 1000 - 1
+        ),
+    }
+}
+fn append(rows: &mut Vec<(i64, f64)>, mut older: Vec<(i64, f64)>, until: i64) -> Result<i64> {
+    ensure!(
+        older.last().is_some_and(|v| v.0 < until) && older.windows(2).all(|p| p[0].0 < p[1].0),
+        "交易所资金费历史未覆盖所选区间或分页重复"
+    );
+    let next = older[0].0;
+    rows.append(&mut older);
+    Ok(next)
+}
+pub(in crate::workbench::calibration) async fn rates(
+    inst: &Instrument,
+    start: i64,
+    end: i64,
+) -> Result<Vec<(i64, f64)>> {
     let venue = inst.exchange.parse::<Venue>()?;
     let id = venue.contract(&inst.symbol)?;
     let c = calendar(venue, &id).await?;
@@ -212,7 +250,26 @@ pub(super) async fn rates(inst: &Instrument, start: i64, end: i64) -> Result<Vec
         Window::History => None,
     };
     let raw = public(c.history, if expected.is_some() { 1 } else { 3 }).await?;
-    settled(venue, &id, &raw, start, end, expected)
+    let mut rows = decode(venue, &id, &raw)?;
+    let mut until = rows.first().context("交易所没有已结算的资金费记录")?.0;
+    if until > start {
+        if venue == Venue::Bitget {
+            // Do not splice together pages with different numbering.
+            rows.clear();
+            until = c.next.max(end) + 1;
+        }
+        let mut n = 1;
+        while until > start {
+            let raw = public(
+                page(venue, &id, until, n),
+                if venue == Venue::Bitget { 3 } else { 3600 },
+            )
+            .await?;
+            until = append(&mut rows, decode(venue, &id, &raw)?, until)?;
+            n += 1;
+        }
+    }
+    select(rows, start, end, expected)
 }
 
 #[cfg(test)]
@@ -229,7 +286,29 @@ mod tests {
         assert!(window(0, 3600, 7200, 7210).is_err());
     }
     #[test]
+    fn history_pages_preserve_rates_and_reject_repeated_boundaries() -> Result<()> {
+        let mut rows = vec![(10800, 0.1), (14400, -0.02)];
+        let page = decode(
+            Venue::Bitget,
+            "X",
+            &json!({"code":"00000","data":[
+            {"symbol":"X","fundingTime":"7200000","fundingRate":"-0.03"},
+            {"symbol":"X","fundingTime":"3600000","fundingRate":"0"}]}),
+        )?;
+        assert_eq!(append(&mut rows, page, 10800)?, 3600);
+        assert!(append(&mut rows, vec![(3600, 0.)], 3600).is_err());
+        assert!(append(&mut rows, vec![], 3600).is_err());
+        assert_eq!(
+            select(rows, 3600, 10800, Some(10800))?,
+            [(7200, -0.03), (10800, 0.1)]
+        );
+        Ok(())
+    }
+    #[test]
     fn debit_only_the_realized_rate_once_on_the_correct_market() -> Result<()> {
+        let settled = |venue, id: &str, raw: &Value, start, end, expected| {
+            select(decode(venue, id, raw)?, start, end, expected)
+        };
         let rows = [
             (Venue::Gate, json!([{"r":"0.01","t":7200},{"r":0,"t":3600}])),
             (

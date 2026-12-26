@@ -183,6 +183,46 @@ async fn edits_use_existing_fields_and_preserve_active_snapshot() -> Result<()> 
 }
 
 #[tokio::test]
+async fn report_metadata_preserves_estimates_and_separates_clocks() -> Result<()> {
+    let (_tmp, db, g) = fixture(Scope::Research).await?;
+    let ctx = Context {
+        db: &db,
+        grant: &g,
+        request: None,
+    };
+    let mut query = batch();
+    query["sample_seconds"] = json!(5);
+    query["runtime"] = json!({"evaluation":"20ms","matching":"trades"});
+    let a = dispatch(&ctx, "backtest_submit", query.clone()).await?;
+    let job = &a["jobs"][0];
+    assert_eq!(job["sample_seconds"], 10);
+    assert_eq!(job["playback"]["estimated"], true);
+    assert_eq!(job["playback"]["requested_seconds"], 5);
+    assert_eq!(job["playback"]["covered_windows"], 0);
+    let id = &job["job_id"];
+    let detail = dispatch(
+        &ctx,
+        "backtest_detail",
+        json!({"job_id":id,"section":"profile"}),
+    )
+    .await?;
+    assert_eq!(detail["runtime"], query["runtime"]);
+    assert_eq!(detail["playback"], job["playback"]);
+    query["runtime"]["evaluation"] = json!("trade");
+    let b = dispatch(&ctx, "backtest_submit", query.clone()).await?;
+    let other = &b["jobs"][0]["job_id"];
+    assert_ne!(id, other);
+    let both = dispatch(&ctx, "backtest_results", json!({"job_ids":[id,other]})).await?;
+    assert_eq!(both["same_market_and_window"], true);
+    assert_eq!(both["same_playback"], false);
+    assert_eq!(both["jobs"][0]["playback"], job["playback"]);
+    query["signal_source"] = json!("okx");
+    query["trade_archive"] = json!("Synthetic");
+    assert!(dispatch(&ctx, "backtest_submit", query).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
 async fn reservation_is_atomic_reused_and_isolated() -> Result<()> {
     let (_tmp, db, g) = fixture(Scope::Research).await?;
     let ctx = Context {

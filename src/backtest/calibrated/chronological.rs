@@ -14,6 +14,7 @@ use crate::engine::{
         stream::{Edge, Paper, Portfolio, Report, Trade},
     },
 };
+use crate::market::policy::{Evaluation, Matching, Runtime, Trigger};
 use anyhow::{Context, Result, ensure};
 use serde_json::json;
 use std::{collections::VecDeque, path::Path};
@@ -49,6 +50,8 @@ struct Replay<'a> {
     journal: Journal,
     tape: Tape,
     print: usize,
+    runtime: Runtime,
+    trigger: Trigger,
     until: f64,
 }
 impl Replay<'_> {
@@ -123,6 +126,15 @@ impl Replay<'_> {
             .map(|(i, t)| (i, self.send(t)))
             .collect::<Vec<_>>();
         for (i, send) in pending {
+            let at = trade.micros as f64 / 1e6;
+            if self.runtime.matching == Matching::Bars
+                || (self.runtime.matching == Matching::Trades && !self.tape.covered(send, at))
+            {
+                if let Some(report) = self.paper.estimate(&self.d, self.account.leg(i), trade)? {
+                    self.receipt(i, report, true)?;
+                }
+                continue;
+            }
             let fallback =
                 trade.micros as f64 / 1e6 > send + f64::from(self.d.cfg.costs.fill_window_secs);
             if !fallback && !self.tape.covered(send, trade.micros as f64 / 1e6) {
@@ -137,13 +149,19 @@ impl Replay<'_> {
         }
         Ok(())
     }
-    fn next_print(&mut self) -> Result<f64> {
-        let send = self
-            .account
-            .legs()
-            .filter_map(|f| f.pending.as_ref())
-            .map(|t| self.send(t))
-            .fold(self.until, f64::min);
+    fn next_print(&mut self, now: f64) -> Result<f64> {
+        if self.runtime.matching == Matching::Bars && !self.runtime.evaluation.intrabar() {
+            return Ok(self.until);
+        }
+        let send = if self.runtime.evaluation.intrabar() {
+            now
+        } else {
+            self.account
+                .legs()
+                .filter_map(|f| f.pending.as_ref())
+                .map(|t| self.send(t))
+                .fold(self.until, f64::min)
+        };
         if send >= self.until {
             return Ok(self.until);
         }
@@ -156,29 +174,45 @@ impl Replay<'_> {
         }
         Ok(self.tape.trades.row(self.print)?[0] / 1e6)
     }
-    /// A fallback is allowed only at a real opening observed after exhaustion
-    /// of the configured print window. A future opening is never booked now.
+    /// Find the first admissible opening. An exchange-reported gap takes
+    /// effect at the first missing window, even if the order was transmitted
+    /// while coverage was still complete. Never book a future open early.
     fn next_open(&mut self, now: f64) -> Result<f64> {
         let delay = f64::from(self.d.cfg.costs.fill_window_secs);
-        let deadline = self
-            .account
-            .legs()
-            .filter_map(|f| f.pending.as_ref())
-            .map(|t| self.send(t) + delay)
-            .fold(self.until, f64::min);
-        if deadline >= self.until {
-            return Ok(self.until);
-        }
-        let after = now.max(deadline);
-        let mut i = self.tape.bars.upper(after)?;
-        while i < self.tape.bars.len {
-            let open = self.tape.bars.row(i)?[2];
-            if open > after {
-                return Ok(open);
+        let mut earliest = self.until;
+        for (_, t) in self.account.pending() {
+            if t.limit.is_some() {
+                continue;
             }
-            i += 1;
+            let send = self.send(t);
+            if send >= earliest {
+                continue;
+            }
+            let after = now.max(send);
+            let mut i = self.tape.bars.upper(after)?;
+            while i < self.tape.bars.len {
+                let [close, _, open, ..] = self.tape.bars.row(i)?;
+                if open == close {
+                    i += 1;
+                    continue;
+                }
+                if open >= earliest {
+                    break;
+                }
+                if open > now
+                    && open >= send
+                    && (self.runtime.matching == Matching::Bars
+                        || open > send + delay
+                        || (self.runtime.matching == Matching::Trades
+                            && !self.tape.covered(send, open)))
+                {
+                    earliest = open;
+                    break;
+                }
+                i += 1;
+            }
         }
-        Ok(self.until)
+        Ok(earliest)
     }
     fn play(
         &mut self,
@@ -191,6 +225,7 @@ impl Replay<'_> {
         let mut marks = self.tape.marks.upper(now)?;
         let mut rates = self.tape.funding.through(now);
         let mut next_progress = now;
+        let mut opening_limit = None;
         while now < self.until {
             let next = changes.front().map_or(self.until, Edge::visible);
             if self
@@ -203,7 +238,7 @@ impl Replay<'_> {
                 let from = next
                     - f64::from(self.d.cfg.allocation.lookback_secs)
                     - 2. * self.tape.step as f64;
-                if from > now + 1800. {
+                if from > now + 1800. && !self.runtime.evaluation.intrabar() {
                     bars = self.tape.bars.lower(from)?;
                     marks = self.tape.marks.lower(from)?;
                     rates = self.tape.funding.through(from);
@@ -227,7 +262,7 @@ impl Replay<'_> {
                 .filter(|f| f.pending.is_none())
                 .filter_map(|f| f.active.as_ref()?.wait.map(|w| w.expires))
                 .fold(self.until, f64::min);
-            let print = self.next_print()?;
+            let print = self.next_print(now)?;
             let fallback = self.next_open(now)?;
             let at = bar
                 .min(mark)
@@ -252,7 +287,11 @@ impl Replay<'_> {
                 progress(((now as i64 - start) / self.tape.step) as u64)?;
                 next_progress = now + 3600.;
             }
-            let previous = self.account.primary.sequence;
+            let sequence = self.account.primary.sequence;
+            let previous = opening_limit
+                .take()
+                .filter(|(ts, _)| *ts == at)
+                .map_or(sequence, |(_, id)| id);
             let funding = if rate == at {
                 let delta =
                     self.tape.funding.cumulative(rates + 1) - self.tape.funding.cumulative(rates);
@@ -280,9 +319,13 @@ impl Replay<'_> {
             if bar == at {
                 let [t, c, first, open, ..] = self.tape.bars.row(bars)?;
                 bars += 1;
-                let steps =
+                let steps = if first == t {
                     self.account
-                        .sample(&self.d, [t, c, first, open], value, funding, edges)?;
+                        .idle(&self.d, t, value, funding.map(|(_, v)| v), edges)?
+                } else {
+                    self.account
+                        .sample(&self.d, [t, c, first, open], value, funding, edges)?
+                };
                 self.record(steps)?;
             } else {
                 let steps = self.account.marked(&self.d, at, value)?;
@@ -304,6 +347,10 @@ impl Replay<'_> {
             if print == at {
                 let [stamp, price, units] = self.tape.trades.row(self.print)?;
                 self.print += 1;
+                let covered = self.tape.covered(at, at);
+                if covered && self.runtime.evaluation.intrabar() {
+                    self.account.quote(price);
+                }
                 self.consume(
                     Trade {
                         micros: stamp as i64,
@@ -313,6 +360,25 @@ impl Replay<'_> {
                     },
                     previous,
                 )?;
+                if covered
+                    && self
+                        .trigger
+                        .due(self.runtime.evaluation, stamp as i64 / 1000)
+                {
+                    let steps = self.account.intrabar(
+                        &self.d,
+                        at,
+                        price,
+                        (at as i64 / self.tape.step + 1) * self.tape.step,
+                    )?;
+                    self.record(steps)?;
+                }
+            }
+            // A close-only clock may have skipped the tape while flat. If
+            // this event created the first order, a print with its timestamp
+            // can be the observation that triggered it, never its own fill.
+            if print != at && self.account.primary.sequence > sequence {
+                opening_limit = Some((at, previous));
             }
             if fallback == at {
                 let i = self.tape.bars.upper(at)?;
@@ -365,6 +431,17 @@ pub(super) fn run(
         paper: Paper::default(),
         journal: Journal::open(report)?,
         tape,
+        runtime: job
+            .strategy
+            .calibrated
+            .as_ref()
+            .unwrap()
+            .runtime
+            .unwrap_or(Runtime {
+                evaluation: Evaluation::Close,
+                matching: Matching::Auto,
+            }),
+        trigger: Trigger::default(),
         print: 0,
         until,
     };

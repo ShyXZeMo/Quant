@@ -87,6 +87,24 @@ impl Sampler {
         }
     }
     pub fn evaluate(&mut self, plan: &Plan, bar: Bar, equity: f64, closed: bool) -> Option<i8> {
+        self.read(plan, bar, equity, closed, false)
+    }
+    /// A forming candle is cumulative. Never append it permanently to the
+    /// confirmed prefix, even when a signal fires and consumes the first gate.
+    pub(super) fn preview(&mut self, plan: &Plan, bar: Bar, equity: f64) -> Option<i8> {
+        let prior = self.partial;
+        let signal = self.read(plan, bar, equity, false, true);
+        self.partial = prior;
+        signal
+    }
+    fn read(
+        &mut self,
+        plan: &Plan,
+        bar: Bar,
+        equity: f64,
+        closed: bool,
+        forming: bool,
+    ) -> Option<i8> {
         let s = &plan.strategy;
         let triggered = if closed {
             self.seen_at_close
@@ -102,7 +120,8 @@ impl Sampler {
             }
             let cursor = self.last?;
             let period = i64::from(s.period_secs);
-            if cursor / period != (bar.ts - 1) / period || cursor >= bar.ts {
+            let observed = bar.ts - i64::from(!forming);
+            if cursor / period != observed / period || cursor > observed {
                 return None;
             }
             if let Some(p) = &mut self.partial {

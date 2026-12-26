@@ -357,3 +357,368 @@ fn all_venues_and_observation_periods_can_replay_the_same_modules() -> anyhow::R
     }
     Ok(())
 }
+
+#[test]
+fn independent_clocks_share_calibration_but_not_future_prices() -> anyhow::Result<()> {
+    use crate::{
+        backtest::calibrated,
+        market::policy::{Evaluation as E, Matching as M, Runtime},
+    };
+    let share = tempfile::tempdir()?;
+    let root = share.path();
+    seed(root);
+    let mut manifest: Value = serde_json::from_slice(&fs::read(root.join("market.json"))?)?;
+    let count = (END - T) / 60;
+    manifest["replacements"] = json!([{"exchange":"okx","symbol":"ETH_USDT",
+        "from":T-300,"to":T,"step":300,"rows":1}]);
+    let mask = (0..count)
+        .map(|i| u8::from(i % 11 != 0))
+        .collect::<Vec<_>>();
+    let rows = bytes((0..count).filter(|i| i % 11 != 0).flat_map(|i| {
+        [
+            20_000, 25_000, 41_000, 230_000, 20_000_000, 45_000_000, 59_999_000,
+        ]
+        .into_iter()
+        .filter(move |us| i < count - 1 || *us < 21_000_000)
+        .flat_map(move |us| {
+            [
+                ((T + i * 60) * 1_000_000 + us) as f64,
+                100. + (us % 7) as f64 / 100.,
+                500.,
+            ]
+        })
+    }));
+    for (name, values) in [("coverage.bin", mask), ("trades.bin", rows)] {
+        manifest["files"][name] = json!(dataset::hash(&values));
+        fs::write(root.join(name), &values)?;
+    }
+    fs::write(root.join("market.json"), serde_json::to_vec(&manifest)?)?;
+    let mut original = profile();
+    original["rules"]["timing"] = json!("intrabar");
+    let cache = root.join("state");
+    let bundles = root.join("signals");
+    let mut keys = std::collections::HashSet::new();
+    for (step, evaluation) in [
+        (60, E::Trade),
+        (60, E::Ms20),
+        (60, E::Ms200),
+        (10, E::Trade),
+        (300, E::Ms20),
+        (10, E::Close),
+    ] {
+        let mut c = compile(&original)?;
+        let progress = Preparation::default();
+        let data = super::resample::prepare(
+            Bundle::open(root, &c)?,
+            &mut c,
+            root,
+            step,
+            evaluation,
+            &progress,
+        )?;
+        if step == 10 {
+            let mask = super::resample::coverage(&data)?;
+            assert_eq!(
+                &mask[mask.len() - 6..],
+                [1; 6],
+                "empty tail must not turn into an estimate"
+            );
+        }
+        assert!(keys.insert(archive::key(&c, &data)?));
+        let stamp = archive::build(&data, &mut c, &cache, &bundles, &progress)?;
+        assert!(stamp.progress.signals > 0);
+        for matching in [M::Trades, M::Bars] {
+            let runtime = Runtime {
+                evaluation,
+                matching,
+            };
+            let job = calibrated::timed_snapshot(
+                &c.profile,
+                T,
+                END,
+                Some(runtime),
+                &data.index.replacements,
+            )?;
+            assert_eq!(job.data.replacements.len(), 1);
+            let report = root.join(format!("result-{step}-{evaluation:?}-{matching:?}"));
+            if evaluation == E::Trade && step == 60 && matching == M::Bars {
+                let mut modified = job.clone();
+                modified.data.replacements.clear();
+                let result = calibrated::run(
+                    &modified,
+                    &bundles.join(&stamp.source.archive),
+                    &report,
+                    |_, _| Ok(()),
+                );
+                assert!(
+                    result
+                        .err()
+                        .is_some_and(|e| e.to_string().contains("补源记录"))
+                );
+                assert!(!report.exists());
+            }
+            let watch = calibrated::run(
+                &job,
+                &bundles.join(&stamp.source.archive),
+                &report,
+                |_, _| Ok(()),
+            )?;
+            verify(&report)?;
+            assert!(watch.signals > 0, "no signals {step} {runtime:?}");
+            if step == 300 && matching == M::Bars {
+                // This fixture explicitly releases after 180 seconds. With a
+                // 300s K-line matcher every entry expires before the next open.
+                assert_eq!(watch.fills, 0, "retroactive fill on the signal candle");
+            } else {
+                assert!(watch.fills > 0, "missing receipt {step} {runtime:?}");
+            }
+        }
+    }
+    assert_eq!(Bundle::open(root, &compile(&original)?)?.index.interval, 60);
+    Ok(())
+}
+
+#[test]
+#[ignore = "operator-supplied private offline verification data"]
+fn private_ordered_replay() -> anyhow::Result<()> {
+    use crate::{backtest::calibrated, market::policy::Runtime};
+    let config: Value = serde_json::from_slice(&fs::read(std::env::var("QX_AUDIT_PROFILE")?)?)?;
+    let mut c = compile(&config)?;
+    let root = std::path::PathBuf::from(std::env::var("QX_AUDIT_DATA")?);
+    let output = std::path::PathBuf::from(std::env::var("QX_AUDIT_DESTINATION")?);
+    let step = std::env::var("QX_PUBLIC_STEP")?.parse()?;
+    let runtime: Runtime = serde_json::from_value(
+        json!({"evaluation":std::env::var("QX_PUBLIC_EVALUATION")?,"matching":std::env::var("QX_PUBLIC_MATCHING")?}),
+    )?;
+    fs::create_dir_all(&output)?;
+    let data = super::resample::prepare(
+        Bundle::open(&root, &c)?,
+        &mut c,
+        &output,
+        step,
+        runtime.evaluation,
+        &Preparation::default(),
+    )?;
+    let signals = output.join("signals");
+    let stamp = archive::build(
+        &data,
+        &mut c,
+        &output.join("state"),
+        &signals,
+        &Preparation::default(),
+    )?;
+    eprintln!(
+        "public history windows {}, evaluated admissions {}",
+        stamp.progress.samples, stamp.progress.accepted
+    );
+    let from = stamp.source.until - 86400 * 30;
+    let job = calibrated::timed_snapshot(&c.profile, from, stamp.source.until, Some(runtime), &[])?;
+    let report = output.join(format!(
+        "report-{step}-{:?}-{:?}",
+        runtime.evaluation, runtime.matching
+    ));
+    let report = report.join(uuid::Uuid::new_v4().to_string());
+    let finished = calibrated::run(
+        &job,
+        &signals.join(&stamp.source.archive),
+        &report,
+        |_, _| Ok(()),
+    )?;
+    verify(&report)?;
+    assert!(finished.signals > 0 && finished.fills > 0);
+    eprintln!(
+        "verified {} signals and {} receipts",
+        finished.signals, finished.fills
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "unsigned public market data, no account"]
+async fn external_candle_replay() -> anyhow::Result<()> {
+    use crate::{
+        backtest::calibrated,
+        market::policy::{Evaluation, Matching, Runtime},
+    };
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    seed(root);
+    let venue = std::env::var("QX_PUBLIC_VENUE").unwrap_or_else(|_| "gate".into());
+    let now = chrono::Utc::now().timestamp();
+    let until = (now - 3600) / 300 * 300;
+    let hours = std::env::var("QX_PUBLIC_HOURS")
+        .ok()
+        .and_then(|s| s.parse::<i64>().ok())
+        .unwrap_or(8);
+    let request = std::env::var("QX_PUBLIC_STEP")
+        .ok()
+        .and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or(5);
+    let config = if let Ok(file) = std::env::var("QX_AUDIT_PROFILE") {
+        serde_json::from_slice(&fs::read(file)?)?
+    } else {
+        profile()
+    };
+    let src = std::env::var_os("QX_AUDIT_DATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| root.to_owned());
+    let mut run: super::Research = serde_json::from_value(json!({
+        "profile":config,"symbol":"ETH_USDT","exchange":venue,"from":until-3600*hours,"until":until,
+        "sample_seconds":request,"signal_source":venue,"research_settings":{},"source":"",
+        "runtime":{"evaluation":"20ms","matching":"trades"},"rolling_snapshot":false,"start":"","end":""
+    }))?;
+    let mut c = compile(&config)?;
+    let original = Bundle::open(&src, &c)?;
+    super::historical::resolve(&original, &mut run, false, now)?;
+    let playback = run.playback.unwrap();
+    assert!(playback.estimated && playback.covered_windows == 0);
+    assert_eq!(playback.requested_seconds, request);
+    let p = Preparation::default();
+    let store = crate::storage::Store::open(&root.join("workspace")).await?;
+    let cache = crate::workbench::history::cache::Cache::workspace(&store, "test").await?;
+    let data = super::historical::download(&run, root, original, &mut c, &p, &cache).await?;
+    assert_eq!(data.index.venue, venue);
+    assert_eq!(data.index.interval, run.sample_seconds);
+    let signals = root.join("signals");
+    let stamp = archive::build(&data, &mut c, &root.join("state"), &signals, &p)?;
+    let job = calibrated::timed_snapshot(
+        &c.profile,
+        run.from,
+        run.until,
+        Some(Runtime {
+            evaluation: Evaluation::Close,
+            matching: Matching::Bars,
+        }),
+        &data.index.replacements,
+    )?;
+    let report = root.join("report");
+    let result = calibrated::run(
+        &job,
+        &signals.join(&stamp.source.archive),
+        &report,
+        |_, _| Ok(()),
+    )?;
+    verify(&report)?;
+    let detail = crate::workbench::report::detail(&report, &run)?;
+    assert_eq!(detail["replacements"], json!(job.data.replacements));
+    eprintln!("provenance {:?}", job.data.replacements);
+    eprintln!(
+        "verified {venue} historical {}s, signals {} receipts {}",
+        run.sample_seconds, result.signals, result.fills
+    );
+    let mut second = compile(&config)?;
+    let previous = super::historical::download(
+        &run,
+        root,
+        Bundle::open(&src, &second)?,
+        &mut second,
+        &p,
+        &cache,
+    )
+    .await?;
+    assert_eq!(previous.hash, data.hash);
+    assert_eq!(previous.path, data.path);
+    assert_eq!(
+        compile(&config)?.profile.execution_modules.context.venue,
+        "gate"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn ordinary_tape_clocks_never_fill_the_triggering_print() -> anyhow::Result<()> {
+    use crate::{
+        backtest,
+        storage::Store,
+        workbench::{replay::Request, report},
+    };
+    let base = tempfile::tempdir()?;
+    let db = Store::open(base.path()).await?;
+    let dir = super::home::root(&db, "lab")?;
+    let root = dir.join("datasets").join("Verified");
+    seed(&root);
+    let source = profile();
+    let mut graph = source.clone();
+    graph.as_object_mut().unwrap().remove("projection");
+    graph["rules"]["timing"] = json!("intrabar");
+    graph.as_object_mut().unwrap().remove("components");
+    fs::write(
+        dir.join("library.json"),
+        br#"{"profiles":[],"datasets":["Verified"]}"#,
+    )?;
+    fs::write(
+        root.join("instrument.json"),
+        serde_json::to_vec(
+            &compile(&source)?
+                .profile
+                .execution_modules
+                .context
+                .instrument(),
+        )?,
+    )?;
+    let mut manifest: Value = serde_json::from_slice(&fs::read(root.join("market.json"))?)?;
+    let mask = (0..180).map(|i| u8::from(i % 17 != 16)).collect::<Vec<_>>();
+    let prints = bytes((0..180).filter(|i| i % 17 != 16).flat_map(|i| {
+        [1, 4, 12, 18, 20, 21, 25, 36, 42, 54]
+            .into_iter()
+            .flat_map(move |s| {
+                [
+                    ((T + i * 60 + s) * 1_000_000) as f64,
+                    100. + s as f64 * 0.01,
+                    500.,
+                ]
+            })
+    }));
+    for (name, data) in [("coverage.bin", mask), ("trades.bin", prints)] {
+        fs::write(root.join(name), &data)?;
+        manifest["files"][name] = json!(dataset::hash(&data));
+    }
+    fs::write(root.join("market.json"), serde_json::to_vec(&manifest)?)?;
+    let mut keys = std::collections::HashSet::new();
+    for (width, mode, matcher) in [
+        (60, "trade", "trades"),
+        (60, "20ms", "trades"),
+        (60, "200ms", "bars"),
+        (60, "close", "trades"),
+        (10, "trade", "trades"),
+        (5, "200ms", "trades"),
+        (300, "trade", "bars"),
+    ] {
+        let request: Request = serde_json::from_value(json!({
+            "trade_archive":"Verified","symbol":"ETH_USDT","all_history":true,"sample_seconds":width,
+            "runtime":{"evaluation":mode,"matching":matcher},"research_settings":{"initial_usdt":1000}
+        }))?;
+        let run = super::tape::resolve(&db, "lab", graph.clone(), request, END)?;
+        assert!(keys.insert(run.key()?));
+        let p = run.playback.unwrap();
+        assert!(p.estimated && p.covered_windows > 0 && p.covered_windows < p.total_windows);
+        let job = super::tape::prepare(&db, "lab", &run, &Preparation::default(), None)?;
+        let dest = dir.join(format!("report-{width}-{mode}-{matcher}"));
+        let result = backtest::run(
+            &job,
+            &crate::workbench::calibrated::root(&db, "lab"),
+            &dest,
+            None,
+            |_, _| Ok(()),
+        )?;
+        verify(&dest)?;
+        let details = report::detail(&dest, &run)?;
+        assert_eq!(details["playback"], json!(p));
+        assert!(
+            result.signals > 0 && result.fills > 0,
+            "{width} {mode} {matcher}"
+        );
+        let first = details["order_fills"][0]["ts"].as_i64().unwrap();
+        if width == 60 {
+            // The first print establishing the next candle occurs one
+            // second after its grid boundary. Do not back-date that fill.
+            let expected = if mode != "close" && matcher == "trades" {
+                T + 4
+            } else {
+                T + 61
+            };
+            assert_eq!(first, expected, "{width} {mode} {matcher}");
+        }
+    }
+    Ok(())
+}

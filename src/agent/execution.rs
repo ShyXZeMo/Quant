@@ -28,13 +28,15 @@ pub(super) struct Launch {
     symbol: String,
     /// 本地模拟允许 sample 或 public，交易所只允许 public。
     source: String,
-    /// 默认 account 跟随每个执行账户。仅在明确指定实时信号使用策略原始市场时选择 strategy。
+    /// 默认 account 跟随每个执行账户。也可选 gate、bitget、okx、binance 或逐笔数据源的 strategy。
     #[serde(default)]
     signal_source: crate::workbench::replay::SignalSource,
     /// 基础 K 线。秒数不影响盘中成交推送频率。
     sample_seconds: u32,
-    /// 公开成交盘中策略评估间隔。默认 200，用户明确要求才设为 20 毫秒。收盘策略忽略此项。
+    /// 旧客户端兼容字段。新任务使用 runtime.evaluation，两者不要同时传入。
     evaluation_ms: Option<u32>,
+    /// 独立设置评估频率和模拟撮合。交易所账户只按真实回执结算。
+    runtime: Option<crate::market::policy::Runtime>,
     /// 账户 ID、账户 revision 与各自参数。实盘务必明确填写 initial_usdt、leverage 及 max_notional_usdt。
     targets: Vec<Allocation>,
 }
@@ -131,6 +133,7 @@ async fn launch(ctx: &Context<'_>, q: Launch, environment: &str) -> Result<Reply
         revision: q.revision,
         symbol: q.symbol.clone(),
         sample_seconds: q.sample_seconds,
+        runtime: q.runtime,
         evaluation_ms: q.evaluation_ms,
         source: q.source,
         signal_source: q.signal_source,

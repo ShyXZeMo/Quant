@@ -129,7 +129,7 @@ impl Session<'_> {
         let settled = (n > *checked).then(|| funding.0[n - 1][0]);
         *checked = n;
         let net = p.net_position(self, at);
-        let Some(limit) = p.path.target(&self.d, net, bar, prev, settled)? else {
+        let Some(limit) = p.path.target(&self.d, net, bar, Some(prev), settled)? else {
             return Ok(false);
         };
         if self.advance(p, at)? {

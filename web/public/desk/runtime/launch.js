@@ -150,7 +150,6 @@ const QuantLaunch=(()=>{
     const fresh=QuantAccounts.isFresh(a);
     const reason=busy?"已有运行中或待对账任务":
       !local()&&report.source!=="public"?"需要公开行情回测":
-      !r.realtime&&report.source==="public"&&report.sample_seconds<60&&a.exchange!=="gate"?"该平台请使用 1 分钟或更长采样":
       !local()&&!fresh?"":
       !local()&&!modeName(r.position_mode)?"请重新加载回测，持仓模式未确认":
       !local()&&a.snapshot.mode==="view"?"该账户配置仅支持查看":
@@ -162,8 +161,8 @@ const QuantLaunch=(()=>{
     const text=el("span",a.label);
     const accountInfo=el("small",QuantDesk.platform(a.exchange)+" · "+(reason||(local()?"本地模拟":!fresh?"核对时刷新账户":modeName(a.snapshot.mode))));
     text.append(accountInfo);
-    if(r.realtime&&!reason){
-      const market=r.signal_source==="strategy"?r.signal_exchange:a.exchange;
+    if(!reason&&report.source==="public"&&(r.realtime||r.signal_source&&r.signal_source!=="account")){
+      const market=r.signal_source&&r.signal_source!=="account"?r.signal_exchange:a.exchange;
       text.append(el("span","信号 · "+QuantDesk.platform(market),"batch-signal-market"));
     }
     title.append(check,QuantVisual.venue(a),text);box.append(title);
@@ -269,7 +268,12 @@ const QuantLaunch=(()=>{
     validate();
     if(!r&&!feedback.textContent)feedback.textContent=direct()?"正在核对策略参数…":"生成回测不会启动任何交易任务。";
   }
-  async function lookup(){
+  let runtimeEdits=null;
+  async function lookup(keep=false){
+    if(keep===true&&targets.length)runtimeEdits=new Map(targets.map(t=>[t.a.id,{
+      selected:t.check.checked,values:[t.capital,t.leverage,t.cap,t.fixed].map(f=>f?.value),
+    }]));
+    if(keep!==true)runtimeEdits=null;
     const id=++token;
     lookupError="";detail=null;render();
     if(!record()&&!direct())return;
@@ -277,6 +281,18 @@ const QuantLaunch=(()=>{
       const selected=direct()?await QuantDesk.read("runner/preview",QuantBasis.direct()):model.job?.id===profile.value?model.job:await QuantDesk.read("job?id="+profile.value);
       if(id!==token){return;}
       detail=selected;render();
+      if(runtimeEdits){
+        for(const t of targets){
+          const prior=runtimeEdits.get(t.a.id);
+          if(!prior||t.check.disabled)continue;
+          t.check.checked=prior.selected;
+          [t.capital,t.leverage,t.cap,t.fixed].forEach((field,i)=>{
+            if(field&&prior.values[i]!=null)field.value=prior.values[i];
+          });
+          t.check.onchange();
+        }
+        validate();
+      }
     }catch(e){if(id===token){lookupError=e.message||"启动参数读取失败";render();}}
   }
   async function open(id,jobId){
@@ -313,7 +329,7 @@ const QuantLaunch=(()=>{
     mode.value=chosenAccount?.environment||environment;
     follow.value=jobId?$("qx-run-follow").value||"fixed":"follow";
     if(!modal.open)modal.showModal();
-    get("scroll").scrollTop=0;get("sample").value="60";get("evaluation").value="200";
+    get("scroll").scrollTop=0;
     QuantBasis.setup(model,chosenAccount,jobId,lookup);
   }
   async function createReport(){

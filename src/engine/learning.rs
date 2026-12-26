@@ -96,6 +96,7 @@ pub(super) struct Observation<'a> {
     pub components: &'a Bound,
     pub account: &'a Account,
     pub bar: Bar,
+    pub signal: Bar,
     pub state: &'a mut State,
     pub closed: bool,
 }
@@ -343,7 +344,7 @@ impl Clock {
         ensure!(!self.invalid, "组件预热缺少联动参照行情");
         let job = obs.job;
         let bound = obs.components;
-        let b = obs.bar;
+        let b = obs.signal;
         let cfg = job
             .strategy
             .stages
@@ -465,6 +466,7 @@ impl Clock {
             return Ok(result);
         };
         let order = Admission {
+            observed: None,
             pulse,
             side: d,
             at: t,

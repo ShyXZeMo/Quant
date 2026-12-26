@@ -148,7 +148,7 @@ function renderRules(){
   }
   const bool=v=>v==="true";
   if(!moduleEditorAvailable())fields.append(choice("主周期",m,"minutes",[5,15,30,60].map(n=>[n,n+" 分钟"]),Number,true));
-  fields.append(choice("信号采样",m,"timing",[["intrabar","盘中 · 按采样周期"],["close","收盘确认"]],String,true));
+  fields.append(choice("入场信号确认",m,"timing",[["intrabar","允许盘中触发"],["close","主周期收盘确认"]],String,true));
   data.append(fields,el("p","预览使用所选行情平台。保存策略不会更改交易账户的杠杆、保证金或持仓。","form-note"));
   const tip="输入公式或在光标处插入因子。选中文本可替换。支持四则运算、比较、MIN、MAX、ABS 和 IF。";
   const guide=el("details",undefined,"rule-help");
@@ -174,9 +174,8 @@ function renderRules(){
   const timing=ruleBox("触发频率",m.first?"多空同时成立时跳过。首个单向信号在市场过滤和持仓检查前占用本周期机会，下一主周期恢复。":"多空同时成立时跳过。每次有效采样可再次触发。");
   const policy=el("div",undefined,"field-grid three");
   timing.append(choice("同一周期",m,"first",[[true,"仅首个方向信号"],[false,"允许重复触发"]],bool));
-  if(!modulesOn())policy.append(choice("反向有仓",m,"hedge",[[true,"允许双向持有"],[false,"跳过新开仓"]],bool));
   if(!m.allocation)policy.append(numberField(m,"max_adds","同向加仓上限",0,20));
-  signals.append(executionControl(m,"setup"),executionControl(m,"confirmation"));
+  if(!StrategyComponents.precise()||m.execution)signals.append(executionControl(m,"setup"),executionControl(m,"confirmation"));
   signals.append(workSection("timing","触发频率 · "+(m.first?"仅首个信号":"允许重复触发"),timing));
   const lots=m.execution?.lots;
   const plan=ruleBox("开仓参数",lots?"分仓预算会进一步限制每笔数量。":"");
@@ -192,7 +191,7 @@ function renderRules(){
   }
   plan.append(sizingFields);
   if(state.sizing.nativeMethod==="expression")plan.append(ruleFormula(r,"size","可开数量占比公式 · %","entry"));
-  const add=ruleBox("持仓方式",m.allocation?"追加次数由回踩档位决定。":"");
+  const add=ruleBox("同向加仓",m.allocation?"追加次数由回踩档位决定。":"");
   add.append(policy);
   const stops=ruleBox("初始保护","止损距离以开仓价为基准，支持数值或公式。");
   stops.append(ruleFormula(r,"stop_long","多仓止损距离 · %","entry"),

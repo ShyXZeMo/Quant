@@ -49,6 +49,12 @@ pub(super) struct Index {
     pub venue: String,
     pub symbol: String,
     pub interval: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_interval: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark_interval: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replacements: Vec<crate::market::archive::Replacement>,
     pub start: i64,
     pub until: i64,
     pub reference: Option<String>,
@@ -60,6 +66,7 @@ pub(super) struct Bundle {
     pub path: PathBuf,
     pub hash: String,
     pub index: Index,
+    pub evaluation: crate::market::policy::Evaluation,
 }
 fn check(k: &str) -> bool {
     k.len() == 64
@@ -67,17 +74,17 @@ fn check(k: &str) -> bool {
             .all(|x| x.is_ascii_hexdigit() && !x.is_ascii_uppercase())
 }
 impl Bundle {
-    pub fn open(path: &Path, c: &Compiled) -> Result<Self> {
+    pub(super) fn market(path: &Path) -> Result<Self> {
         let raw = home::read(&path.join("market.json"), 65536)
             .context("找不到匹配的校准行情与本机模型")?;
         let index: Index = decode(&raw)?;
-        let m = &c.profile.execution_modules.context;
-        let step = i64::from(m.interval);
+        let step = i64::from(index.interval);
         ensure!(
             index.version == 1
-                && index.venue == m.venue
-                && index.symbol == m.contract
-                && index.interval == m.interval
+                && valid_id(&index.venue)
+                && valid_id(&index.symbol)
+                && step > 0
+                && step <= 86400
                 && index.start > 0
                 && index.start % step == 0
                 && index.until % step == 0
@@ -109,6 +116,26 @@ impl Bundle {
                             .iter()
                             .any(|t| name == &format!("price/{t}.json"))),
             "数据源只能包含已声明的行情、样本和价格模型"
+        );
+        Ok(Self {
+            path: path.to_owned(),
+            evaluation: crate::market::policy::Evaluation::Close,
+            hash: hash(&raw),
+            index,
+        })
+    }
+
+    pub fn open(path: &Path, c: &Compiled) -> Result<Self> {
+        let data = Self::market(path)?;
+        data.validate(c)?;
+        Ok(data)
+    }
+    pub(super) fn validate(&self, c: &Compiled) -> Result<()> {
+        let index = &self.index;
+        let m = &c.profile.execution_modules.context;
+        ensure!(
+            index.venue == m.venue && index.symbol == m.contract && index.interval == m.interval,
+            "数据版本、交易所、合约或周期不匹配"
         );
         let policy = &c.recipe;
         if let Some(symbol) = &policy.screen.reference {
@@ -142,14 +169,10 @@ impl Bundle {
                 "缺少起始时点可用的价格模型"
             );
         }
-        Ok(Self {
-            path: path.to_owned(),
-            hash: hash(&raw),
-            index,
-        })
+        Ok(())
     }
 
-    fn file(&self, name: &str, limit: u64) -> Result<Vec<u8>> {
+    pub(super) fn file(&self, name: &str, limit: u64) -> Result<Vec<u8>> {
         let expected = self
             .index
             .files
@@ -160,7 +183,7 @@ impl Bundle {
         Ok(data)
     }
 
-    fn rows<const N: usize>(&self, name: &str, step: i64) -> Result<Vec<[f64; N]>> {
+    pub(super) fn rows<const N: usize>(&self, name: &str, step: i64) -> Result<Vec<[f64; N]>> {
         let data = self.file(name, 384 * 1024 * 1024)?;
         ensure!(data.len().is_multiple_of(8 * N), "行情行宽无效 {name}");
         let mut rows = Vec::with_capacity(data.len() / (8 * N));

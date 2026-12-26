@@ -5,7 +5,7 @@ use super::replay::Research;
 use crate::{
     domain::{Bar, Instrument, fingerprint},
     exchange::public::{Feed, Heartbeat, precision::Mark, trades::Print},
-    strategy::{Strategy, Timing},
+    strategy::Strategy,
 };
 use anyhow::{Result, ensure};
 use chrono::Utc;
@@ -37,8 +37,7 @@ type Channels = HashMap<String, Weak<Channel>>;
 static CHANNELS: LazyLock<Mutex<Channels>> = LazyLock::new(Default::default);
 
 pub(super) fn cadence(run: &Research, strategy: &Strategy) -> Option<u32> {
-    (run.source == "public" && strategy.timing == Timing::Intrabar)
-        .then_some(run.evaluation_ms.unwrap_or(200))
+    run.execution_clock(strategy).evaluation.milliseconds()
 }
 
 #[derive(Clone)]
@@ -620,6 +619,8 @@ mod tests {
         let mut run = Research {
             signal_version: None,
             signal_source: Default::default(),
+            playback: None,
+            runtime: None,
             evaluation_ms: None,
             exchange: "gate".into(),
             profile: serde_json::Value::Null,
@@ -635,7 +636,7 @@ mod tests {
             until: 0,
         };
         assert_eq!(cadence(&run, &job.strategy), None);
-        job.strategy.timing = Timing::Intrabar;
+        job.strategy.timing = crate::strategy::Timing::Intrabar;
         assert_eq!(cadence(&run, &job.strategy), Some(200));
         run.evaluation_ms = Some(20);
         assert_eq!(cadence(&run, &job.strategy), Some(20));

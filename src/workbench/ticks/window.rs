@@ -45,7 +45,7 @@ impl Stream {
             tokio::time::sleep(Duration::from_millis(lag as u64)).await;
         }
         self.raw.marks_through(boundary - 1)?;
-        let mark = self.raw.check_mark(boundary)?.price;
+        let mark = self.raw.seal_marks(boundary)?.price;
         let price = last.context("启动边界前无成交")?.price;
         self.previous = Some(price);
         Ok((price, mark))
@@ -75,6 +75,60 @@ impl Stream {
         }
         Ok(())
     }
+    /// A copy of the unfinished sample. It can only contain prints already
+    /// consumed. Never expose the end timestamp as a current observation.
+    pub fn forming(&self, ms: i64) -> Result<Bar> {
+        let mut b = self.bar.context("当前采样还没有成交")?;
+        ensure!(ms < b.ts * 1000, "盘中成交越过采样边界");
+        b.ts = ms / 1000;
+        b.mark = self.raw.mark_price();
+        Ok(b)
+    }
+    pub fn latest(&self, ms: i64) -> Result<Bar> {
+        if self.bar.is_some() {
+            return self.forming(ms);
+        }
+        let price = self.previous.context("当前采样缺少执行报价")?;
+        Ok(Bar {
+            ts: ms / 1000,
+            open: price,
+            high: price,
+            low: price,
+            close: price,
+            mark: self.raw.mark_price(),
+            ..Default::default()
+        })
+    }
+    /// A verified successor on a continuous stream can prove a short
+    /// interval had no trades. Carry the last quote with zero volume for
+    /// time accounting, without inventing an opening or a fill.
+    pub fn finish(&mut self, end: i64, step: i64) -> Result<Window> {
+        if self.first.is_some() {
+            return self.close(end);
+        }
+        ensure!(
+            self.next
+                .is_some_and(|p| (end * 1000..(end + step.max(15)) * 1000).contains(&p.ms))
+                && self.bar.is_none(),
+            "采样无后续成交证明"
+        );
+        let previous = self.previous.context("采样缺少前收")?;
+        let bar = Bar {
+            ts: end,
+            open: previous,
+            close: previous,
+            high: previous,
+            low: previous,
+            liquidity_lots: Some(0),
+            mark: Some(self.raw.seal_marks(end * 1000)?.price),
+            ..Default::default()
+        };
+        Ok(Window {
+            bar,
+            first: end as f64,
+            previous,
+        })
+    }
     pub fn close(&mut self, end: i64) -> Result<Window> {
         let first = self.first.take().context("采样期间没有收到真实首笔成交")?;
         let mut bar = self.bar.take().context("逐笔窗口未覆盖当前周期")?;
@@ -82,7 +136,7 @@ impl Stream {
             bar.ts == end && self.next.is_some_and(|p| p.ms >= end * 1000),
             "本期缺少下一笔成交的时间证明"
         );
-        bar.mark = Some(self.raw.check_mark(end * 1000)?.price);
+        bar.mark = Some(self.raw.seal_marks(end * 1000)?.price);
         let previous = self
             .previous
             .replace(bar.close)
@@ -110,10 +164,25 @@ impl Window {
         let same = |a: f64, b: f64| (a - b).abs() < tick * 0.5;
         let prints = self.bar;
         ensure!(published.ts == prints.ts, "逐笔窗口与已发布行情时间不一致");
+        if self.first == prints.ts as f64 {
+            ensure!(
+                prints.volume == 0.
+                    && published.volume == 0.
+                    && same(published.high, self.previous)
+                    && same(published.low, self.previous),
+                "空窗口与交易所成交量或价格不符"
+            );
+            return Ok(());
+        }
         let carry = venue == "bitget" && same(published.open, self.previous);
         ensure!(
             same(published.open, prints.open) || carry,
-            "逐笔首价与已发布开盘价不一致，不能继续推断信号"
+            "{venue} 逐笔首价与已发布开盘价不一致，不能继续推断信号（收盘 {}，首笔 {:.3}，逐笔 {}，发布 {}，前收 {}）",
+            published.ts,
+            self.first,
+            prints.open,
+            published.open,
+            self.previous
         );
         // Bitget can return the preceding version of the candle for a
         // few seconds after the boundary, even when its opening matches.

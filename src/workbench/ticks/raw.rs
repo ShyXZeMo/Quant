@@ -21,6 +21,7 @@ pub(in crate::workbench) struct Raw {
     marks: broadcast::Receiver<Mark>,
     head: Option<Mark>,
     latest_mark: Option<Mark>,
+    sealed_before: i64,
 }
 
 pub(in crate::workbench) fn raw(inst: &Instrument, step: u32) -> Result<Raw> {
@@ -35,10 +36,14 @@ pub(in crate::workbench) fn raw(inst: &Instrument, step: u32) -> Result<Raw> {
         marks: tx.marks.subscribe(),
         head: None,
         latest_mark: None,
+        sealed_before: 0,
     })
 }
 
 impl Raw {
+    pub fn mark_price(&self) -> Option<f64> {
+        self.latest_mark.map(|m| m.price)
+    }
     /// Merge by exchange time. Never feed the learner a mark that became
     /// visible after the print/close it is currently evaluating.
     pub fn marks_through(&mut self, through: i64) -> Result<Vec<Mark>> {
@@ -53,6 +58,12 @@ impl Raw {
                     Err(_) => anyhow::bail!("实时标记价订阅中断或积压"),
                 }
             };
+            // Prints and marks are separate streams. A late update for an
+            // already committed interval must neither rewrite its close nor
+            // trigger a stop, timeout or signal in the following one.
+            if row.ms < self.sealed_before {
+                continue;
+            }
             if row.ms > through {
                 self.head = Some(row);
                 break;
@@ -66,7 +77,16 @@ impl Raw {
         }
         Ok(out)
     }
-    pub fn check_mark(&self, end: i64) -> Result<Mark> {
+    /// Seal [start, end) only after the close (or activation seed) was
+    /// validated. A quote exactly at end belongs to the next interval.
+    pub(super) fn seal_marks(&mut self, end: i64) -> Result<Mark> {
+        ensure!(end > self.sealed_before, "标记价格收盘边界未推进");
+        let mark = self.check_mark(end)?;
+        self.sealed_before = end;
+        Ok(mark)
+    }
+
+    fn check_mark(&self, end: i64) -> Result<Mark> {
         let mark = self.latest_mark.context("标记价格订阅尚无有效报价")?;
         ensure!(
             (1..=15000).contains(&(end - mark.ms)),
@@ -85,8 +105,36 @@ impl Raw {
     }
     pub async fn poll(&mut self, wait: Duration) -> Result<Option<Print>> {
         if self.ready.is_empty() {
-            match timeout(wait, self.stream.recv()).await {
-                Ok(Ok(Some(p))) => {
+            // A quiet market is not a disconnect. If the socket resumes
+            // during a precautionary REST probe, process the stream event
+            // immediately, retaining mandatory gap and reconnect checks.
+            let message = match timeout(wait, self.stream.recv()).await {
+                Ok(msg) => msg,
+                Err(_)
+                    if self.checked.elapsed() >= Duration::from_secs(2) && self.last.is_some() =>
+                {
+                    let anchor = self.last.unwrap();
+                    let feed = Feed::new(&self.contract, 60)?;
+                    self.checked = Instant::now();
+                    tokio::select! {
+                        biased;
+                        msg=self.stream.recv()=>msg,
+                        probe=Self::recover(&feed,anchor,None)=>{
+                            match probe {
+                                Ok(rows)=>self.ready.extend(rows),
+                                Err(e) if e.is::<crate::market::collector::Throttled>()=>return Err(e),
+                                // No order or clock advances without a successor.
+                                // A subsequent real gap still requires full recovery.
+                                Err(_) => {}
+                            }
+                            return Ok(None);
+                        }
+                    }
+                }
+                Err(_) => return Ok(None),
+            };
+            match message {
+                Ok(Some(p)) => {
                     if let Some(a) = self.last {
                         if p.id <= a.id {
                             ensure!(p.id != a.id || p == a, "同一成交编号的数据发生变化");
@@ -101,19 +149,12 @@ impl Raw {
                         self.ready.push_back(p);
                     }
                 }
-                Ok(Ok(None) | Err(broadcast::error::RecvError::Lagged(_))) => {
+                Ok(None) | Err(broadcast::error::RecvError::Lagged(_)) => {
                     if let Some(a) = self.last {
                         self.repair(a, None).await?
                     }
                 }
-                Ok(Err(broadcast::error::RecvError::Closed)) => anyhow::bail!("逐笔订阅已关闭"),
-                Err(_) => {
-                    if self.checked.elapsed() >= Duration::from_secs(2)
-                        && let Some(a) = self.last
-                    {
-                        self.repair(a, None).await?;
-                    }
-                }
+                Err(broadcast::error::RecvError::Closed) => anyhow::bail!("逐笔订阅已关闭"),
             }
         }
         if let Some(p) = self.ready.pop_front() {
@@ -127,27 +168,32 @@ impl Raw {
     }
     async fn repair(&mut self, anchor: Print, required: Option<Print>) -> Result<()> {
         let feed = Feed::new(&self.contract, 60)?;
+        self.ready
+            .extend(Self::recover(&feed, anchor, required).await?);
+        self.checked = Instant::now();
+        Ok(())
+    }
+    async fn recover(feed: &Feed, anchor: Print, required: Option<Print>) -> Result<Vec<Print>> {
         let url = feed.recovery_url(anchor)?;
         let mut last = None;
-        for delay in [0, 220, 600] {
+        for delay in [0, 180, 500] {
             if delay > 0 {
                 sleep(Duration::from_millis(delay)).await;
             }
-            let result = timeout(Duration::from_millis(1400), async {
-                let bytes = if delay == 0 {
-                    quotes::fetch(url.clone(), 1).await?
-                } else {
-                    quotes::live_tail(url.clone()).await?.into()
-                };
-                feed.recover(&bytes, anchor, required)
-            })
+            let result = timeout(
+                Duration::from_millis(if delay == 0 { 1800 } else { 2600 }),
+                async {
+                    let bytes = if delay == 0 {
+                        quotes::fetch(url.clone(), 1).await?
+                    } else {
+                        quotes::live_tail(url.clone()).await?.into()
+                    };
+                    feed.recover(&bytes, anchor, required)
+                },
+            )
             .await;
             match result {
-                Ok(Ok(rows)) => {
-                    self.ready.extend(rows);
-                    self.checked = Instant::now();
-                    return Ok(());
-                }
+                Ok(Ok(rows)) => return Ok(rows),
                 Ok(Err(e))
                     if e.is::<crate::market::collector::Throttled>()
                         || (e.is::<reqwest::Error>() && !quotes::temporary(&e)) =>
@@ -187,6 +233,7 @@ mod tests {
             marks,
             head: None,
             latest_mark: None,
+            sealed_before: 0,
         }
     }
 
@@ -239,6 +286,122 @@ mod tests {
         raw.check_mark(end + 10000)?;
         tx.send(quote(end - 1))?;
         assert!(raw.marks_through(end + 1).is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn empty_native_interval_needs_successor_and_cannot_supply_a_fill() -> Result<()> {
+        use crate::domain::Bar;
+        let start = 1_700_000_000_000;
+        let (tx, ticks) = broadcast::channel(8);
+        let (quotes, rx) = broadcast::channel(8);
+        for (id, offset) in [(1, -200), (2, 10010)] {
+            tx.send(Some(Print {
+                id,
+                ms: start + offset,
+                price: 99. + id as f64,
+                volume: 1.,
+            }))?;
+        }
+        let mut stream = super::super::Stream::from_raw(reader(ticks, rx)).await?;
+        quotes.send(Mark {
+            ms: start - 20,
+            price: 99.,
+        })?;
+        stream.align(start / 1000).await?;
+        quotes.send(Mark {
+            ms: start + 9999,
+            price: 102.,
+        })?;
+        stream.raw.marks_through(start + 9999)?;
+        let end = start / 1000 + 10;
+        let next = stream.next.take();
+        assert!(stream.finish(end, 10).is_err());
+        stream.next = next;
+        let window = stream.finish(end, 10)?;
+        assert_eq!(window.first, end as f64);
+        assert_eq!(window.bar.close, 100.);
+        assert_eq!(window.bar.liquidity_lots, Some(0));
+        assert_eq!(window.bar.mark, Some(102.));
+        assert_eq!(stream.next, next);
+        window.verify("gate", 0.01, window.bar)?;
+        assert!(
+            window
+                .verify(
+                    "gate",
+                    0.01,
+                    Bar {
+                        volume: 0.1,
+                        ..window.bar
+                    }
+                )
+                .is_err()
+        );
+        Ok(())
+    }
+    #[tokio::test]
+    async fn sealed_windows_ignore_late_marks_without_repricing_the_next_window() -> Result<()> {
+        let start = 1_700_000_000_000;
+        let (tx, ticks) = broadcast::channel(8);
+        let (quotes, rx) = broadcast::channel(16);
+        let quote = |ms, price| Mark { ms, price };
+        for (id, offset) in [-50, 100, 10_000, 20_030].into_iter().enumerate() {
+            tx.send(Some(Print {
+                id: id as u64 + 1,
+                ms: start + offset,
+                price: 100.,
+                volume: 1.,
+            }))?;
+        }
+        let mut stream = super::super::Stream::from_raw(reader(ticks, rx)).await?;
+        quotes.send(quote(start - 10, 100.))?;
+        stream.align(start / 1000).await?;
+        // A late seed, an exact opening mark and a future quote queued
+        // ahead of delayed pre-close messages from the separate broadcast.
+        quotes.send(quote(start - 1, 5.))?;
+        quotes.send(quote(start, 101.))?;
+        quotes.send(quote(start + 9_900, 102.))?;
+        quotes.send(quote(start + 10_000, 103.))?;
+        for (i, expected) in [
+            vec![quote(start, 101.), quote(start + 9_900, 102.)],
+            vec![quote(start + 10_000, 103.), quote(start + 19_000, 104.)],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let end = start + (i as i64 + 1) * 10_000;
+            let print = stream.next.take().unwrap();
+            stream.push(print, end / 1000)?;
+            stream.read().await?;
+            assert_eq!(stream.raw.marks_through(end - 1)?, expected);
+            let bar = stream.close(end / 1000)?.bar;
+            assert_eq!(bar.mark, Some(expected.last().unwrap().price));
+            quotes.send(quote(end - 1, 1.))?;
+            quotes.send(quote(end - 130, 2.))?;
+            quotes.send(quote(end + 9_000, 104.))?;
+        }
+        assert!(stream.raw.marks_through(start + 20_100)?.is_empty());
+        assert_eq!(stream.raw.latest_mark, Some(quote(start + 19_000, 104.)));
+        Ok(())
+    }
+
+    #[test]
+    fn a_late_quote_cannot_refresh_a_sealed_mark_or_hide_a_current_rollback() -> Result<()> {
+        let end = 1_700_000_000_000;
+        let (tx, marks) = broadcast::channel(8);
+        let mut raw = reader(broadcast::channel(1).1, marks);
+        let quote = |ms| Mark { ms, price: 100. };
+        tx.send(quote(end - 6_000))?;
+        raw.marks_through(end - 1)?;
+        raw.seal_marks(end)?;
+        tx.send(quote(end - 1))?;
+        assert!(raw.marks_through(end + 9_999)?.is_empty());
+        assert!(raw.seal_marks(end + 10_000).is_err());
+        // Validation failed: this window must still accept valid updates.
+        tx.send(quote(end + 201))?;
+        assert_eq!(raw.marks_through(end + 300)?, [quote(end + 201)]);
+        tx.send(quote(end + 200))?;
+        assert!(raw.marks_through(end + 300).is_err());
         Ok(())
     }
 

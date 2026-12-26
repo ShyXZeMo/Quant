@@ -299,6 +299,24 @@ function renderStrategyResult(job,heading){
   const label=r.engine_label||(r.engine==="modules"?"分仓模块":"因子策略");
   const period=label+" · "+displayTime(job.start)+" 至 "+displayTime(job.end)+" 北京时间，不含结束时刻。";
   box.replaceChildren(heading,node("p",period,"replay-range"));
+  const play=r.playback||job.playback;
+  if(play){
+    const badge=node("div",undefined,"bt-resolution");
+    const pct=100*play.covered_windows/Math.max(1,play.total_windows);
+    const label=play.estimated?play.covered_windows&&play.runtime.matching==="trades"?"含 K 线估算":"K 线估算":"逐笔覆盖";
+    badge.dataset.estimated=String(play.estimated);
+    const time=QuantExecution.time;
+    const sample=play.effective_seconds===play.requested_seconds?time(play.effective_seconds)+"采样":
+      "请求 "+time(play.requested_seconds)+" · 实际 "+time(play.effective_seconds);
+    const partial=play.covered_windows>0&&play.covered_windows<play.total_windows;
+    const rate=play.covered_windows?QuantExecution.evaluation[play.runtime.evaluation]+"评估":"收盘评估";
+    badge.append(node("strong",label),node("span","逐笔覆盖 "+pct.toFixed(2)+"%"),
+      node("span",sample),node("span",rate));
+    if(partial)badge.append(node("span","缺口按 "+time(play.coverage_seconds)+"收盘估算"));
+    if(play.marks)badge.append(node("span","较早标记价最长 "+time(play.marks.five_until?300:60)));
+    badge.title=r.notes?.[0]||"";
+    box.append(badge);
+  }
   if(r.replacements?.length){
     const info=node("details",undefined,"market-replacements");
     const venues=[...new Set(r.replacements.map(x=>QuantDesk.platform(x.exchange)))];
