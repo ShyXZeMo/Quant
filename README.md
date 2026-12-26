@@ -4,7 +4,7 @@
 
 [下载稳定版](https://github.com/ShyXZeMo/Quant/releases/latest) · [工作台](docs/workbench.md) · [安装与备份](docs/operations.md) · [软件更新](docs/updates.md) · [MCP 服务](docs/mcp-setup.md)
 
-## 0.3.27
+## 0.3.28
 
 - 直接从注册页填写邀请码。管理员在「账号设置 → 邀请码」分配普通或管理权限、限制名额和有效期、撤销未用邀请。[部署与邀请](docs/operations.md#注册和邀请)
 - 精细分仓支持从公开行情生成独立版本的价格模型。新模型由策略所有者自行选择，已保存的策略、存量模型和运行任务保持原样。
@@ -131,7 +131,7 @@ cargo run --locked -- --data ./local/data web
 
 - 在 Windows 的开发环境运行 `powershell -File tools/build-windows.ps1`，或在 Linux 运行 `sh tools/build-linux.sh`。
 - 已构建时可执行 `python tools/notices.py` 和 `python tools/package.py windows` 或 `python tools/package.py linux`。运行 `python tools/package.py source` 可单独打包源码。打包工具只拷贝发布清单的资源。
-- 验证解压后的安装包可用 `python tools/smoke.py dist/QuantXZeMo-Windows-x64-v0.3.27`，Linux 换成对应目录。
+- 验证解压后的安装包可用 `python tools/smoke.py dist/QuantXZeMo-Windows-x64-v0.3.28`，Linux 换成对应目录。
 - [代码分层与扩展](docs/architecture.md) 说明从哪里添加函数、行情或新执行能力。依赖信息和随附声明见 `THIRD_PARTY_NOTICES.txt`。
 
 ### 兼容范围

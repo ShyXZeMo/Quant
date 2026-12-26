@@ -85,61 +85,8 @@ fn resume(dir: &Path, key: &str, base: &Stamp, prev: Option<&Head>, from: i64) -
     State::load(if prev.is_some() { &folder } else { dir }, base, prev)
 }
 
-struct Observations {
-    seconds: u32,
-    bars: Vec<Bar>,
-    openings: Option<Vec<f64>>,
-}
-
-async fn candles(
-    cache: &Cache,
-    inst: &Instrument,
-    requested: u32,
-    start: i64,
-    end: i64,
-    now: i64,
-) -> Result<Observations> {
-    let gate = inst.exchange == "gate";
-    let native = feed::native(&inst.exchange, requested);
-    let seconds = if native || gate { requested } else { 60 };
-    if matches!(seconds, 10 | 60 | 300)
-        && let Ok(Some(bars)) = cache.native(inst, seconds, start, end).await
-    {
-        return Ok(Observations {
-            seconds,
-            bars,
-            openings: None,
-        });
-    }
-    if native || !gate {
-        match feed::range(inst, seconds, start, end).await {
-            Ok(bars) => {
-                return Ok(Observations {
-                    seconds,
-                    bars,
-                    openings: None,
-                });
-            }
-            Err(e)
-                if gate
-                    && seconds < 300
-                    && start < now - 9900 * i64::from(seconds)
-                    && e.downcast_ref::<reqwest::Error>().and_then(|x| x.status())
-                        == Some(reqwest::StatusCode::NOT_FOUND) => {}
-            Err(e) => return Err(e),
-        }
-    }
-    let (bars, first) = cache
-        .chart_prints(inst, seconds, start, end)
-        .await?
-        .into_iter()
-        .unzip();
-    Ok(Observations {
-        seconds,
-        bars,
-        openings: Some(first),
-    })
-}
+mod input;
+use input::{Observations, candles};
 
 async fn collect(
     cache: &Cache,
@@ -147,7 +94,7 @@ async fn collect(
     state: &mut State,
     end: i64,
     now: i64,
-) -> Result<(Batch, Replayed)> {
+) -> Result<(Batch, Vec<Replayed>)> {
     let start = state.cursor.last;
     let idx = &src.bundle.index;
     let cfg = idx.refresh.as_ref().context("未启用增量行情")?;
@@ -160,21 +107,21 @@ async fn collect(
         seconds,
         bars,
         openings,
+        evidence,
     } = candles(cache, &inst, idx.interval, start, end, now).await?;
     let end = bars.last().context("缺少历史成交")?.ts;
     let clock = historical::mark_clock(&idx.venue, seconds, start, end, now);
     let (marks, funding, ()) = tokio::try_join!(
         historical::history_marks(&inst, seconds, start, end, clock),
         feed::rates(&inst, start, end),
-        feed::Candles::Native.auxiliary(idx, &src.program, &mut state.market, start, end, false)
+        feed::Candles::Chart {
+            cache,
+            instrument: &inst,
+            bars: &bars,
+            step: seconds
+        }
+        .auxiliary(idx, &src.program, &mut state.market, start, end, false)
     )?;
-    let run = Replayed {
-        start,
-        end,
-        seconds,
-        marks: clock.map_or(seconds, |m| m.widest()),
-        prints: openings.is_some(),
-    };
     Ok((
         Batch {
             start,
@@ -183,7 +130,7 @@ async fn collect(
             marks,
             funding,
         },
-        run,
+        evidence,
     ))
 }
 
@@ -246,9 +193,12 @@ async fn step(db: &Store, a: &Access, source: Source, now: i64) -> Result<bool> 
             source
                 .bundle
                 .models(&source.program, &mut state.market, start)?;
-            state.advance(&source.program, batch, i64::from(evidence.seconds))?;
-            ensure!(state.cursor.last == evidence.end, "历史补算未覆盖完整窗口");
-            state.history.covered(evidence);
+            let closing = evidence.last().context("缺少历史精度记录")?;
+            state.advance(&source.program, batch, i64::from(closing.seconds))?;
+            ensure!(state.cursor.last == closing.end, "历史补算未覆盖完整窗口");
+            for interval in evidence {
+                state.history.covered(interval);
+            }
             persist(&folder, &key, &state, prev.as_ref())?;
             Ok(true)
         })

@@ -28,35 +28,49 @@ fn validate(rows: &[(Bar, f64)], step: u32, from: i64, to: i64) -> Result<()> {
 // Check independent five-minute closes. Boundary matches can be reported
 // several milliseconds late. Allow at most half a basis point or one tick,
 // but never fill missing volume from the future or invent a trade.
-fn reconcile(rows: &[(Bar, f64)], candles: &[Bar], step: u32, tick: f64) -> Result<()> {
+fn reconcile(rows: &[(Bar, f64)], candles: &[Bar], step: u32, tick: f64) -> Result<Vec<usize>> {
     let chunks = rows.chunks_exact((300 / step) as usize);
     ensure!(
         chunks.len() == candles.len() && chunks.remainder().is_empty(),
         "缺少交叉校验的合约行情"
     );
-    for (slice, c) in chunks.zip(candles) {
-        let sum = slice.iter().map(|(b, _)| b.volume).sum::<f64>();
-        let high = slice.iter().map(|(b, _)| b.high).fold(0., f64::max);
-        let low = slice
-            .iter()
-            .map(|(b, _)| b.low)
-            .fold(f64::INFINITY, f64::min);
-        let last = slice.last().unwrap().0;
+    let mut disputed = vec![];
+    for (i, (slice, c)) in chunks.zip(candles).enumerate() {
+        // Empty samples carry the previous close, but are not trades.
+        // In particular they must never override the first actual open.
+        let actual = slice.iter().map(|(b, _)| *b).filter(|b| b.volume > 0.);
+        let first = actual.clone().next().unwrap_or(slice[0].0);
+        let last = actual.clone().next_back().unwrap_or(first);
+        let (high, low, sum) = actual.fold((first.high, first.low, 0.), |(h, l, v), b| {
+            (h.max(b.high), l.min(b.low), v + b.volume)
+        });
+        let pairs = [
+            (first.open, c.open),
+            (last.close, c.close),
+            (high, c.high),
+            (low, c.low),
+        ];
         ensure!(
-            last.ts == c.ts
-                && [
-                    (slice[0].0.open, c.open),
-                    (last.close, c.close),
-                    (high, c.high),
-                    (low, c.low)
-                ]
-                .iter()
-                .all(|(x, y)| (x - y).abs() <= tick.max(y * 0.00005) + 1e-9)
-                && (sum - c.volume).abs() <= c.volume * 0.001 + 1e-8,
-            "公开成交与已收盘合约行情未通过核对"
+            slice.last().unwrap().0.ts == c.ts
+                && pairs
+                    .iter()
+                    .all(|(x, y)| (x - y).abs() <= tick.max(y * 0.00005) + 1e-9),
+            "公开成交与合约行情价格不一致，收盘于 {}",
+            c.ts
         );
+        let difference = (sum - c.volume).abs();
+        if difference > c.volume * 0.001 + 1e-8 {
+            // Never accept even a modest size discrepancy on OHLC alone.
+            // Demand a second read with matching prints and adjacent IDs.
+            ensure!(
+                pairs.iter().all(|(x, y)| x == y) && difference <= c.volume * 0.005 + 1e-8,
+                "公开成交与合约行情数量不一致，收盘于 {}",
+                c.ts
+            );
+            disputed.push(i);
+        }
     }
-    Ok(())
+    Ok(disputed)
 }
 
 impl Cache {
@@ -106,7 +120,17 @@ impl Cache {
             let previous = reference.first().context("缺少首笔前收盘")?.close;
             let rows = gate::closed(inst, step, at, to, previous).await?;
             validate(&rows, step, at, to)?;
-            reconcile(&rows, &reference[1..], step, inst.tick_size)?;
+            for i in reconcile(&rows, &reference[1..], step, inst.tick_size)? {
+                let count = 300 / step as usize;
+                gate::confirm_volume(
+                    inst,
+                    step,
+                    reference[i].ts,
+                    reference[i].close,
+                    &rows[i * count..(i + 1) * count],
+                )
+                .await?;
+            }
             sqlx::query("INSERT OR REPLACE INTO candle_chunks(feed,slot,data) VALUES(?,?,?)")
                 .bind(&key)
                 .bind(at)
@@ -119,9 +143,100 @@ impl Cache {
     }
 }
 
+// A downloadable CSV can be sparse. Repair only incomplete five-minute
+// groups, including a missing first or last sample. Keep verified native
+// groups intact and never turn malformed or duplicate rows into a gap.
+fn missing_buckets(rows: &[Bar], step: u32, start: i64, end: i64) -> Result<Vec<i64>> {
+    let width = i64::from(step);
+    ensure!(
+        matches!(step, 10 | 60)
+            && start % 300 == 0
+            && end % 300 == 0
+            && start < end
+            && end - start <= 86400,
+        "归档补算窗口无效"
+    );
+    let mut previous = start;
+    for b in rows {
+        b.validate(step)?;
+        ensure!(
+            b.ts > previous && b.ts <= end && b.ts % width == 0 && b.visible() == b.ts,
+            "归档时间异常，暂不补算"
+        );
+        previous = b.ts;
+    }
+    let mut missing = vec![];
+    let mut at = 0;
+    for t in (start..end).step_by(300) {
+        let n = rows[at..].partition_point(|b| b.ts <= t + 300);
+        if n as i64 * width != 300 {
+            missing.push(t);
+        }
+        at += n;
+    }
+    Ok(missing)
+}
+
+impl Cache {
+    /// Decimal opening times are present only in the buckets derived from trades.
+    pub(in crate::workbench) async fn chart_archive(
+        &self,
+        inst: &Instrument,
+        step: u32,
+        start: i64,
+        end: i64,
+        raw: Vec<Bar>,
+    ) -> Result<Vec<(Bar, Option<f64>)>> {
+        let missing = missing_buckets(&raw, step, start, end)?;
+        let mut out = Vec::with_capacity(((end - start) / i64::from(step)) as usize);
+        let mut at = 0;
+        for t in missing {
+            let left = raw.partition_point(|b| b.ts <= t);
+            out.extend(raw[at..left].iter().map(|b| (*b, None)));
+            let block = self.chart_prints(inst, step, t, t + 300).await?;
+            ensure!(block.len() == 300 / step as usize, "补算逐笔窗口不完整");
+            out.extend(block.into_iter().map(|(b, first)| (b, Some(first))));
+            at = raw.partition_point(|b| b.ts <= t + 300);
+        }
+        out.extend(raw[at..].iter().map(|b| (*b, None)));
+        Ok(out)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detects_sparse_edges_and_a_long_gap_without_relaxing_the_time_grid() -> Result<()> {
+        let start = 1_800_000_000;
+        let make = |i: i64| Bar {
+            ts: start + 10 * i,
+            open: 1.,
+            high: 1.,
+            low: 1.,
+            close: 1.,
+            volume: 1.,
+            ..Default::default()
+        };
+        let mut rows: Vec<_> = (1..=150)
+            .filter(|i| *i != 1 && !(71..104).contains(i) && *i != 150)
+            .map(make)
+            .collect();
+        assert_eq!(
+            missing_buckets(&rows, 10, start, start + 1500)?,
+            vec![start, start + 600, start + 900, start + 1200]
+        );
+        rows.push(make(149));
+        assert!(missing_buckets(&rows, 10, start, start + 1500).is_err());
+        rows.clear();
+        assert_eq!(
+            missing_buckets(&rows, 60, start, start + 600)?,
+            vec![start, start + 300]
+        );
+        Ok(())
+    }
+
     #[test]
     fn sparse_or_off_grid_trade_pages_cannot_mask_a_chart_gap() -> Result<()> {
         let sample = Bar {
@@ -150,6 +265,30 @@ mod tests {
         }];
         validate(&rows, 10, 0, 300)?;
         reconcile(&rows, &bars, 10, 0.01)?;
+        let mut idle = rows.clone();
+        idle[0] = (
+            Bar {
+                ts: 10,
+                open: 33.,
+                high: 33.,
+                low: 33.,
+                close: 33.,
+                ..Default::default()
+            },
+            10.,
+        );
+        let actual = [Bar {
+            volume: 29.,
+            ..sample
+        }];
+        assert!(reconcile(&idle, &actual, 10, 0.01)?.is_empty());
+        let mut revised = [Bar {
+            volume: 30.11,
+            ..sample
+        }];
+        assert_eq!(reconcile(&rows, &revised, 10, 0.01)?, vec![0]);
+        revised[0].close += 0.001;
+        assert!(reconcile(&rows, &revised, 10, 0.01).is_err());
         rows[3].0.volume = 0.;
         assert!(reconcile(&rows, &bars, 10, 0.01).is_err());
         assert!(validate(&rows, 10, 0, 300).is_err());

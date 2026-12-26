@@ -10,7 +10,7 @@ use crate::{
     domain::{Bar, Instrument},
     exchange::public::Feed,
     learning::PriceModel,
-    workbench::{cross, quotes, ticks::Window},
+    workbench::{cross, history::cache::Cache, quotes, ticks::Window},
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -84,6 +84,20 @@ pub(super) async fn range(inst: &Instrument, step: u32, start: i64, end: i64) ->
     complete(&rows, i64::from(step), start, end).with_context(source)?;
     Ok(rows)
 }
+pub(super) async fn chart_range(
+    cache: &Cache,
+    inst: &Instrument,
+    step: u32,
+    start: i64,
+    end: i64,
+) -> Result<Vec<Bar>> {
+    if let Some(rows) = cache.chart_daily(inst, step, start, end).await {
+        complete(&rows, i64::from(step), start, end)?;
+        return Ok(rows);
+    }
+    range(inst, step, start, end).await
+}
+
 pub(super) async fn marks(
     inst: &Instrument,
     interval: u32,
@@ -175,11 +189,46 @@ pub(in crate::workbench) fn native(venue: &str, step: u32) -> bool {
 pub(super) enum Candles<'a> {
     Native,
     Research(&'a super::historical::History<'a>),
+    // Only a chart replay may derive the price model's missing minute
+    // input from its already verified samples on the very same contract.
+    Chart {
+        cache: &'a Cache,
+        instrument: &'a Instrument,
+        bars: &'a [Bar],
+        step: u32,
+    },
 }
 
 impl Candles<'_> {
     async fn range(self, inst: &Instrument, step: u32, from: i64, to: i64) -> Result<Vec<Bar>> {
         match self {
+            Self::Chart {
+                instrument,
+                bars,
+                step: base,
+                ..
+            } if step == 60
+                && base <= 60
+                && 60 % base == 0
+                && inst.exchange == "gate"
+                && instrument.exchange == inst.exchange
+                && instrument.symbol == inst.symbol
+                && from < to =>
+            {
+                match range(inst, step, from, to).await {
+                    Ok(rows) => Ok(rows),
+                    Err(error) => {
+                        let rows =
+                            crate::workbench::tape::aggregate(bars.to_vec(), base, step, from, to);
+                        if complete(&rows, 60, from, to).is_ok() {
+                            Ok(rows)
+                        } else {
+                            Err(error)
+                        }
+                    }
+                }
+            }
+            Self::Chart { cache, .. } => chart_range(cache, inst, step, from, to).await,
             Self::Native => range(inst, step, from, to).await,
             Self::Research(history) => history.bars(inst, step, from, to).await,
         }

@@ -1,6 +1,7 @@
 //! Per-workspace closed public candles. The cache is disposable and never an
 //! order feed or an input to a running strategy. Research freezes its own
 //! verified Parquet snapshot before the engine can see any prices.
+mod daily;
 mod observations;
 use super::quotes;
 use crate::{

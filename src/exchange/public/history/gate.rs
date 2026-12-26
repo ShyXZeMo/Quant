@@ -19,6 +19,8 @@ struct Backward<'a> {
     before: i64,
     offset: usize,
     oldest: Option<(i64, u64)>,
+    newest: Option<i64>,
+    contiguous: bool,
     slots: Vec<Option<(Bar, f64)>>,
 }
 
@@ -43,6 +45,8 @@ impl<'a> Backward<'a> {
             before: until,
             offset: 0,
             oldest: None,
+            newest: None,
+            contiguous: true,
             slots: vec![None; ((until - from) / step) as usize],
         })
     }
@@ -69,6 +73,13 @@ impl<'a> Backward<'a> {
                     && self.oldest.is_none_or(|(t, n)| us <= t && id < n),
                 "逐笔分页时间或顺序不一致"
             );
+            self.newest.get_or_insert(sec);
+            if self
+                .oldest
+                .is_some_and(|(_, n)| n.checked_sub(1) != Some(id))
+            {
+                self.contiguous = false;
+            }
             self.oldest = Some((us, id));
             count = if last == sec { count + 1 } else { 1 };
             last = sec;
@@ -147,6 +158,38 @@ pub(crate) async fn closed(
     until: i64,
     previous: f64,
 ) -> Result<Vec<(Bar, f64)>> {
+    read(inst, step, from, until).await?.finish(previous)
+}
+
+// A second, overlapping page range must include a trade on either side
+// of the challenged window. Strict ID continuity is additional evidence
+// here, not a general assumption about all public market feeds.
+pub(crate) async fn confirm_volume(
+    inst: &Instrument,
+    step: u32,
+    from: i64,
+    previous: f64,
+    expected: &[(Bar, f64)],
+) -> Result<()> {
+    let end = from + 300;
+    let window = read(inst, step, from - 60, end + 60).await?;
+    ensure!(
+        window.contiguous
+            && window.oldest.is_some_and(|(us, _)| us / 1_000_000 < from)
+            && window.newest.is_some_and(|t| t >= end),
+        "成交量不一致且无法证明相邻成交连续"
+    );
+    let rows = window.finish(previous)?;
+    let offset = 60 / step as usize;
+    ensure!(
+        expected.len() == 300 / step as usize
+            && rows.get(offset..offset + expected.len()) == Some(expected),
+        "独立复读的公开成交与补算行情不一致"
+    );
+    Ok(())
+}
+
+async fn read(inst: &Instrument, step: u32, from: i64, until: i64) -> Result<Backward<'_>> {
     let mut window = Backward::new(inst, step, from, until)?;
     ensure!(
         until <= chrono::Utc::now().timestamp(),
@@ -158,7 +201,7 @@ pub(crate) async fn closed(
         tokio::time::sleep(Duration::from_millis(220)).await;
         let bytes = collector::get(&client, &window.url()).await?;
         if window.append(&bytes)? {
-            return window.finish(previous);
+            return Ok(window);
         }
     }
     anyhow::bail!("成交页数超限，保留原补算进度")

@@ -24,6 +24,22 @@ const QuantFlow=(()=>{
     }
     return bar;
   }
+  // Only describe modules enabled in this strategy. Their configuration
+  // must not be confused with the verdict on a particular observation.
+  function routing(profile){
+    const c=profile?.components,screen=c?.screen;
+    if(!c)return null;
+    const modules=[];
+    if(screen?.basis)modules.push("跨合约基差");
+    if(screen?.direction)modules.push("方向校准");
+    if(screen?.rules?.length)modules.push("信号调整 · "+screen.rules.length+" 条");
+    if(c.confirmation)modules.push("波动确认");
+    if(!modules.length)return null;
+    const route=el("ol",null,"flow-route");
+    route.setAttribute("aria-label","策略配置的信号处理步骤");
+    for(const name of ["因子初筛",...modules])route.append(el("li",name));
+    return route;
+  }
   function projection(v){
     const p=v.progress;
     const wrapper=el("div",null,"flow-projection");
@@ -51,8 +67,8 @@ const QuantFlow=(()=>{
   function expression(text,defs){
     const source=text||"—";
     const frames={cur:"当前",prev:"上一根",bar:"过滤后收盘",hour:"1 小时收盘"};
-    const names=new Map(defs.map(d=>[d.id,d.name||d.id]));
-    const display=source.replace(/\b(cur|prev|bar|hour|m\d+)\.([A-Za-z_]\w*)\b/g,(key,frame,id)=>{
+    const names=new Map((Array.isArray(defs)?defs:[]).map(d=>[d.id,d.name||d.id]));
+    const display=source.replace(/(?<![.\w])price\b/g,"当前价").replace(/\b(cur|prev|bar|hour|m\d+)\.([A-Za-z_]\w*)\b/g,(key,frame,id)=>{
       const name=names.get(id);
       if(!name)return key;
       const tag=frames[frame]||frame.slice(1)+" 分钟";
@@ -122,5 +138,5 @@ const QuantFlow=(()=>{
     if(v.flagged||v.long?.market===false&&v.short?.market===false)return "regime";
     return "signal";
   }
-  return {projection,decision,conditions,checkpoint};
+  return {projection,decision,conditions,checkpoint,routing};
 })();

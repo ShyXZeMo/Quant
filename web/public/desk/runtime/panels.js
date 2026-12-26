@@ -363,6 +363,7 @@ const QuantTerminal = (()=>{
     syncRunStages();
     const source=E.source(m.record?.source||QuantDesk.selected());
     const title=p?.name||"请选择策略";
+    const route=QuantFlow.routing(p);
     const body=m.job?.direct?facts([["交易合约",m.symbol],["基础 K 线",m.job.sample_seconds+" 秒"],
       ["行情来源",m.job.source==="sample"?"示例行情":QuantDesk.platform(a?.requirements?.signal_exchange||r.signal_exchange||m.job.exchange)],
       ["执行平台",QuantDesk.platform(m.job.exchange)],["评估频率",QuantExecution.frequency(m.job)],
@@ -380,7 +381,7 @@ const QuantTerminal = (()=>{
           listing.append(QuantFlow.conditions(g?.[k],null,null,market?"市场过滤":dir(k)+"条件",
             market?null:k,market?"无额外市场过滤":"按策略内置信号判断",definitions(m)));
         }
-        stage(name,title,"策略预览",listing,tools(m));
+        stage(name,title,"策略预览",...(route&&name==="signal"?[route]:[]),listing,tools(m));
       }
       stage("execution","待启动","尚未运行",facts([["策略杠杆",p?.rules?.leverage],["仓位公式",p?.rules?.risk?.size],
         ["多头止损",p?.rules?.risk?.stop_long],["空头止损",p?.rules?.risk?.stop_short]]),tools(m));
@@ -398,7 +399,7 @@ const QuantTerminal = (()=>{
     else stage("regime",e?E.passes(e.market):"市场过滤",s?decisionTime(s):stamp,
       e?QuantFlow.conditions(g?.market,e.market_checks,e.market,"市场过滤",null,"无额外市场过滤",definitions(m)):requirements(m,g,true),e?E.indicators(s,{...p,computed:r.indicators}):tools(m));
     const measured=t&&a?.requirements;
-    const signalBody=[];
+    const signalBody=route?[route]:[];
     if(measured||!s)signalBody.push(requirements(m,g,false));
     if(s)signalBody.push(el("h4","信号记录","flow-record"),menu,QuantFlow.decision(s),E.details(s,{...p,computed:r.indicators},g));
     else signalBody.push(tools(m));

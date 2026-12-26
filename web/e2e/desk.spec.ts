@@ -2462,6 +2462,19 @@ test('因子策略可以逐阶段添加校准组件，复用原来的复制与�
     recovery: { fit: { window: { cadence: 'monthly' } } },
   })
   await expect(page.locator('#cmp-stage-verify')).toContainText('最新已收盘')
+  await page.goto(base + '/#run')
+  await page.locator('#qx-run-name').selectOption('T-Components')
+  await page.locator('#run-node-signal').click()
+  await expect(page.locator('#run-stage-signal .flow-route li')).toHaveText([
+    '因子初筛',
+    '跨合约基差',
+    '方向校准',
+    '信号调整 · 1 条',
+    '波动确认',
+  ])
+  await page.locator('#qx-run-name').selectOption('A3-1')
+  await expect(page.locator('#run-stage-signal .flow-route')).toHaveCount(0)
+  await page.goto(base + '/#strategies')
   await replay(page, 'T-Components', '2026-12-15T10:00', '2026-12-19T10:00', 60)
   await page.goto(base + '/#strategies')
   await page.locator('#profile-list [data-profile-id="A3-1"]').click()
