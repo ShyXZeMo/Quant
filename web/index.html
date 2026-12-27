@@ -22,6 +22,7 @@
     <script defer src="/desk/runtime/runtime.js"></script>
     <script defer src="/desk/evidence.js"></script>
     <script defer src="/desk/charts/indicator-chart.js"></script>
+    <script defer src="/desk/charts/direction-preview.js"></script>
     <script defer src="/desk/charts/terminal-chart.js"></script>
     <script defer src="/desk/studio/confirmation-equivalence.js"></script>
     <script defer src="/desk/studio/strategy-editor.js"></script>
@@ -339,6 +340,13 @@
               </label>
             </div>
             <p id="batch-description" class="form-note"></p>
+            <aside id="batch-access" hidden role="status">
+              <div>
+                <strong id="batch-access-title"></strong>
+                <p id="batch-access-detail"></p>
+              </div>
+              <button type="button" id="batch-access-refresh" class="secondary">刷新状态</button>
+            </aside>
             <div class="batch-subhead">
               <h3 id="batch-accounts-heading">选择账户</h3>
               <span id="batch-count"></span>

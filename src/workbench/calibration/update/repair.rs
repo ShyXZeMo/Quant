@@ -88,12 +88,13 @@ fn resume(dir: &Path, key: &str, base: &Stamp, prev: Option<&Head>, from: i64) -
 mod input;
 use input::{Observations, candles};
 
-async fn collect(
+pub(super) async fn collect(
     cache: &Cache,
     src: &Source,
     state: &mut State,
     end: i64,
     now: i64,
+    prime: bool,
 ) -> Result<(Batch, Vec<Replayed>)> {
     let start = state.cursor.last;
     let idx = &src.bundle.index;
@@ -120,7 +121,7 @@ async fn collect(
             bars: &bars,
             step: seconds
         }
-        .auxiliary(idx, &src.program, &mut state.market, start, end, false)
+        .auxiliary(idx, &src.program, &mut state.market, start, end, prime)
     )?;
     Ok((
         Batch {
@@ -187,7 +188,7 @@ async fn step(db: &Store, a: &Access, source: Source, now: i64) -> Result<bool> 
             return Ok(false);
         }
         let cache = Cache::open(db, a).await?;
-        let (batch, evidence) = collect(&cache, &source, &mut state, end, now).await?;
+        let (batch, evidence) = collect(&cache, &source, &mut state, end, now, false).await?;
         tokio::task::spawn_blocking(move || -> Result<bool> {
             let _guard = guard;
             source

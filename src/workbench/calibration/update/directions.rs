@@ -15,11 +15,11 @@ const LIMIT: usize = 50_000;
 pub(super) const HEAD_LIMIT: u64 = 8 * 1024 * 1024;
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
-struct Point {
-    ts: f64,
-    pulse: i64,
-    side: i8,
-    price: f64,
+pub(super) struct Point {
+    pub ts: f64,
+    pub pulse: i64,
+    pub side: i8,
+    pub price: f64,
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -115,7 +115,7 @@ impl History {
             self.replay.push(r);
         }
     }
-    fn checked(&self, base: i64, at: i64) -> Result<&[Point]> {
+    pub(super) fn checked(&self, base: i64, at: i64) -> Result<&[Point]> {
         ensure!(
             self.since >= base && self.since <= at && self.rows.len() <= LIMIT,
             "增量信号边界无效"
@@ -176,6 +176,7 @@ impl Sink for Observer<'_> {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct Query {
     pub venue: String,
     pub symbol: String,
@@ -185,7 +186,16 @@ pub(crate) struct Query {
 }
 
 impl Query {
-    pub(crate) async fn page(self, db: &crate::storage::Store, workspace: &str) -> Result<Value> {
+    pub(crate) async fn page(
+        self,
+        db: &crate::storage::Store,
+        access: &crate::workspace::Access,
+        visible: Option<[i64; 2]>,
+    ) -> Result<Value> {
+        let workspace = &access.workspace;
+        if let Some(view) = visible {
+            return super::viewport::page(self, db, access, view).await;
+        }
         let root = home::root(db, workspace)?;
         let signals = crate::workbench::calibrated::root(db, workspace);
         let result = tokio::task::spawn_blocking(move || self.read(&root, &signals)).await?;
@@ -203,6 +213,9 @@ impl Query {
 
     pub(crate) fn read(self, root: &Path, signals: &Path) -> Result<Value> {
         let source = Source::local(root, signals, &self.profile)?;
+        self.verified(&source, signals)
+    }
+    pub(super) fn verified(&self, source: &Source, signals: &Path) -> Result<Value> {
         let data = &source.bundle.index;
         ensure!(
             data.symbol == self.symbol && data.venue == self.venue,
@@ -216,7 +229,7 @@ impl Query {
             .context("当前策略参数尚无已校验的信号归档")?;
         let stamp: Stamp = decode(&status)?;
         let src = stamp.source;
-        let mut policy = source.program.profile.execution_modules;
+        let mut policy = source.program.profile.execution_modules.clone();
         ensure!(
             src.start == data.start
                 && src.until == data.until
@@ -310,7 +323,7 @@ impl Query {
             "profile_id":self.profile["id"],"profile_fingerprint":fingerprint(&self.profile)?,
             "signal_version":key,"start":self.start,"end":self.end,
             "sample_seconds":data.interval,"timing":"quote","coverage":coverage,
-            "replayed":repaired,"history_repair":progress,
+            "archive_range":[data.start,data.until],"replayed":repaired,"history_repair":progress,
             "archive":policy.calibrated.archive,"latest_ts":latest,"rows":rows}),
         )
     }

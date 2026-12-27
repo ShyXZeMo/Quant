@@ -94,6 +94,22 @@ fn save(root: &Path, name: &str, value: &impl Serialize) -> Result<()> {
     result
 }
 
+pub(super) fn is_trained(data: &Bundle) -> bool {
+    let i = &data.index;
+    home::read(&data.path.join("training.json"), 4096)
+        .ok()
+        .and_then(|b| decode::<Training>(&b).ok())
+        .is_some_and(|m| {
+            m.version == train::VERSION
+                && m.cut == i.start
+                && m.model.len() == 12
+                && i.models.first() == Some(&m.cut)
+                && i.files
+                    .get(&format!("price/{}.json", m.cut))
+                    .is_some_and(|hash| hash.starts_with(&m.model))
+        })
+}
+
 const STATUS: &str = "training-status.json";
 fn current(root: &Path) -> Result<Option<Job>> {
     let path = root.join(STATUS);

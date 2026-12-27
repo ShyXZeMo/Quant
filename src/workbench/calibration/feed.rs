@@ -129,6 +129,22 @@ pub(super) async fn spot(main: &Instrument, mut cursor: i64, to: i64) -> Result<
     }
     Ok(out)
 }
+/// Gate's REST spot feed retains only the last 10,000 candles. For an
+/// older chart fit, read the same market's daily files and verify the
+/// entire five-minute grid. A partial file never advances a checkpoint.
+pub(super) async fn chart_spot(main: &Instrument, mut cursor: i64, to: i64) -> Result<Vec<Bar>> {
+    let mut out = Vec::new();
+    let rest_since = (chrono::Utc::now().timestamp() / 300 - 9900) * 300;
+    while main.exchange == "gate" && cursor < rest_since && cursor < to {
+        let hi = ((cursor / 86400 + 1) * 86400).min(to);
+        let rows = crate::workbench::history::spot_day(main, cursor, hi).await?;
+        complete(&rows, 300, cursor, hi).context("图表现货归档缺少收盘数据")?;
+        out.extend(rows);
+        cursor = hi;
+    }
+    out.extend(spot(main, cursor, to).await?);
+    Ok(out)
+}
 fn last<const N: usize>(rows: &[[f64; N]], start: i64) -> i64 {
     rows.last().map_or(start, |r| r[0] as i64)
 }
@@ -280,8 +296,11 @@ impl Candles<'_> {
         m.relative.extend(b.into_iter().map(quote));
         m.minute.extend(c.into_iter().map(quote));
         let cursor = last(&m.quoted, five);
-        m.quoted
-            .extend(spot(&main, cursor, to).await?.into_iter().map(quote));
+        let rows = match self {
+            Self::Chart { .. } => chart_spot(&main, cursor, to).await?,
+            _ => spot(&main, cursor, to).await?,
+        };
+        m.quoted.extend(rows.into_iter().map(quote));
         Ok(())
     }
 

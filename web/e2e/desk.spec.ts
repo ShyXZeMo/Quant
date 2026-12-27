@@ -1897,7 +1897,13 @@ test('实盘核对账户后无需输入文字，编辑预算使旧启动请求�
     const response = await route.fetch()
     await route.fulfill({
       response,
-      json: { ...(await response.json()), accounts: [api], owner_confirmation: !locked },
+      json: {
+        ...(await response.json()),
+        accounts: [api],
+        owner_confirmation: !locked,
+        live_access: locked ? 'web_disabled' : 'owner',
+        runner_online: true,
+      },
     })
   })
   await page.route('**/api/desk/runner/prepare', (route) => {
@@ -1943,7 +1949,22 @@ test('实盘核对账户后无需输入文字，编辑预算使旧启动请求�
   const open = page.locator('.account-status .wallet-play')
   await open.click()
   await expect(page.locator('#batch-policy')).toContainText('实盘锁定')
+  await expect(page.locator('#batch-access')).toContainText('本站已关闭实盘')
+  await expect(page.locator('#batch-access')).toContainText('QUANTXZEMO_ENABLE_LIVE')
   await expect(page.locator('#batch-submit')).toBeDisabled()
+  await page.locator('#batch-strategy').selectOption('D2-1')
+  const edit = page.locator('.batch-target input[type=number]').first()
+  await edit.fill('17')
+  await edit.press('Enter')
+  expect(prepared).toBe(0)
+  expect(approvals).toBe(0)
+  await shot(page, 'disabled-live-permissions')
+  locked = false
+  await page.locator('#batch-access-refresh').click()
+  await expect(page.locator('#batch-access')).toBeHidden()
+  await expect(page.locator('#batch-submit')).toBeEnabled()
+  await expect(edit).toHaveValue('17')
+  expect(prepared).toBe(0)
   await page.locator('#batch-close').click()
   await page.route('**/api/desk/profiles', async (route) => {
     const response = await route.fetch()

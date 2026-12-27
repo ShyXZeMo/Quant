@@ -33,6 +33,7 @@ pub(super) struct Input {
     end: i64,
     #[serde(default)]
     sample_seconds: u32,
+    visible: Option<[i64; 2]>,
 }
 
 pub(super) async fn signals(
@@ -57,7 +58,7 @@ pub(super) async fn signals(
             start: q.start,
             end: q.end,
         };
-        return Ok(Json(request.page(&db, &a.workspace).await?));
+        return Ok(Json(request.page(&db, &a, q.visible).await?));
     }
     Ok(Json(compute(tape, q, false).await?))
 }

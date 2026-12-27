@@ -490,6 +490,7 @@ window.previewIndicatorChart=async({host,symbol,indicator_library,interval,profi
     host.replaceChildren(market);editorChart=createGateCandleChart({root,head,quote,tools,volume});
   }
   editorHost.firstElementChild.hidden=false;
-  editorChart.update({active:true,symbol,symbols:[symbol],indicator_library,interval,workspaceId:state.user?.id,
-    profile:profile?{...profile,indicator_library}:null,profileId:profile?.id});
+  const exchange=QuantDesk.venue();
+  editorChart.update({active:true,symbol,exchange,symbols:[symbol],indicator_library,interval,workspaceId:state.user?.id,
+    readDirections:chartDirectionReader(exchange,symbol),profile,profileId:profile?.id});
 };

@@ -292,7 +292,12 @@
 .tc-trade-marker[data-side="sell"] {--marker-color:#ff948b}
 .tc-trade-marker[data-exit="TP"] {--marker-color:#a3efbf}
 .tc-trade-marker[data-exit="SL"] {--marker-color:#ffb6ac}
-.tc-trade-marker[data-kind="preview"] {--marker-color:#a4d6ff}
+.tc-trade-marker[data-kind="preview"] {--marker-color:#a4d6ff;
+  background:repeating-linear-gradient(90deg,currentColor 0 3px,transparent 3px 5px) center bottom/13px 1px no-repeat}
+.tc-trade-marker[data-kind="preview"][data-side="buy"] {--marker-color:#a5e8c4}
+.tc-trade-marker[data-kind="preview"][data-side="sell"] {--marker-color:#ffa9ae}
+.tc-trade-marker[data-estimate="true"] {
+  background:radial-gradient(circle,#ffce77 1.35px,transparent 1.7px) center bottom/4px 4px no-repeat}
 /* Draw a hollow glyph with a transparent middle, without a backing tile. */
 .tc-trade-marker:not([data-kind="fill"]) {font-size:0}
 .tc-trade-marker:not([data-kind="fill"])::before,

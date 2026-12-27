@@ -141,6 +141,7 @@ pub(super) async fn authorize(
                 | "/preview"
                 | "/desk/indicator-series"
                 | "/desk/terminal/signals"
+                | "/desk/terminal/candidates"
                 | "/desk/backtest"
                 | "/desk/range"
                 | "/mcp/consent"

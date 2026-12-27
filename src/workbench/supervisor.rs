@@ -20,6 +20,24 @@ pub struct Availability {
     pub owner_confirmation: bool,
 }
 
+impl Availability {
+    /// The absence of a permission is a site or session condition, not
+    /// a failed exchange API key check. Never expose credentials here.
+    pub(crate) fn live_access(&self, owner: bool) -> &'static str {
+        if !owner {
+            "read_only"
+        } else if !self.online {
+            "offline"
+        } else if !consent::allowed() {
+            "web_disabled"
+        } else if !self.owner_confirmation {
+            "runner_disabled"
+        } else {
+            "owner"
+        }
+    }
+}
+
 pub async fn status(db: &Store) -> Result<Availability> {
     if db.root.join("TRADING_DISABLED").try_exists()? {
         return Ok(Availability {

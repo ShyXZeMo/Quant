@@ -27,8 +27,10 @@ CODEX = "http://127.0.0.1:51817/callback"
 
 
 @contextmanager
-def server(binary, web, data, site):
+def server(binary, web, data, site, *, agent_live=True):
     env = {k: v for k, v in os.environ.items() if not k.startswith("QUANTXZEMO_")}
+    if not agent_live:
+        env["QUANTXZEMO_AGENT_LIVE"] = "0"
     if site:
         env["QUANTXZEMO_MCP_ORIGIN"] = site
     p = subprocess.Popen(

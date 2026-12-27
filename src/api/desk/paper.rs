@@ -214,6 +214,6 @@ pub(super) async fn list(
     let runner = crate::workbench::supervisor::status(&db).await?;
     Ok(Json(
         json!({"tasks":tasks,"accounts":accounts,"selected_task":task.map(|t|&t.id),
-        "activity":activity,"reports":options,"direct_runs":direct_runs,"disabled":db.root.join("TRADING_DISABLED").exists(),"live_enabled":runner.live,"owner_confirmation":runner.owner_confirmation && a.can_write(),"runner_online":runner.online}),
+        "activity":activity,"reports":options,"direct_runs":direct_runs,"disabled":db.root.join("TRADING_DISABLED").exists(),"live_enabled":runner.live && a.can_write(),"live_access":runner.live_access(a.can_write()),"owner_confirmation":runner.owner_confirmation && a.can_write(),"runner_online":runner.online}),
     ))
 }

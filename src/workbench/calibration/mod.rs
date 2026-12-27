@@ -245,4 +245,4 @@ pub(crate) fn resize(db: &Store, ws: &str, run: &mut Research) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

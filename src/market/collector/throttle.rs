@@ -15,19 +15,23 @@ pub(crate) struct Throttled {
     until: Instant,
 }
 
-impl fmt::Display for Throttled {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let seconds = self
+impl Throttled {
+    pub(crate) fn remaining(&self) -> u64 {
+        (self
             .until
             .saturating_duration_since(Instant::now())
             .as_secs_f64()
-            .ceil() as u64;
+            .ceil() as u64)
+            .max(1)
+    }
+}
+impl fmt::Display for Throttled {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let seconds = self.remaining();
         write!(
             f,
             "{} 公开行情暂时限流（HTTP {}），约 {} 秒后重试",
-            self.host,
-            self.status,
-            seconds.max(1)
+            self.host, self.status, seconds
         )
     }
 }

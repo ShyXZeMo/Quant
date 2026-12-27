@@ -191,10 +191,10 @@ const QuantTerminal = (()=>{
     const reportEnd=historical?(m.task?.follow&&m.activity?.view?.last_ts||until||null):null;
     window.GateTerminalChart.update({active:true,exchange,symbol,reportEnd,frozen,symbols:[...state.symbols],running:m.active,profile:p,
       taskScope:scope,replayScope:scope,indicator_library:inputs(p).indicator_library||p?.indicator_library||[],
-      chartSources:m.profiles.map(q=>({id:q.id,name:q.name,profile:q,library:inputs(q).indicator_library||q.indicator_library||[]})),
+      chartSources:m.chartProfiles.map(q=>({id:q.id,name:q.name,profile:q,library:inputs(q).indicator_library||q.indicator_library||[]})),
       workspaceId:state.user?.id,profileId:p?.id,fills,fillMarket,
       readRecorded:(id,start,end,controller)=>api("/api/job/signals?"+new URLSearchParams({id,start,end}),undefined,controller),
-      readDirections:(profile,start,end,controller,sample_seconds)=>api("/api/terminal/signals",{exchange,symbol,profile,start,end,sample_seconds},controller),
+      readDirections:chartDirectionReader(exchange,symbol),
       onSymbolChange:callbacks.selectChart});
   }
   const replays=new Set();

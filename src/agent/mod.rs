@@ -138,13 +138,19 @@ fn subject(input: &Value) -> String {
 }
 
 async fn status(ctx: &Context<'_>, _: Empty) -> Result<Value> {
-    let direct = confirmation::enabled(ctx);
+    let direct = confirmation::bound(ctx);
     let mut response = ctx.grant.remote.info(ctx.grant, direct);
     if ctx.grant.scope == Scope::Confirm {
         let runner = crate::workbench::supervisor::status(ctx.db).await?;
         response["runner_online"] = json!(runner.online);
         response["owner_confirmation"] = json!(runner.owner_confirmation);
-        response["live_trading"] = json!(direct && runner.online && runner.owner_confirmation);
+        response["live_access"] = json!(if !confirmation::deployment_allows_live() {
+            "plugin_disabled"
+        } else {
+            runner.live_access(ctx.grant.access.can_write())
+        });
+        response["live_trading"] =
+            json!(confirmation::enabled(ctx) && runner.online && runner.owner_confirmation);
     }
     Ok(response)
 }

@@ -344,57 +344,70 @@ function recordedWindows(job,from,until){
   }
   return windows;
 }
-// Calibrated entries are immutable exchange-time events. Fetch a bounded
-// month at a time, independent of the number of candles on the screen.
+// Request just the visible windows. A page containing a partial response
+// is revisited even if the user leaves the mouse and time range still.
 function projectionWindows(from,stop,now,seconds){
   const width=directionPage,windows=[];
-  let end=Math.min(Math.floor(now/60)*60,Math.ceil(stop/width)*width);
+  let end=Math.min(Math.floor((now-1)/seconds)*seconds,stop);
   while(end>from){
     const start=Math.floor((end-1)/width)*width;
-    windows.push({start,end,width,seconds,projection:true,key:"projected/"+start});
+    const visible=[Math.max(start,from),Math.min(stop,end)];
+    if(visible[0]<visible[1])windows.push({start,end,width,seconds,visible,projection:true,key:"projected/"+start});
     end=start;
   }
   return windows;
 }
 
 function projectionGroups(pages,frame,from,until){
-  const map=new Map(),seen=new Set();
-  let longs=0,shorts=0,coverage=0,latest=0,estimated=false,repair="";
+  const map=new Map(),seen=new Set(),coverage=chartCoverage(pages);
+  let longs=0,shorts=0,latest=0,estimated=false,repair="",early=false;
   for(const page of pages){
     if(!page.projection)continue;
-    latest=Math.max(latest,page.latest_ts||0);
+    const chart=page.chart;
+    latest=Math.max(latest,page.latest_ts||0,chart?.latest||0);
     const progress=page.history_repair;
-    if(progress&&progress.state!=="complete"&&progress.until>from&&progress.through<until)
-      repair=progress.state==="retry"?"等待补读行情":"后台补算中";
-    const replay=page.replayed||[];
-    if(replay.some(r=>r.end>from&&r.start<until))estimated=true;
-    coverage=Math.max(coverage,page.coverage.reduce((sum,[start,end])=>
-      sum+Math.max(0,Math.min(end,until)-Math.max(start,from)),0));
-    for(const {ts:at,pulse,side,price} of page.rows){
-      if(!Number.isFinite(at)||at<page.start||at>=page.end||at<from||at>=until||
-          !Number.isSafeInteger(pulse)||pulse<=0||pulse>at||![1,-1].includes(side)||
-          !Number.isFinite(price)||price<=0||!page.coverage.some(([a,b])=>at>=a&&at<b))continue;
-      const id=at+"/"+pulse+"/"+side;
-      if(seen.has(id))continue;
-      seen.add(id);
-      const ts=chartSignalWindow(at,"quote",frame),buy=side===1;
-      if(buy)longs++;else shorts++;
-      const rows=[["历史"+(buy?"多":"空"),chartTriggerTime(at,"quote",chartHistoryTime)],["确认价",chartMarkerPrice.format(price)]];
-      if(pulse<at)rows.push(["原始信号",chartTriggerTime(pulse,"quote",chartHistoryTime)]);
-      const recovered=replay.find(r=>at>=r.start&&at<r.end);
-      rows.push(["信号来源",recovered?"历史补算 · 估算":"校准归档 · 分仓前"]);
-      if(recovered)rows.push(["行情精度",sampleLabel(recovered.seconds)+(recovered.prints?"逐笔合成":" K 线")+" · "+sampleLabel(recovered.marks)+"标记价"]);
-      const note=page.profile_id+" · "+sampleLabel(recovered?.seconds||page.sample_seconds)+"采样 · 校准后，分仓前 · 非实际成交";
-      const tag={buy,at,barTs:ts,historic:true,observation:true,projected:true,price,priceLabel:"历史确认价",rows,note,
-        profileId:page.profile_id,version:page.profile_fingerprint,detail:rows.map(pair=>pair.join(" ")).join("\n")+"\n"+note};
-      if(!map.has(ts))map.set(ts,[]);
-      map.get(ts).push(tag);
+    if(chart?.pending||(progress&&progress.state!=="complete"&&progress.until>from&&progress.through<until))
+      repair=chart?.retry||progress?.state==="retry"?"等待补读行情":"后台补算中";
+    if(chart?.reason&&!repair)repair=chart.reason;
+    for(const overlay of [false,true]){
+      if(overlay&&!chart)continue;
+      const intervals=overlay?chart.coverage:page.coverage;
+      const replay=overlay?chart.estimated:page.replayed||[];
+      if(replay.some(r=>r.end>from&&r.start<until))estimated=true;
+      if(overlay&&replay.some(r=>r.source==="earlier"&&r.end>from&&r.start<until))early=true;
+      for(const {ts:at,pulse,side,price} of overlay?chart.rows:page.rows){
+        if(!Number.isFinite(at)||at<page.start||at>=page.end||at<from||at>=until||
+            !Number.isSafeInteger(pulse)||pulse<=0||pulse>at||![1,-1].includes(side)||
+            !Number.isFinite(price)||price<=0||!intervals.some(([a,b])=>at>=a&&at<b))continue;
+        const id=at+"/"+pulse+"/"+side;
+        if(seen.has(id))continue;
+        seen.add(id);
+        const ts=chartSignalWindow(at,"quote",frame),buy=side===1;
+        const recovered=replay.find(r=>at>=r.start&&at<r.end);
+        if(overlay&&!recovered)continue;
+        if(buy)longs++;else shorts++;
+        const rows=[["历史"+(buy?"多":"空"),chartTriggerTime(at,"quote",chartHistoryTime)],["确认价",chartMarkerPrice.format(price)]];
+        if(pulse<at)rows.push(["原始信号",chartTriggerTime(pulse,"quote",chartHistoryTime)]);
+        const source=recovered?.source==="earlier"?"历史模型 · 估算":overlay?"预览补算 · 估算":
+          recovered?"历史补算 · 估算":"校准归档 · 分仓前";
+        rows.push(["信号来源",source]);
+        if(recovered?.trained_until)rows.push(["模型训练截至",chartHistoryTime.format(recovered.trained_until*1000)]);
+        if(recovered)rows.push(["行情精度",sampleLabel(recovered.seconds)+(recovered.prints?"逐笔合成":" K 线")+" · "+sampleLabel(recovered.marks)+"标记价"]);
+        const note=page.profile_id+" · "+sampleLabel(recovered?.seconds||page.sample_seconds)+"采样 · 校准后，分仓前 · 非实际成交";
+        const tag={buy,at,barTs:ts,historic:true,observation:true,projected:true,estimated:!!recovered,price,priceLabel:"历史确认价",rows,note,
+          profileId:page.profile_id,version:page.profile_fingerprint,detail:rows.map(pair=>pair.join(" ")).join("\n")+"\n"+note};
+        if(!map.has(ts))map.set(ts,[]);
+        map.get(ts).push(tag);
+      }
     }
   }
   for(const tags of map.values())tags.sort((a,b)=>b.at-a.at);
   map.counts={longs,shorts};map.latest=latest;
-  const closed=Math.min(until,Math.floor(Date.now()/60_000)*60);
-  map.rangeNote=[estimated?"含历史补算（估算）":"",repair||(coverage<=0?"此区间无信号归档":coverage<closed-from?"部分区间无归档":"")].filter(Boolean).join(" · ");
+  const closed=Math.min(until,Math.floor((Date.now()/1000-1)/(pages[0]?.sample_seconds||60))*(pages[0]?.sample_seconds||60));
+  const span=coverage.reduce((sum,[a,b])=>sum+Math.max(0,Math.min(b,closed)-Math.max(a,from)),0);
+  map.estimateLabel=early?"历史模型估算":estimated?"历史估算":"";
+  map.rangeNote=[map.size?"":map.estimateLabel,
+    repair||(span<=0?"此区间无信号归档":span<closed-from?"部分区间无归档":"")].filter(Boolean).join(" · ");
   return map;
 }
 
@@ -977,7 +990,7 @@ function markerPriceTags(marker){
 function layoutChartMarkers(markers,rows,x,y,{left,right,step,markerHeight=18},top,bottom){
   const placed=[];
   if(!markers.length)return placed;
-  const priority=m=>m.fill?0:m.pulse?4:m.historic?3:m.replay?2:1;
+  const priority=m=>m.fill?0:m.preview?5:m.pulse?4:m.historic?3:m.replay?2:1;
   const clamp=(v,lo,hi)=>Math.max(lo,Math.min(hi,v));
   const halfHeight=markerHeight/2,bodyHalf=Math.max(.5,step*.33);
   const bars=rows.map(row=>({x:x(row.ts),high:y(row.high),low:y(row.low)}));
@@ -1091,8 +1104,8 @@ function createGateCandleChart(mountPoints=null) {
     // Never switch a live candle or a different market.
     for(const page of directionPages.values()){
       if(page.projection&&page.symbol===symbol&&page.exchange===sourceView.exchange&&
-          frame%page.sample_seconds===0&&page.coverage[0][0]<=ts&&
-          page.coverage[0][1]>=ts+frame&&/^[0-9a-f]{64}$/.test(page.archive))return page;
+          frame%page.sample_seconds===0&&page.archive_range?.[0]<=ts&&
+          page.archive_range[1]>=ts+frame&&/^[0-9a-f]{64}$/.test(page.archive))return page;
     }
     return null;
   }
@@ -1311,7 +1324,7 @@ function createGateCandleChart(mountPoints=null) {
   let gesture=null,gestureSurface=null;
   const bandCache=new Map();
   const defaults={boll:!mountPoints,grid:true,period:20,deviations:2,bandReadings:true,legend:true,
-    ...(!mountPoints?{directions:true,intrabar:true,pulses:true,sampleSeconds:QuantDesk.network()==="mainnet"?60:10,gapReplay:true,receipts:true}:{})};
+    directions:true,candidates:true,intrabar:!mountPoints,pulses:!mountPoints,sampleSeconds:QuantDesk.network()==="mainnet"?60:10,gapReplay:!mountPoints,receipts:!mountPoints};
   const options={...defaults}, displayInputs={};
   let displayKey;
   let indicatorLayers, paneSettings, feedRevision=0;
@@ -1320,6 +1333,18 @@ function createGateCandleChart(mountPoints=null) {
   let directionRevision=0,directionMemo=null;
   const directionPages=new Map(),directionErrors=new Map();
   const intrabarSeries=createA1IntrabarSeries(draw);
+  const candleCandidates=createCandleCandidates(draw,readPriorCandles);
+  const candleRepair=createCandleRepair(fillCandleGap,draw);
+  let checkTimer=null,checkAt=0;
+  function wakeDirections(at){
+    if(!Number.isFinite(at)||at<=Date.now()||checkTimer&&checkAt<=at)return;
+    clearTimeout(checkTimer);
+    checkAt=at;
+    checkTimer=setTimeout(()=>{
+      checkTimer=null;checkAt=0;
+      if(active&&!document.hidden&&options.directions)draw();
+    },Math.max(30,at-Date.now()+5));
+  }
 
   function node(tag, cls, value) {
     const n=document.createElement(tag);
@@ -1576,12 +1601,15 @@ function createGateCandleChart(mountPoints=null) {
       displayInputs.sampleSeconds.closest?.("label")?.toggleAttribute("hidden",historyHidden||projected);
       directionJump.hidden=true;
       if(frozen)displayInputs.sampleSeconds.value=String(frozen.seconds);else if(fixed)displayInputs.sampleSeconds.value="300";
-      displayInputs.gapReplay.closest("label").hidden=!sourceView?.replayUrl;
+      displayInputs.gapReplay.closest("label").hidden=!!mountPoints||!sourceView?.replayUrl;
+      displayInputs.receipts.closest("label").hidden=!!mountPoints;
+      displayInputs.candidates.disabled=!options.directions;
+      displayInputs.candidates.closest("label").hidden=historyHidden;
       displayInputs.gapReplay.disabled=options.taskA1;
       if(options.taskA1)displayInputs.gapReplay.checked=false;
       displayInputs.intrabar.disabled=!options.confirmed;
       displayInputs.intrabar.closest?.("label")?.toggleAttribute("hidden",!options.confirmed);
-      directionHint.textContent=projected?"△ 多、▽ 空。校准信号按归档确认时刻显示，实际开平仓看成交标记。":frozen?"历史标记来自此任务保存的回测依据。采样和方向按原版本锁定，切换至最新行情后可调整。":options.confirmed?
+      directionHint.textContent=projected?"△ 多、▽ 空。虚线表示 K 线候选，金点表示历史补算估算。有校准记录后自动替换。":frozen?"历史标记来自此任务保存的回测依据。采样和方向按原版本锁定，切换至最新行情后可调整。":options.confirmed?
         "△ 做多，▽ 做空，带 + 为加仓。盘中推算先显示原始方向，A1 更新后按策略方向画箭头，点按查看方向修正。B/S 是买卖成交，B+/S+ 是加仓成交。":
         "△ 多、▽ 空。同一次信号优先显示任务触发，其次是停机回放、历史推算。悬停或点按可查看来源和价格。盘中策略在 15 分钟及以下主图优先用 10 秒采样。";
 
@@ -1613,7 +1641,6 @@ function createGateCandleChart(mountPoints=null) {
     const current=view.indicator_library??[],workspace=view.workspaceId??null;
     const follow=()=>indicatorLayers.configure(current,
       JSON.stringify([workspace,mountPoints?"preview":"terminal",view.profileId??null]));
-    if(!strategySelect)return follow();
     sourceView=view;
     const sources=view.chartSources||[];
     const key=JSON.stringify([workspace,view.taskScope,view.profileId]);
@@ -1626,13 +1653,13 @@ function createGateCandleChart(mountPoints=null) {
     const options=[["",label?"跟随当前策略 · "+label:"跟随当前策略"],
       ...sources.map(p=>[p.id,(p.name&&p.name!==p.id?p.name+" · ":"")+p.id+" ("+p.library.length+")"])];
     const signature=JSON.stringify(options);
-    if(signature!==sourceOptions){
+    if(strategySelect&&signature!==sourceOptions){
       sourceOptions=signature;
       strategySelect.replaceChildren(...options.map(([value,text])=>new Option(text,value)));
     }
-    strategySelect.value=overlayId;
+    if(strategySelect)strategySelect.value=overlayId;
     const count=(selected?.library??current).length;
-    strategyHint.textContent=selected?"指标与历史多空跟随所选策略。成交标记仍跟随当前任务。":
+    if(strategyHint)strategyHint.textContent=selected?"指标与历史多空跟随所选策略。成交标记仍跟随当前任务。":
       count?"自动加载 "+count+" 个策略输出，可在下方调整显示和顺序。":"当前策略没有自定义图表因子，可选择其他已保存策略。";
     directionProfile=selected?.profile??view.profile;
     const next=JSON.stringify([key,view.symbol,view.exchange,QuantDesk.selected(),directionProfile,!!view.readDirections,!!view.readIntrabar,view.replayScope]);
@@ -1640,12 +1667,13 @@ function createGateCandleChart(mountPoints=null) {
     if(changed){
       syncDisplay();
 
-      stopDirections();intrabarSeries.stop(true);directionKey=next;directionPages.clear();directionErrors.clear();directionMemo=null;
+      stopDirections();candleCandidates.stop();intrabarSeries.stop(true);directionKey=next;directionPages.clear();directionErrors.clear();directionMemo=null;
     }
     return (selected?indicatorLayers.configure(selected.library,JSON.stringify([workspace,"terminal",selected.id])):follow())||changed;
   }
 
   function stopDirections(){
+    clearTimeout(checkTimer);checkTimer=null;checkAt=0;
     clearTimeout(directionTimer);directionTimer=null;directionPending=null;
     directionRead?.abort();directionRead=null;
   }
@@ -1663,7 +1691,7 @@ function createGateCandleChart(mountPoints=null) {
     try{
       const frozen=frozenReport();
       const page=frozen?await sourceView.readRecorded(frozen.id,start,end,controller):
-        await sourceView.readDirections(directionProfile,start,end,controller,request.seconds);
+        await sourceView.readDirections(directionProfile,start,end,controller,request.seconds,request.visible);
       if(controller!==directionRead)return;
       if(page.status==="pending"||page.status==="busy"){
         delay=page.status==="busy"?500:120;
@@ -1673,12 +1701,22 @@ function createGateCandleChart(mountPoints=null) {
           throw new Error(page.message||"历史信号时间或策略不匹配");
         if(request.projection){
           if(!page.projection||page.exchange!==sourceView.exchange||!page.signal_version||
-              !Array.isArray(page.coverage)||!page.coverage.length)throw new Error("历史信号来源与当前行情不匹配");
+              !Array.isArray(page.coverage)||!page.coverage.length&&!page.chart||
+              page.chart&&![page.chart.rows,page.chart.estimated,page.chart.coverage].every(Array.isArray))throw new Error("历史信号来源与当前行情不匹配");
           for(const [id,old] of directionPages)if(old.signal_version!==page.signal_version)directionPages.delete(id);
         }
         const merged=extendDirections(previous,page);
         if(request.projection&&page.history_repair?.next&&page.history_repair.until>start&&page.history_repair.through<end)
           merged.checkAfter=Date.now()+(page.history_repair.state==="retry"?60000:15000);
+        if(request.projection){
+          merged.requested=request.visible;
+          if(page.chart?.pending){
+            const seconds=Number(page.chart.retry_seconds)||15;
+            merged.checkAfter=Date.now()+(page.chart.retry?Math.max(2,Math.min(seconds,60))*1000:2500);
+          }
+          if(page.chart?.observe&&!merged.checkAfter)merged.checkAfter=Date.now()+15000;
+          if(merged.checkAfter)wakeDirections(merged.checkAfter);
+        }
         directionPages.delete(key);
         directionPages.set(key,merged);
         while(directionPages.size>48)directionPages.delete(directionPages.keys().next().value);
@@ -1687,6 +1725,7 @@ function createGateCandleChart(mountPoints=null) {
       }
     }catch(error){
       if(controller!==directionRead)return;
+      wakeDirections(Date.now()+30010);
       directionErrors.set(key,{until:Date.now()+30000,
         text:error.status===404?"回测依据不可用，请检查是否已移除该报告":error.message||"历史信号暂不可用"});
     }finally{
@@ -1759,8 +1798,20 @@ function createGateCandleChart(mountPoints=null) {
       projectionWindows(from,until,now/1000,seconds):directionWindows(from,until,frame,now/1000,seconds);
     const available=windows.map(w=>directionPages.get(w.key)).filter(Boolean);
     const failed=w=>directionErrors.get(w.key)?.until>now;
-    const next=windows.find(w=>!failed(w)&&(directionPages.get(w.key)?.end??0)<w.end)||
-      (projected&&windows.find(w=>!failed(w)&&directionPages.get(w.key)?.checkAfter<=now));
+    const needed=w=>{
+      if(failed(w)){wakeDirections(directionErrors.get(w.key).until);return false;}
+      const cached=directionPages.get(w.key);
+      if(!cached)return true;
+      if(!projected)return cached.end<w.end;
+      if(cached.end<w.end&&!(cached.chart?.retry&&cached.checkAfter>now))return true;
+      if(cached.checkAfter<=now)return true;
+      if(cached.checkAfter)wakeDirections(cached.checkAfter);
+      const [left,right]=w.visible;
+      if(cached.chart?.retry&&cached.checkAfter>now&&left>=cached.requested[0])return false;
+      return cached.requested&&(left<cached.requested[0]||right>cached.requested[1])&&
+        !chartCoverage([cached]).some(([a,b])=>a<=left&&b>=right);
+    };
+    const next=windows.find(needed);
     const oldest=windows.at(-1);
     let warm;
     if(!frozen&&!next&&oldest&&oldest.start-oldest.width>=terminalHistoryStart()&&oldest.width<directionPage){
@@ -1787,6 +1838,7 @@ function createGateCandleChart(mountPoints=null) {
       const count=Array.from(groups.values()).reduce((s,x)=>s+x.length,0);
       const samples=new Set();
       for(const page of available){
+        if(projected){projectionSamples(page,from,until,samples);continue;}
         samples.add(page.sample_seconds??300);
         for(const row of page.rows)if(row.sample_seconds&&row.ts>from&&row.ts<=until)samples.add(row.sample_seconds);
       }
@@ -1801,11 +1853,11 @@ function createGateCandleChart(mountPoints=null) {
     groups.notice=error?directionErrors.get(error.key).text:closedOnly?"该区间只记录了收盘信号":null;
     if(projected){
       const {longs,shorts}=groups.counts;
-      const busy=next?"读取历史信号中…":null;
-      const summary=longs+shorts?"多 "+longs+" · 空 "+shorts:"本段无信号";
+      const busy=next&&!available.length?"读取历史信号中…":null;
+      const summary=longs+shorts?"多 "+longs+" · 空 "+shorts:groups.rangeNote?"":"本段无信号";
       const label=groups.rangeNote==="此区间无信号归档"?groups.rangeNote:
         [summary,groups.rangeNote].filter(Boolean).join(" · ");
-      groups.notice=groups.notice||busy||[overlayId,"校准归档",periods,label].filter(Boolean).join(" · ");
+      groups.notice=groups.notice||busy||[overlayId,available.some(p=>p.chart?.estimated?.some(s=>s.end>from&&s.start<until))||!periods?"历史多空":"校准归档",periods,label].filter(Boolean).join(" · ");
       if(directionState.textContent!==groups.notice)directionState.textContent=groups.notice;
       directionJump.hidden=!(groups.latest>0);
       if(groups.latest>0&&directionJump.dataset.at!==String(groups.latest)){
@@ -1835,7 +1887,7 @@ function createGateCandleChart(mountPoints=null) {
     // On a daily chart, centring a recent archived signal can land past
     // today or beyond the tape and make the target disappear.
     const page=archivedPage(bar);
-    jumpToEnd(page?Math.min(end,(Math.floor(page.coverage[0][1]/frame)-1)*frame):end);
+    jumpToEnd(page?Math.min(end,(Math.floor(page.archive_range[1]/frame)-1)*frame):end);
   }
   function jumpToEnd(end){
     if(end>=bars.at(-1).ts){goLatest();return;}
@@ -1874,6 +1926,7 @@ function createGateCandleChart(mountPoints=null) {
         if(key==="receipts")stopReceiptReads();
         if(key==="pulses")directionMemo=null;
         if(key==="intrabar"||key==="directions")intrabarSeries.stop();
+        if(key==="directions"||key==="candidates")candleCandidates.stop();
         if(key==="directions"){
           stopDirections();directionState.hidden=!options.directions;
           if(options.directions)directionErrors.clear();
@@ -1890,7 +1943,7 @@ function createGateCandleChart(mountPoints=null) {
     parameters.append(field("period","周期",2,60,1),field("deviations","标准差倍数",0.5,6,0.5),field("bandReadings","显示数值"));
     bands.append(field("boll","布林带 BOLL"),parameters);
     main.append(node("h3","","K 线主图"),display,bands);
-    if(!mountPoints){
+    {
       const layers=node("div","tc-history-options");
       directionState=node("small","tc-replay-state");
       directionHint=node("small","tc-replay-state");
@@ -1911,7 +1964,7 @@ function createGateCandleChart(mountPoints=null) {
         stopDirections();directionMemo=null;directionErrors.clear();draw();
       };
       sampleRow.append(sample);
-      layers.append(field("directions","△ / ▽ 历史多空"),field("intrabar","盘中推算多空"),sampleRow,directionState,directionJump,directionHint,
+      layers.append(field("directions","△ / ▽ 历史多空"),field("candidates","K 线候选预览"),field("intrabar","盘中推算多空"),sampleRow,directionState,directionJump,directionHint,
         field("gapReplay","停机逐笔回放"),field("receipts","任务触发与实际成交"));
       main.append(node("h3","","跳转到日期 · 北京时间"),dateRow,node("h3","","交易标记"),layers);
       replayLink=node("a","text-link tc-replay-link","停机信号 · 逐笔回放 ↗");
@@ -2325,6 +2378,33 @@ function createGateCandleChart(mountPoints=null) {
       ranges=ranges.filter(r=>r.end>=first).map(r=>({start:Math.max(first,r.start),end:r.end}));
     }
   }
+  async function readPriorCandles(contract,period,end,count,signal){
+    const name=Object.keys(frames).find(k=>frames[k]===period)||"1m";
+    const query=new URLSearchParams({symbol:contract,interval:name,step:String(period),
+      start:String(end-count*period),end:String(end),before:String(end)});
+    const venue=mountPoints?QuantDesk.venue():rt.exchange||QuantDesk.venue();
+    const response=await candleRequest(query,signal,null);
+    if(!response.ok)return null;
+    const data=await response.json();
+    if(signal.aborted||data.exchange!==venue||data.symbol!==contract||data.interval!==name||
+        data.step!==period||!QuantDesk.matches(data,null)||!Array.isArray(data.bars))return null;
+    return data.bars.slice(-count);
+  }
+  async function fillCandleGap(left,right,signal){
+    if(!active||document.hidden||pinned||!plot||right<=plot.start||left>plot.end)return false;
+    const archive=historicalTape(right);
+    const query=new URLSearchParams({symbol,interval,before:String(right)});
+    const response=await candleRequest(query,signal,archive);
+    if(!response.ok)return false;
+    const data=await response.json();
+    if(signal.aborted||!active||document.hidden||archive!==historicalTape(right))return false;
+    const rows=data.bars?.filter(b=>b.ts>=left&&b.ts<right&&b.ts%frames[interval]===0&&bars[lowerBound(b.ts)]?.ts!==b.ts);
+    if(!rows?.length)return false;
+    // An old response can add missing bars, never replace a newer candle.
+    mergePage({...data,bars:rows,has_more:true},right,archive);
+    candleCandidates.stop();
+    return true;
+  }
   function historyCursor(prefetch=true){
     if(!plot)return null;
     const frame=frames[interval],span=ranges.find(r=>r.end>=plot.end);
@@ -2402,7 +2482,7 @@ function createGateCandleChart(mountPoints=null) {
   }
   function stopReads(){
     clearTimeout(pendingClose);pendingClose=null;retryAt=0;disconnect?.();disconnect=headTick=null;headMode="";
-    stopDirections();
+    stopDirections();candleCandidates.stop();candleRepair.stop();
     intrabarSeries.stop();
     indicatorLayers?.resetData();
     stopReceiptReads();
@@ -2426,7 +2506,7 @@ function createGateCandleChart(mountPoints=null) {
     if(viewEnd===null&&options.directions&&!a1NoTradingHistory(directionProfile)&&canvas.clientHeight>=100&&chartToggle?.getAttribute("aria-expanded")!=="false"){
       const frame=frames[interval],last=Math.floor(candleEnd()/frame)*frame;
       const count=visibleCount??chartDefaultCount(canvas.clientWidth-72,frame,options.confirmed);
-      if(!bars.length||plot&&(!directionPending||directionPending.warming))
+      if(!bars.length&&!directionProfile?.projection||plot&&(!directionPending||directionPending.warming))
         historicalDirections([{ts:plot?.start??last-(count-1)*frame},{ts:plot?.end??last}],frame);
     }
     const controller=new AbortController();
@@ -2582,11 +2662,26 @@ function createGateCandleChart(mountPoints=null) {
     if(fills.length)return details.join("　");
     if(fillIncomplete)return details.join("　");
     if(fillSince===Infinity||signalScope&&signalSince===Infinity)return [...details,"正在读取任务记录…"].join("　");
-    const triggered=markers.some(m=>m.tags.some(t=>!t.historic&&!t.replay&&!t.observation&&!t.pulse&&!t.intrabar));
+    const triggered=markers.some(m=>m.tags.some(t=>!t.historic&&!t.replay&&!t.observation&&!t.pulse&&!t.intrabar&&!t.preview));
     if(live)return [...details,triggered?"已确认 · 核对成交中":null].filter(Boolean).join("　");
     if(options.taskConfirmed&&signalScope)
       return triggered?"任务已确认，待核对成交明细":running?"等待任务采样 · 本区间成交 0":"任务已停止 · 本区间成交 0";
     return !triggered&&signalScope?"本区间暂无任务触发或成交":"本区间暂无任务成交";
+  }
+  function candlePreview(rows,frame){
+    const p=directionProfile;
+    if(!active||document.hidden||pinned||!rows.length||!options.directions||!options.candidates||
+       !p||a1NoTradingHistory(p)||!sourceView?.readDirections||QuantDesk.archive())return null;
+    const contract=chartSignalContract(p),minutes=p.rules?.minutes??p.decision_rules?.minutes;
+    if(contract&&contract!==symbol||minutes&&minutes*60%frame!==0)return null;
+    const first=lowerBound(rows[0].ts),last=first+rows.length;
+    const pages=Array.from(directionPages.values());
+    const time=Math.floor(snapshot?.as_of||Date.now()/1000);
+    const end=rows.at(-1).ts+frame;
+    const forming=last===bars.length&&end>time&&snapshot?.forming&&!snapshot.stale&&Date.now()/1000-time<20;
+    if(!forming&&chartCoverage(pages).some(([a,b])=>a<=rows[0].ts&&b>=end))return null;
+    const visual=candleCandidates.read(directionKey,p,symbol,frame,bars,first,last,time,forming);
+    return chartCandidateGroups(visual,pages,frame);
   }
   function collectMarkers(rows,frame){
     markerDetails=new Map();
@@ -2627,7 +2722,8 @@ function createGateCandleChart(mountPoints=null) {
       if(!taskTimeline)decisions.gaps=liveGaps;
     }
     const taskPulses=options.taskConfirmed&&receipts?new Map([...livePulses,...(decisions?.pulses||[])]):null;
-    const past=!mountPoints&&indicatorHistory?historicalDirections(rows,frame,taskPulses):null;
+    const past=indicatorHistory?historicalDirections(rows,frame,taskPulses):null;
+    const candidates=candlePreview(rows,frame);
     const sampled=taskPulses?chartTriggerGroups(taskPulses.values(),frame):null;
     const additions=decisions?chartTriggerGroups(decisions.adds.values(),frame):null;
     const observedWindows=sampled&&options.intrabar&&!overlayId?
@@ -2635,7 +2731,7 @@ function createGateCandleChart(mountPoints=null) {
     const observed=chartSignalLookup(past?.size?Array.from(triggers.values()).flat().filter(r=>receipts||r.replay):[]);
     const markers=[];
     for(const [index,b] of rows.entries()){
-      const side=signalFrame?utHullChartSide(previewRule,indicatorLayers.valueAt(previewRule.ut,b.ts),
+      const side=signalFrame&&options.directions&&options.candidates&&!directionProfile?.projection&&!past?.has(b.ts)?utHullChartSide(previewRule,indicatorLayers.valueAt(previewRule.ut,b.ts),
         indicatorLayers.valueAt(previewRule.hull,b.ts)):null;
       const records=triggers.get(b.ts)||[];
       const tags=chartSignalTags(receipts?records:records.filter(row=>row.replay),side,b,frame,b.ts===bars.at(-1)?.ts?snapshot:null);
@@ -2684,6 +2780,7 @@ function createGateCandleChart(mountPoints=null) {
         if(tag.projected||tag.confirmed||tag.pulse||!observed({ts:tag.at,timing:"close",side:tag.buy?1:-1,profileId:tag.profileId,version:tag.version},tag.span))
           tags.push(tag);
       }
+      if(!tags.length&&candidates?.has(b.ts))tags.push(candidates.get(b.ts));
       if(!tags.length)continue;
       for(let i=0;i<tags.length;i++){
         const t=tags[i],linked=decisions&&!(t.historic&&overlayId);
@@ -2709,7 +2806,8 @@ function createGateCandleChart(mountPoints=null) {
       showReplay&&recordedSignals&&replayError?"回放读取失败":null,
       receipts&&(fillError?"成交流水暂不可用":fillScope&&fillIncomplete||rows[0]?.ts<fillSince&&fillSince!==Infinity?"更早成交未全部加载":null)
     ].filter(Boolean).join("　");
-    const tail=[replayLabel,
+    const tail=[replayLabel,candidates&&candleCandidates.notice,markers.some(m=>m.preview)?"虚线 · K 线候选":null,
+      markers.some(m=>m.tags.some(t=>t.estimated))?"金点 · "+(past?.estimateLabel||"历史估算"):null,
       signalFrame?"△/▽ 指标预览":markers.some(m=>!m.adding&&(!m.fill||m.signal))?"△ 多 · ▽ 空":null,
       markers.some(m=>m.adding&&(!m.fill||m.signal))?"△+/▽+ 加仓":null,
       previewRule&&!signalFrame?"指标预览见 "+previewRule.minutes+" 分钟图":null,
@@ -2747,6 +2845,7 @@ function createGateCandleChart(mountPoints=null) {
       const nodes=layout.map(marker=>{
         const tag=node("button","tc-trade-marker",marker.text);tag.type="button";
         tag.dataset.side=marker.buy?"buy":"sell";
+        if(marker.tags.some(t=>t.estimated))tag.dataset.estimate="true";
         tag.dataset.kind=marker.fill?"fill":marker.observation||marker.observedPulse?"observation":marker.pulse?"pulse":
           marker.replay?"replay":marker.historic?"historical":marker.preview?"preview":"signal";
         if(marker.adding)tag.dataset.adding="true";
@@ -2854,6 +2953,7 @@ function createGateCandleChart(mountPoints=null) {
     const extra=Math.ceil(inset/step),first=lowerBound(start-extra*frame);
     const visible=bars.slice(first,stop);
     plot={left,right,start,end,count,step,extra,top:plot?.top??0,bottom:h-26};
+    if(active&&!pinned&&!historyRequest&&!QuantDesk.archive())candleRepair.scan(bars,first,stop,frame);
     updateViewTools();
     if(!last){
       if(options.directions&&!a1NoTradingHistory(directionProfile))historicalDirections([{ts:start},{ts:end}],frame);

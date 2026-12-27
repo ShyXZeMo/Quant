@@ -64,7 +64,9 @@ fn permitted(name: &str, grant: &Grant, client: &RequestContext<RoleServer>) -> 
         return false;
     };
     (need != Scope::Confirm
-        || (identity.public_key.is_some() && confirmation::direct_client(client)))
+        || (confirmation::deployment_allows_live()
+            && identity.public_key.is_some()
+            && confirmation::direct_client(client)))
         && grant.scope.permits(need)
         && match audience {
             Audience::Local => false,

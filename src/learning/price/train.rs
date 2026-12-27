@@ -18,8 +18,7 @@ struct Observation {
     y: [f64; TARGETS],
 }
 
-fn observations(prices: &Prices<'_>, cut: i64) -> Result<Vec<Observation>> {
-    let start = cut - LOOKBACK;
+fn observations(prices: &Prices<'_>, start: i64, cut: i64) -> Result<Vec<Observation>> {
     let a = prices.asset;
     let begin = a.partition_point(|b| b[0] <= start as f64);
     let end = a.partition_point(|b| b[0] <= cut as f64);
@@ -106,6 +105,19 @@ fn trees(y: Vec<f64>, order: &[Vec<(f32, usize)>]) -> Vec<Tree> {
 }
 
 pub(crate) fn fit(prices: &Prices<'_>, cut: i64) -> Result<(Ensemble, usize, usize)> {
+    fit_range(prices, cut.saturating_sub(LOOKBACK), cut)
+}
+
+/// Only for an earlier chart estimate. Never skip a gap *inside* the
+/// training sample or reduce the minimum counts of settled labels.
+pub(crate) fn fit_chart(prices: &Prices<'_>, start: i64, cut: i64) -> Result<Ensemble> {
+    ensure!(
+        start % 300 == 0 && (18 * DAY..=LOOKBACK).contains(&cut.saturating_sub(start)),
+        "预览模型连续样本不足"
+    );
+    Ok(fit_range(prices, start, cut)?.0)
+}
+fn fit_range(prices: &Prices<'_>, start: i64, cut: i64) -> Result<(Ensemble, usize, usize)> {
     ensure!(
         cut > LOOKBACK && cut % 300 == 0,
         "生效时间必须对齐 5 分钟收盘"
@@ -117,6 +129,7 @@ pub(crate) fn fit(prices: &Prices<'_>, cut: i64) -> Result<(Ensemble, usize, usi
             minute: &[],
             ..*prices
         },
+        start,
         cut,
     )?;
     let threshold = cut - CALIBRATION;
@@ -238,6 +251,17 @@ mod tests {
                 cut,
             )
         };
+        let with_gap = &data[8 * DAY as usize / 300..];
+        let chart = Prices {
+            asset: with_gap,
+            reference: with_gap,
+            spot: with_gap,
+            minute: &[],
+        };
+        assert!(fit_model(with_gap).is_err());
+        assert!(fit_chart(&chart, cut - 17 * DAY, cut).is_err());
+        let projected = fit_chart(&chart, cut - 18 * DAY, cut)?;
+        assert!(projected.fit_last < (cut - CALIBRATION) as f64 && projected.cal_end < cut as f64);
         let (m, n, k) = fit_model(&data)?;
         assert!(m.fit_last < (cut - CALIBRATION) as f64 && m.cal_end < cut as f64);
         assert!(n > k && m.trees.iter().any(|group| group.len() > 1));

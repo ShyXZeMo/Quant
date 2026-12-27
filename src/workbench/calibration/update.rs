@@ -36,6 +36,7 @@ use uuid::Uuid;
 pub(crate) mod directions;
 pub(crate) mod online;
 mod repair;
+mod viewport;
 const BUCKET: i64 = 300;
 const STATE_LIMIT: u64 = 256 * 1024 * 1024;
 #[derive(Serialize, Deserialize)]
@@ -134,27 +135,30 @@ fn persist(dir: &Path, key: &str, state: &State, old: Option<&Head>) -> Result<H
     Ok(head)
 }
 impl State {
+    fn restore(dir: &Path, prev: &Head, start: i64) -> Result<Self> {
+        let bytes = home::read(&dir.join(format!("{}.gz", prev.digest)), STATE_LIMIT)?;
+        ensure!(dataset::hash(&bytes) == prev.digest, "最新校准断点校验失败");
+        let mut json = Vec::new();
+        GzDecoder::new(&bytes[..])
+            .take(STATE_LIMIT + 1)
+            .read_to_end(&mut json)?;
+        ensure!(json.len() as u64 <= STATE_LIMIT, "增量断点超出限制");
+        let mut state: State = decode(&json)?;
+        // Older versions retained only the most recent raw pulse.
+        // Never claim that missing history as verified coverage.
+        state.history = prev
+            .history
+            .clone()
+            .unwrap_or_else(|| directions::History::new(prev.at));
+        ensure!(
+            state.cursor.last == prev.at && prev.at >= start,
+            "增量校准边界无效"
+        );
+        Ok(state)
+    }
     fn load(dir: &Path, base: &Stamp, previous: Option<&Head>) -> Result<Self> {
         if let Some(prev) = previous {
-            let bytes = home::read(&dir.join(format!("{}.gz", prev.digest)), STATE_LIMIT)?;
-            ensure!(dataset::hash(&bytes) == prev.digest, "最新校准断点校验失败");
-            let mut json = Vec::new();
-            GzDecoder::new(&bytes[..])
-                .take(STATE_LIMIT + 1)
-                .read_to_end(&mut json)?;
-            ensure!(json.len() as u64 <= STATE_LIMIT, "增量断点超出限制");
-            let mut state: State = decode(&json)?;
-            // Older versions retained only the most recent raw pulse.
-            // Never claim that missing history as verified coverage.
-            state.history = prev
-                .history
-                .clone()
-                .unwrap_or_else(|| directions::History::new(prev.at));
-            ensure!(
-                state.cursor.last == prev.at && prev.at >= base.source.until,
-                "增量校准边界无效"
-            );
-            return Ok(state);
+            return Self::restore(dir, prev, base.source.until);
         }
         let buf = home::read(&dir.join("state.json"), STATE_LIMIT)?;
         ensure!(dataset::hash(&buf) == base.state, "校准断点指纹不一致");
@@ -542,6 +546,7 @@ pub(crate) async fn worker(db: Store) {
     tokio::join!(
         refresh_worker(&db),
         repair::worker(&db),
+        viewport::worker(&db),
         super::provision::worker(&db)
     );
 }

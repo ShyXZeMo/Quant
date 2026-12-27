@@ -57,7 +57,7 @@ const QuantLaunch=(()=>{
     else if(!model.runnerOnline)issues.push("执行端离线，暂时无法启动任务。");
     if(!local()){
       if(!window.isSecureContext)issues.push("交易所任务请在本机或 HTTPS 工作台启动。");
-      else if(real()&&model.runnerOnline&&!model.disabled&&!model.ownerConfirmation)issues.push("当前服务禁止实盘授权，请检查部署开关。");
+
       if(!r&&QuantBasis.profile()?.rules?.events)issues.push(strategyHint(QuantBasis.profile()));
       if(!direct()&&(r?.source??QuantDesk.selected())!=="public")issues.push("请切换到公开行情，选择或生成公开行情回测。");
     }
@@ -102,7 +102,7 @@ const QuantLaunch=(()=>{
     get("count").textContent="已选 "+n+" / "+targets.length;
     if(instant()&&direct()&&!sending)send.textContent=targets[0]?.a.provisional?"创建模拟账户并启动":"启动模拟";
     if(n>16)issues.push("单批最多选择 16 个账户。");
-    send.disabled=sending||reading||!detail||!n||issues.length>0||!!ready&&!ack.checked;
+    send.disabled=sending||reading||!detail||!n||issues.length>0||!!ready&&!ack.checked||real()&&!model.ownerConfirmation;
     if(issues.length)feedback.textContent=issues.join(" ");
     else if(!sending&&!ready&&detail&&!n)feedback.textContent="请选择账户";
   }
@@ -239,12 +239,44 @@ const QuantLaunch=(()=>{
     send.disabled=true;
     return true;
   }
+  function sitePolicy(){
+    const locked=real()&&!model.ownerConfirmation&&model.runnerOnline&&!model.disabled;
+    const box=get("access");
+    box.hidden=!locked;
+    policy.hidden=!real();
+    if(!real())return;
+    const allowed=model.ownerConfirmation&&model.runnerOnline&&!model.disabled;
+    policy.dataset.enabled=String(allowed);
+    policy.replaceChildren(QuantVisual.icon("verified"),document.createTextNode(allowed?"所有者确认":"实盘锁定"));
+    if(!locked)return;
+    const [title,help]={
+      runner_disabled:["执行端已关闭实盘","请由部署管理员检查执行端的 QUANTXZEMO_ENABLE_LIVE 设置。"],
+      web_disabled:["本站已关闭实盘","需要部署管理员在服务器启用 QUANTXZEMO_ENABLE_LIVE。无需重新绑定 API。"],
+      read_only:["共享工作区只读","请切回本人工作区管理账户。"],
+    }[model.liveAccess]||["本站未开放实盘","请联系部署管理员检查网页和执行端的实盘设置。"];
+    get("access-title").textContent=title;
+    get("access-detail").textContent=help;
+  }
+  async function checkAccess(){
+    const button=get("access-refresh");
+    if(sending||button.disabled||!modal.open||!real())return;
+    const current=model,user=state.user?.id;
+    button.disabled=true;
+    try{
+      const info=await QuantDesk.read("runners");
+      if(current!==model||!modal.open||!real()||leavingWorkspace||state.readOnly||user!==state.user?.id)return;
+      Object.assign(model,{accounts:info.accounts,runnerOnline:info.runner_online,ownerConfirmation:info.owner_confirmation,
+        liveAccess:info.live_access,disabled:info.disabled});
+      await lookup(true);
+    }catch(error){
+      if(current===model&&modal.open&&real())get("access-detail").textContent="读取服务状态失败，请重试。";
+    }finally{button.disabled=false;}
+  }
   function render(){
     clear();host.replaceChildren();targets=[];
     modal.dataset.mode=mode.value;
     const r=record(),p=detail?.result;
-    policy.hidden=!real();
-    if(real())policy.replaceChildren(QuantVisual.icon("verified"),document.createTextNode(model.ownerConfirmation?"所有者确认":"实盘锁定"));
+    sitePolicy();
     const allowed=!direct()&&!resume()&&local()&&["public","sample"].includes(r?.source);
     if(!allowed)follow.value=local()&&!direct()&&!resume()?"fixed":"follow";
     follow.options[1].textContent=local()&&!direct()&&!resume()?"回放后跟随新行情":"从启动时刻跟随新行情";
@@ -318,7 +350,7 @@ const QuantLaunch=(()=>{
     const view=QuantRun.view(profileId),profile=view.profiles.find(p=>p.id===profileId);
     if(!profile)throw Error("当前策略仅可查阅，不能分配交易账户。");
     model={...view,profile,symbol,accounts:latest.accounts,reports:latest.reports,directRuns:latest.direct_runs||[],tasks:latest.tasks,
-      runnerOnline:latest.runner_online,ownerConfirmation:latest.owner_confirmation,disabled:latest.disabled};
+      runnerOnline:latest.runner_online,ownerConfirmation:latest.owner_confirmation,liveAccess:latest.live_access,disabled:latest.disabled};
     show(null,null,environment);
   }
   function show(id,jobId,environment){
@@ -383,6 +415,7 @@ const QuantLaunch=(()=>{
     }
   }
   async function prepare(){
+    if(real()&&!model.ownerConfirmation)return;
     const id=++token;
     const list=chosen();
     lock(true);feedback.textContent="正在为 "+list.length+" 户核对策略快照和行情…";
@@ -477,6 +510,7 @@ const QuantLaunch=(()=>{
     return {job_id:t.job_id,account_id:t.account_id,revision:t.revision,follow:follow.value==="follow",position_change:t.position_change};
   }
   async function start(){
+    if(real()&&!model.ownerConfirmation)return;
     const id=++token;
     lock(true);
     try{
@@ -548,6 +582,7 @@ const QuantLaunch=(()=>{
   modal.addEventListener("cancel",e=>{if(sending&&ready)e.preventDefault();});
   modal.addEventListener("close",()=>{++token;QuantPosition.cancel();clear();lock(false);void QuantRun.refresh();});
   get("reload").onclick=lookup;
+  get("access-refresh").onclick=checkAccess;
   get("create").onclick=createReport;mode.onchange=()=>direct()?lookup():render();
   form.oninput=e=>{
     if(e.target!==ack)clear();

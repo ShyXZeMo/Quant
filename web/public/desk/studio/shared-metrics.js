@@ -273,6 +273,24 @@ function resetIndicatorPreview(){
   $("indicator-chart-preview").hidden=true;
   txt("indicator-library-message","");
 }
+// Preview the draft formulas without updating the saved strategy. The
+// chart subset can omit dependencies still needed by the decision rules.
+function previewIndicatorProfile(profile,defs){
+  const target=profile?.rules??profile;
+  const library=target?.indicator_library;
+  if(!library?.length)return profile;
+  const current=new Map(defs.map(def=>[def.id.toLowerCase(),def]));
+  const changed=library.some(def=>{
+    const edit=current.get(def.id.toLowerCase());
+    return edit&&edit.expression!==def.expression;
+  });
+  if(!changed)return profile;
+  const ids=new Set(library.map(def=>def.id.toLowerCase()));
+  const updated=library.map(def=>current.get(def.id.toLowerCase())??def);
+  const deps=indicatorSubset(defs,ids).filter(def=>!ids.has(def.id.toLowerCase()));
+  const next={...target,indicator_library:[...updated,...deps]};
+  return profile.rules?{...profile,rules:next}:next;
+}
 async function drawIndicatorPreview(report,interval){
   clearTimeout(indicatorPreviewTimer);indicatorPreviewRequested=true;
   const version=++indicatorPreviewVersion;
@@ -301,7 +319,8 @@ async function drawIndicatorPreview(report,interval){
   txt("indicator-library-message","正在按当前公式绘图…");
   try{
     if(subset.length>24)throw new Error("每张图最多预览 24 个输出，请检查所选因子及其依赖。");
-    await window.previewIndicatorChart({host,symbol,indicator_library:subset,interval,profile:state.draft});
+    const profile=previewIndicatorProfile(state.draft,defs);
+    await window.previewIndicatorChart({host,symbol,indicator_library:subset,interval,profile});
     if(version===indicatorPreviewVersion)txt("indicator-library-message","");
   }catch(error){
     if(version===indicatorPreviewVersion&&error.name!=="AbortError")

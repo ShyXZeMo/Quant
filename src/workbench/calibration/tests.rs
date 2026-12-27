@@ -11,7 +11,7 @@ use std::{fs, path::Path};
 pub(super) const T: i64 = 1_704_067_200;
 pub(super) const END: i64 = T + 10800;
 
-pub(super) fn profile() -> Value {
+pub(crate) fn profile() -> Value {
     let mut exec =
         serde_json::from_str::<Value>(include_str!("../../../tests/fixtures/calibrated.json"))
             .unwrap()["execution_modules"]

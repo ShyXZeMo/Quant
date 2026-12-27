@@ -11,10 +11,10 @@ const QuantRun=(()=>{
   let timer,requested=false;
   const active=t=>["running","starting"].includes(t?.state);
   const own=()=>m.directRuns.find(r=>r.id===m.id)||m.reports.find(r=>r.id===m.id);
-  const catalogProfiles=preferred=>QuantDesk.uniqueProfiles([...(state.profiles?.factor_profiles||[]),...(state.profiles?.profiles||[]),...(state.profiles?.managed_profiles||[])].filter(p=>(!p.projection||state.profiles?.component_status?.[p.id]?.realtime)&&!p.execution_modules?.calibrated&&!state.profiles?.archive_only?.includes(p.id)&&(p.execution_modules?p.execution_modules.context:p.rules||p.score_only)),state.profiles?.equivalent_profiles,preferred||own()?.profile_id||m.profileId||state.profiles?.active?.id);
+  const catalogProfiles=(preferred,chart=false)=>QuantDesk.uniqueProfiles([...(state.profiles?.factor_profiles||[]),...(state.profiles?.profiles||[]),...(state.profiles?.managed_profiles||[])].filter(p=>(chart||!p.projection||state.profiles?.component_status?.[p.id]?.realtime)&&!p.execution_modules?.calibrated&&!state.profiles?.archive_only?.includes(p.id)&&(p.execution_modules?p.execution_modules.context:p.rules||p.score_only)),state.profiles?.equivalent_profiles,preferred||own()?.profile_id||m.profileId||state.profiles?.active?.id);
   const profile=()=>m.job?.profile||catalogProfiles().find(p=>p.id===(own()?.profile_id||m.profileId))||state.profiles?.active||catalogProfiles()[0];
   const symbol=()=>m.job?.symbol||own()?.symbol||profile()?.projection?.context?.contract||profile()?.rules?.contract||state.profiles?.paper_symbol||state.symbol;
-  const context=preferred=>({...m,account:m.accounts.find(a=>a.id===m.task?.account_id),active:active(m.task),record:own(),profile:profile(),symbol:symbol(),profiles:catalogProfiles(preferred)});
+  const context=preferred=>({...m,account:m.accounts.find(a=>a.id===m.task?.account_id),active:active(m.task),record:own(),profile:profile(),symbol:symbol(),profiles:catalogProfiles(preferred),chartProfiles:catalogProfiles(preferred,true)});
   const error=(message="")=>txt("terminal-account-error",message);
   function reset(id,profileId,taskId=null){
     m.taskId=taskId;
@@ -76,7 +76,7 @@ const QuantRun=(()=>{
       if(m.taskId)query.set("task_id",m.taskId);
       const listed=await QuantDesk.read("runners?"+query);
       if(token!==m.selection)return;
-      Object.assign(m,{tasks:listed.tasks,accounts:listed.accounts,ownerConfirmation:listed.owner_confirmation,runnerOnline:listed.runner_online,reports:listed.reports,directRuns:listed.direct_runs||[],disabled:listed.disabled});
+      Object.assign(m,{tasks:listed.tasks,accounts:listed.accounts,ownerConfirmation:listed.owner_confirmation,liveAccess:listed.live_access,runnerOnline:listed.runner_online,reports:listed.reports,directRuns:listed.direct_runs||[],disabled:listed.disabled});
       QuantVerification.onEntry(m.accounts);
       if(!own()&&!listed.selected_task){
         const last=!m.profileId&&m.tasks.find(t=>t.account_id===QuantAccounts.current());

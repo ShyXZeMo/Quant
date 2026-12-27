@@ -91,7 +91,7 @@ impl Sampler {
     }
     /// A forming candle is cumulative. Never append it permanently to the
     /// confirmed prefix, even when a signal fires and consumes the first gate.
-    pub(super) fn preview(&mut self, plan: &Plan, bar: Bar, equity: f64) -> Option<i8> {
+    pub(crate) fn preview(&mut self, plan: &Plan, bar: Bar, equity: f64) -> Option<i8> {
         let prior = self.partial;
         let signal = self.read(plan, bar, equity, false, true);
         self.partial = prior;

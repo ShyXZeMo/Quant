@@ -66,6 +66,31 @@ async fn archive(
     to: i64,
     monthly: bool,
 ) -> Result<Vec<Bar>> {
+    gate_file(inst, step, from, to, monthly, false).await
+}
+
+pub(super) async fn spot_day(inst: &Instrument, from: i64, to: i64) -> Result<Vec<Bar>> {
+    ensure!(
+        inst.exchange == "gate"
+            && quotes::symbol_ok(&inst.symbol)
+            && from >= 1_514_764_800
+            && from < to
+            && from % 300 == 0
+            && to % 300 == 0
+            && from / 86400 == (to - 1) / 86400,
+        "现货归档日期错误"
+    );
+    gate_file(inst, 300, from, to, false, true).await
+}
+
+async fn gate_file(
+    inst: &Instrument,
+    step: u32,
+    from: i64,
+    to: i64,
+    monthly: bool,
+    spot: bool,
+) -> Result<Vec<Bar>> {
     let folder = match step {
         10 => "10s",
         60 => "1m",
@@ -75,14 +100,15 @@ async fn archive(
     let stamp = date(from)?;
     let month = stamp.format("%Y%m");
     let day = stamp.format(if monthly { "%Y%m" } else { "%Y%m%d" });
+    let business = if spot { "spot" } else { "futures_usdt" };
     let url = format!(
-        "https://download.gatedata.org/futures_usdt/candlesticks_{folder}/{month}/{}-{day}.csv.gz",
+        "https://download.gatedata.org/{business}/candlesticks_{folder}/{month}/{}-{day}.csv.gz",
         inst.symbol
     );
     let bytes = quotes::fetch(url, 3600)
         .await
         .with_context(|| format!("读取 {} 的 {day} 公开归档失败", inst.symbol))?;
-    let unit = inst.contract_size;
+    let unit = if spot { 1. } else { inst.contract_size };
     tokio::task::spawn_blocking(move || decode(&bytes, unit, step, from, to)).await?
 }
 

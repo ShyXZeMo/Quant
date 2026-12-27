@@ -17,7 +17,7 @@ pub(super) async fn list(
 ) -> Api<Json<Value>> {
     let runner = crate::workbench::supervisor::status(&db).await?;
     Ok(Json(
-        json!({"accounts":accounts::list(&db,&a).await?,"live_enabled":runner.live,"owner_confirmation":runner.owner_confirmation && a.can_write(),"runner_online":runner.online}),
+        json!({"accounts":accounts::list(&db,&a).await?,"live_enabled":runner.live && a.can_write(),"live_access":runner.live_access(a.can_write()),"owner_confirmation":runner.owner_confirmation && a.can_write(),"runner_online":runner.online}),
     ))
 }
 pub(super) fn secure(headers: &HeaderMap) -> anyhow::Result<()> {

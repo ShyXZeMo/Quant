@@ -4,6 +4,12 @@
 
 [下载稳定版](https://github.com/ShyXZeMo/Quant/releases/latest) · [工作台](docs/workbench.md) · [安装与备份](docs/operations.md) · [软件更新](docs/updates.md) · [MCP 服务](docs/mcp-setup.md)
 
+## 0.3.29
+
+- 交易运行和指标预览的 K 线可以直接显示历史多空。虚线表示当前 K 线候选，金点表示历史估算。校准记录到达后自动更新。[信号与图例](docs/workbench.md#历史多空与成交)
+- 打开图表可自动补算已保存策略的缺口。后台按市场和策略版本保存进度，重新打开图表或重启服务后可以续算。模型生成前的历史预览只使用当时可用的公开样本。
+- 启动窗口区分站点限制、执行端限制和账户权限。部署调整后可以刷新状态，保留本次参数。[实盘授权](docs/operations.md#实盘授权)
+
 ## 0.3.28
 
 - 直接从注册页填写邀请码。管理员在「账号设置 → 邀请码」分配普通或管理权限、限制名额和有效期、撤销未用邀请。[部署与邀请](docs/operations.md#注册和邀请)
@@ -131,7 +137,7 @@ cargo run --locked -- --data ./local/data web
 
 - 在 Windows 的开发环境运行 `powershell -File tools/build-windows.ps1`，或在 Linux 运行 `sh tools/build-linux.sh`。
 - 已构建时可执行 `python tools/notices.py` 和 `python tools/package.py windows` 或 `python tools/package.py linux`。运行 `python tools/package.py source` 可单独打包源码。打包工具只拷贝发布清单的资源。
-- 验证解压后的安装包可用 `python tools/smoke.py dist/QuantXZeMo-Windows-x64-v0.3.28`，Linux 换成对应目录。
+- 验证解压后的安装包可用 `python tools/smoke.py dist/QuantXZeMo-Windows-x64-v0.3.29`，Linux 换成对应目录。
 - [代码分层与扩展](docs/architecture.md) 说明从哪里添加函数、行情或新执行能力。依赖信息和随附声明见 `THIRD_PARTY_NOTICES.txt`。
 
 ### 兼容范围

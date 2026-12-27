@@ -2,6 +2,7 @@
 mod accounts;
 mod agent;
 mod calibrated;
+mod candidates;
 mod catalog;
 mod follow;
 mod market;
@@ -46,6 +47,7 @@ pub(super) fn routes() -> Router<Store> {
         .route("/jobs/cancel", post(research::cancel))
         .route("/jobs/delete", post(research::remove))
         .route("/terminal/signals", post(signals::signals))
+        .route("/terminal/candidates", post(candidates::markers))
         .route("/terminal/preview", post(signals::preview))
         .route("/symbols", get(market::symbols))
         .route("/range", post(research::range))

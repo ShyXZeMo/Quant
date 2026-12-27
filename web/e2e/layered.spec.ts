@@ -7,13 +7,12 @@ import { cpSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs'
 
 startWorkspace()
 
-function source(home: string) {
+function source(home: string, refresh = true, start = 1704067200) {
   const folder = join(home, 'datasets', 'Synthetic')
   mkdirSync(folder, { recursive: true })
   mkdirSync(join(home, 'profiles'), { recursive: true })
   const files: Record<string, string> = {}
-  const start = 1704067200,
-    until = start + 10800
+  const until = start + 10800
   const part = (key: string, bytes: Buffer) => {
     writeFileSync(join(folder, key), bytes)
     files[key] = createHash('sha256').update(bytes).digest('hex')
@@ -41,7 +40,7 @@ function source(home: string) {
       until,
       files,
       models: [],
-      refresh: { trade_volume: 0.01, source_volume: 1 },
+      refresh: refresh ? { trade_volume: 0.01, source_volume: 1 } : undefined,
     }),
   )
   const other = join(home, 'datasets', 'Second')
@@ -825,8 +824,17 @@ test('校准策略能定位多年前的历史多空，账本没有下单也能�
   await page.route('**/api/desk/**', async (route) => {
     const req = route.request(),
       url = new URL(req.url())
-    if (req.headers()['x-quant-tape'] !== 'public' || url.pathname.endsWith('/terminal/signals'))
+    if (req.headers()['x-quant-tape'] !== 'public') return route.continue()
+    if (url.pathname.endsWith('/terminal/signals')) {
+      const input = req.postDataJSON()
+      // Exercise the archive-only reader for this fixture. It deliberately
+      // has no venue observations after January 2024.
+      if (input.visible && (input.start > 1704078000 || input.profile.id !== 'Synthetic-Flow')) {
+        delete input.visible
+        return route.continue({ postData: JSON.stringify(input) })
+      }
       return route.continue()
+    }
     if (url.pathname.endsWith('/terminal/candles')) {
       const interval = url.searchParams.get('interval') || '5m'
       const step = (
@@ -922,4 +930,138 @@ test('校准策略能定位多年前的历史多空，账本没有下单也能�
   await expect(marker.first()).toBeVisible()
   await expect(chart.locator('[data-kind=fill]')).toHaveCount(0)
   expect(errors).toEqual([])
+})
+
+test('预览 K 线冷启动自动生成历史多空，补内部缺口并在后台完成后替换候选', async ({ page }) => {
+  const errors: string[] = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  await connect(page)
+  const { workspace } = await (await page.request.get(base + '/api/me')).json()
+  const end = Math.floor((Date.now() / 1000 - 20) / 300) * 300
+  source(learningRoot(workspace), false, end - 10800)
+  const fixture = join(learningRoot(workspace), 'profiles', 'Synthetic-Flow.json')
+  const profile = JSON.parse(readFileSync(fixture, 'utf8'))
+  profile.rules.warmup = 310
+  writeFileSync(fixture, JSON.stringify(profile))
+  let warmed = false
+  await page.evaluate((id) => localStorage.setItem('qx.tape.' + id, 'public'), workspace)
+  const missing = end - 6 * 300
+  let repairs = 0,
+    raw = 0
+  const reads: Array<[number, number]> = []
+  await page.route('**/api/desk/**', async (route) => {
+    const req = route.request(),
+      url = new URL(req.url())
+    if (req.headers()['x-quant-tape'] !== 'public') return route.continue()
+    if (url.pathname.endsWith('/terminal/candles')) {
+      const interval = url.searchParams.get('interval') || '5m'
+      const step = (
+        { '1m': 60, '5m': 300, '15m': 900, '30m': 1800, '1h': 3600, '4h': 14400, '1d': 86400 } as Record<
+          string,
+          number
+        >
+      )[interval]
+      const before = Number(url.searchParams.get('before'))
+      const through = before || Math.floor(end / step) * step
+      if (before === missing + 300) repairs++
+      // Limit ordinary chart pagination to one page. The strategy's
+      // invisible warm-up must then be requested at its own resolution.
+      const empty = before > 0 && before <= end - 360 * step && !url.searchParams.has('start')
+      const bars = Array.from({ length: empty ? 0 : 360 }, (_, i) => ({
+        ts: through - (360 - i) * step,
+        open: 100,
+        high: 101,
+        low: 99,
+        close: 100.2,
+        volume: 1,
+      })).filter((b) => !!before || b.ts !== missing)
+      return route.fulfill({
+        json: {
+          symbol: 'ETH_USDT',
+          interval,
+          step,
+          source: 'public',
+          network: 'mainnet',
+          exchange: 'gate',
+          bars,
+          has_more: !empty,
+          forming: false,
+          stale: false,
+          as_of: end,
+        },
+      })
+    }
+    if (url.pathname.endsWith('/terminal/signals') || url.pathname.endsWith('/terminal/candidates')) {
+      const body = req.postDataJSON()
+      if (body.profile.id === 'Synthetic-Flow') {
+        if (body.visible) reads.push(body.visible)
+        else if (body.bars) {
+          raw++
+          const prior = body.warmup
+          if (prior?.length === 310 && prior.at(-1).ts + 300 === body.bars[0].ts) warmed = true
+        }
+        return route.continue()
+      }
+    }
+    if (url.pathname.includes('/terminal/') || url.pathname.endsWith('/symbols'))
+      return route.continue({ headers: { ...req.headers(), 'x-quant-tape': 'sample' } })
+    return route.continue()
+  })
+  await page.goto(base + '/#run')
+  const chart = page.locator('#terminal-chart')
+  await page.locator('.tc-frames [data-frame="5m"]:visible').first().click()
+  await page.getByRole('button', { name: 'K 线设置', exact: true }).click()
+  await page.locator('#tc-strategy-source').selectOption('Synthetic-Flow')
+  await page.keyboard.press('Escape')
+  await expect.poll(() => repairs).toBe(1)
+  const confirmed = chart.locator('.tc-trade-marker[aria-label*="校准归档"]')
+  await expect(confirmed.first()).toBeVisible({ timeout: 18000 })
+  expect(reads.length).toBeGreaterThanOrEqual(2)
+  expect(reads.some(([a, b]) => a < end && b >= end)).toBe(true)
+  expect(raw).toBeGreaterThan(0)
+  expect(warmed).toBe(true)
+  const candidates = chart.locator('.tc-trade-marker[data-kind="preview"]')
+  await expect(candidates.first()).toBeVisible()
+  await expect(candidates.first()).toHaveAttribute('aria-label', /K 线预览多.*非实际成交/s)
+  await expect(candidates.first()).toHaveCSS('background-image', /repeating-linear-gradient/)
+  await expect(confirmed.first()).toHaveAttribute('aria-label', /非实际成交/)
+  await expect(chart.locator('[data-kind="fill"]')).toHaveCount(0)
+  await shot(page, 'cold-chart-directions')
+  await page.getByRole('button', { name: 'K 线设置', exact: true }).click()
+  await page.getByRole('switch', { name: 'K 线候选预览' }).uncheck()
+  await expect(candidates).toHaveCount(0)
+  await expect(confirmed.first()).toBeAttached()
+  await page.getByRole('switch', { name: /历史多空/ }).uncheck()
+  await expect(confirmed).toHaveCount(0)
+  expect(repairs).toBe(1)
+  expect(errors).toEqual([])
+})
+
+declare function projectionSamples(page: unknown, start: number, end: number, samples: Set<number>): void
+
+test('历史多空图例只统计可见区间实际采用的行情精度', async ({ page }) => {
+  await page.goto(base)
+  const periods = await page.evaluate(() => {
+    const profile = {
+      sample_seconds: 10,
+      coverage: [
+        [600, 1200],
+        [1200, 1800],
+      ],
+      replayed: [{ start: 1200, end: 1800, seconds: 60 }],
+      chart: { estimated: [{ start: 1800, end: 2400, seconds: 300 }] },
+    }
+    return [
+      [0, 600],
+      [600, 1200],
+      [1200, 1800],
+      [1800, 2400],
+      [1190, 1810],
+    ].map(([a, b]) => {
+      const samples = new Set<number>()
+      projectionSamples(profile, a, b, samples)
+      return [...samples].sort((x, y) => x - y)
+    })
+  })
+  expect(periods).toEqual([[], [10], [60], [300], [10, 60, 300]])
 })

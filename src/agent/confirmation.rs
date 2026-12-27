@@ -68,7 +68,23 @@ pub(super) fn direct_client(client: &RequestContext<RoleServer>) -> bool {
         .is_some_and(|h| h.as_bytes() == b"direct-v1")
 }
 
+// Deployment policy can reduce a binding's access. It can never upgrade
+// an unsigned client, a read-only grant or a shared workspace.
+pub(super) fn deployment_allows_live() -> bool {
+    match std::env::var("QUANTXZEMO_AGENT_LIVE") {
+        Err(std::env::VarError::NotPresent) => true,
+        Ok(value) => value == "1",
+        _ => false,
+    }
+}
+
 pub(super) fn enabled(ctx: &Context<'_>) -> bool {
+    deployment_allows_live() && bound(ctx)
+}
+
+// Existing clients use this as proof of a signed pairing. Temporarily
+// disabling live tools must not cause them to revoke a valid binding.
+pub(super) fn bound(ctx: &Context<'_>) -> bool {
     ctx.grant.scope == Scope::Confirm
         && !ctx.grant.remote.shared(ctx.grant)
         && ctx.grant.remote.public_key.is_some()
