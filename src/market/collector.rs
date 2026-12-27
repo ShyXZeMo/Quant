@@ -18,7 +18,9 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+mod archives;
 mod throttle;
+pub(crate) use archives::{archive_length, gate_archive};
 pub(crate) use throttle::Throttled;
 
 const HOT_ROWS: usize = 8192;
@@ -159,11 +161,11 @@ pub(crate) async fn spot_deals(symbol: &str, month: &str) -> Result<reqwest::Res
 
 /// Streaming archive response. Restrict this longer read budget to the
 /// fixed public USD-M archive origin. No credentials or redirects.
-pub(crate) async fn aggregate_day(url: &str, offset: u64) -> Result<reqwest::Response> {
+pub(crate) async fn trade_day(url: &str, offset: u64) -> Result<reqwest::Response> {
     const HOST: &str = "data.binance.vision";
     ensure!(
-        url.starts_with("https://data.binance.vision/data/futures/um/daily/aggTrades/"),
-        "不支持的公开聚合成交归档"
+        url.starts_with("https://data.binance.vision/data/futures/um/daily/trades/"),
+        "不支持的公开逐笔成交归档"
     );
     throttle::check(HOST)?;
     let client = Client::builder()
@@ -206,9 +208,7 @@ pub(crate) async fn get(client: &Client, url: &str) -> Result<Vec<u8>> {
     while let Some(part) = response.chunk().await? {
         ensure!(
             bytes.len() + part.len()
-                <= if url.starts_with("https://download.gatedata.org/")
-                    || url == "https://fapi.binance.com/fapi/v1/exchangeInfo"
-                {
+                <= if url == "https://fapi.binance.com/fapi/v1/exchangeInfo" {
                     8 * 1024 * 1024
                 } else {
                     2 * 1024 * 1024

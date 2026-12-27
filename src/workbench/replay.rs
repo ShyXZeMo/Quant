@@ -544,6 +544,11 @@ impl Research {
         Ok(first.max(earliest))
     }
 
+    pub(super) fn uses_public_history(&self) -> bool {
+        self.source == "public"
+            || (self.source.starts_with("derived-") && self.signal_source.is_some())
+    }
+
     pub fn key(&self) -> Result<String> {
         let base = (
             &self.exchange,
@@ -558,7 +563,7 @@ impl Research {
         // The same exchange may be a frozen local archive or a public feed.
         // Preserve historical keys for requests that predate both overrides.
         let requested = self.playback.map(|p| p.requested_seconds);
-        if self.signal_source.is_some()
+        let key = if self.signal_source.is_some()
             || self.runtime.is_some()
             || requested.is_some_and(|s| s != self.sample_seconds)
         {
@@ -571,7 +576,19 @@ impl Research {
             ))
         } else {
             fingerprint(&base)
+        }?;
+        // Rotate only public inputs. Explicit local snapshots and historical
+        // reports remain usable with their original provenance.
+        if self.uses_public_history() {
+            return super::history::public_key(
+                key,
+                &self.exchange,
+                self.sample_seconds,
+                self.from,
+                self.until,
+            );
         }
+        Ok(key)
     }
 
     /// Launch metadata only. The regular bar engine still rejects frozen
@@ -845,8 +862,8 @@ impl Research {
         plan: &Plan,
     ) -> Result<Option<(crate::domain::Instrument, Dataset)>> {
         let shape = self.input_shape(source, plan)?;
-        let rows: Vec<(String, String)> = sqlx::query_as(
-            "SELECT d.job_id,d.metadata FROM desk_runs d
+        let rows: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT d.job_id,d.metadata,d.request_key FROM desk_runs d
             JOIN jobs j ON j.id=d.job_id AND j.workspace=d.workspace
             LEFT JOIN desk_market_jobs m ON m.job_id=j.id
             WHERE d.workspace=? AND d.source=? AND d.hidden=0 AND m.phase IS NULL
@@ -866,8 +883,11 @@ impl Research {
         .bind(self.until)
         .fetch_all(&db.app)
         .await?;
-        for (id, raw) in rows {
+        for (id, raw, stored_key) in rows {
             let prior = super::report::decode(&raw)?;
+            if matches!(source, Source::Public) && prior.key()? != stored_key {
+                continue;
+            }
             let Ok((p, _)) = prior.compile() else {
                 continue;
             };
@@ -875,6 +895,11 @@ impl Research {
                 continue;
             }
             let old = db.job_snapshot(a, &id).await?;
+            if matches!(source, Source::Public)
+                && old.data.replacements.iter().any(|r| r.legacy_aggregation())
+            {
+                continue;
+            }
             ensure!(
                 old.instrument.exchange == self.exchange
                     && old.instrument.symbol == self.symbol
@@ -889,8 +914,15 @@ impl Research {
     }
 
     pub(super) async fn submit_prepared(self, db: &Store, a: &Access, job: Job) -> Result<String> {
+        let key = self.key()?;
         let record = RunRecord {
-            key: self.key()?,
+            key: if self.uses_public_history()
+                && job.data.replacements.iter().any(|r| r.legacy_aggregation())
+            {
+                fingerprint(&("legacy-aggregation", key))?
+            } else {
+                key
+            },
             source: self.source.clone(),
             metadata: serde_json::to_string(&self)?,
         };
@@ -953,6 +985,13 @@ mod tests {
         run.signal_source = Some(SignalSource::Strategy);
         assert_eq!(run.signal_exchange(), "gate");
         assert_eq!(run.exchange, "okx");
+        assert!(run.uses_public_history());
+        run.source = "derived-immutable".into();
+        assert!(run.uses_public_history());
+        run.signal_source = None;
+        assert!(!run.uses_public_history());
+        run.source = "local".into();
+        assert!(!run.uses_public_history());
         Ok(())
     }
 }

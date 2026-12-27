@@ -294,6 +294,40 @@ function appendRiskEvents(box,result){
   if(events.length>20)panel.append(node("small","仅展示最近 20 次，时间为北京时间。"));
   box.append(panel);
 }
+function replacementLedger(spans){
+  const info=node("details",undefined,"market-replacements");
+  const venues=[...new Set(spans.map(x=>QuantDesk.platform(x.exchange)))];
+  const count=spans.reduce((n,x)=>n+x.rows,0);
+  const summary=node("summary","跨平台补齐 · "+venues.join("、")+" · "+count.toLocaleString("zh-CN")+" 根 K 线");
+  info.append(summary,node("p","价格和成交量可能与原平台不同。含预热和训练所用行情。北京时间，不含结束时刻。"));
+  const list=node("ul");
+  let legacy=false;
+  for(const x of spans){
+    const item=node("li");
+    const venue=node("b",QuantDesk.platform(x.exchange)+" · "+x.symbol+(x.spot?" 现货":" 永续"));
+    item.append(venue,node("span",x.step+" 秒 · "+x.rows+" 根"));
+    if(x.step===10&&!x.spot){
+      if(x.exchange==="binance"){
+        const raw=x.aggregation==="trades";
+        legacy ||= !raw;
+        item.append(node("small",raw?"逐笔合成 · 已核对分钟线":"旧版聚合成交",raw?"verified":"legacy"));
+      }else if(x.exchange==="okx"){
+        const current=x.aggregation==="active_seconds";
+        legacy ||= !current;
+        item.append(node("small",current?"1 秒线合成 · 跳过无成交秒":"旧版 1 秒线合成",current?"verified":"legacy"));
+      }
+    }
+    item.append(node("time",beijingTime(x.from)+" 至 "+beijingTime(x.to)));
+    list.append(item);
+  }
+  if(legacy){
+    summary.append(node("small","含旧版合成行情","legacy"));
+    info.append(node("p","旧版合成时，聚合成交可能跨过收盘时刻，无成交秒也可能改变开盘价。重新回测可按新规则补齐，原报告保留。","legacy-note"));
+  }
+  info.append(list);
+  return info;
+}
+
 function renderStrategyResult(job,heading){
   const box=$("result"),r=job.result,metrics=node("div",undefined,"result-metrics");
   const label=r.engine_label||(r.engine==="modules"?"分仓模块":"因子策略");
@@ -322,16 +356,7 @@ function renderStrategyResult(job,heading){
     badge.title=r.notes?.[0]||"";
     box.append(badge);
   }
-  if(r.replacements?.length){
-    const info=node("details",undefined,"market-replacements");
-    const venues=[...new Set(r.replacements.map(x=>QuantDesk.platform(x.exchange)))];
-    const count=r.replacements.reduce((n,x)=>n+x.rows,0);
-    info.append(node("summary","跨平台补齐 · "+venues.join("、")+" · "+count.toLocaleString("zh-CN")+" 根 K 线"));
-    info.append(node("p","以下区间使用其他平台的同周期行情，可能包含预热与历史模型训练。价格和成交量可能有差异。北京时间，不含结束时刻。"));
-    const list=node("ul");
-    for(const x of r.replacements)list.append(node("li",[QuantDesk.platform(x.exchange),x.symbol+(x.spot?" 现货":" 永续"),beijingTime(x.from)+" 至 "+beijingTime(x.to),x.step+" 秒",x.rows+" 根"].join(" · ")));
-    info.append(list);box.append(info);
-  }
+  if(r.replacements?.length)box.append(replacementLedger(r.replacements));
   if(r.modules?.length)box.append(node("p","执行模块　"+r.modules.join(" · "),"form-note"));
   metric(metrics,"净收益率",percent(r.return_pct));metric(metrics,"最大回撤",percent(r.max_drawdown_pct));
   metric(metrics,"已平笔数",number(r.trades,0));metric(metrics,"已平胜率",percent(r.win_rate_pct));

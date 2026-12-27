@@ -11,7 +11,10 @@ use crate::{
     domain::{decode, fingerprint},
     learning::price::{Ensemble, Prices, train},
     storage::write_json,
-    workbench::history::cache::Cache,
+    workbench::{
+        history::{cache::Cache, public_key},
+        quotes,
+    },
 };
 use anyhow::{Context, Result, ensure};
 use std::{fs, path::Path};
@@ -53,6 +56,13 @@ struct ReplayFit {
     changes: Vec<crate::market::archive::Replacement>,
 }
 
+fn replay_fit(path: &Path, at: i64) -> Result<ReplayFit> {
+    let fit: ReplayFit = decode(&home::read(path, 8 * 1024 * 1024)?)?;
+    ensure!(fit.model.cut == at, "历史模型生效时间不匹配");
+    fit.model.validate()?;
+    Ok(fit)
+}
+
 pub(super) async fn get(
     root: &Path,
     cache: &Cache,
@@ -69,15 +79,25 @@ pub(super) async fn get(
     } else {
         "public-fits-v1"
     });
-    let path = dir.join(format!("{key}.json"));
-    if path.try_exists()? {
-        if let Some(tape) = history {
-            let fit: ReplayFit = decode(&home::read(&path, 8 * 1024 * 1024)?)?;
-            ensure!(fit.model.cut == at, "历史模型生效时间不匹配");
-            fit.model.validate()?;
+    let mut path = dir.join(format!("{key}.json"));
+    if let Some(tape) = history {
+        // Training windows can predate the requested report. A published
+        // month must also retire the old fit if it used donor prices.
+        let current = public_key(key, venue, 300, at - train::LOOKBACK, at)?;
+        let refreshed = dir.join(format!("{current}.json"));
+        if path != refreshed && !refreshed.try_exists()? && path.try_exists()? {
+            let previous = replay_fit(&path, at)?;
+            if previous.changes.is_empty() {
+                return Ok(previous.model);
+            }
+        }
+        path = refreshed;
+        if path.try_exists()? {
+            let fit = replay_fit(&path, at)?;
             tape.record(fit.changes)?;
             return Ok(fit.model);
         }
+    } else if path.try_exists()? {
         return read(&path, at);
     }
     fs::create_dir_all(&dir)?;
@@ -107,12 +127,7 @@ pub(super) async fn get(
     let mut from = at - train::LOOKBACK;
     let (a, b, c) = match inputs(from).await {
         Ok(data) => data,
-        Err(error)
-            if error
-                .downcast_ref::<reqwest::Error>()
-                .and_then(|e| e.status())
-                == Some(reqwest::StatusCode::NOT_FOUND) =>
-        {
+        Err(error) if quotes::missing(&error) => {
             // A missing archive early in the lookback needn't hide a
             // recent week. The shorter fit remains strictly pre-window.
             from = at - 18 * DAY;

@@ -74,6 +74,41 @@ fn reconcile(rows: &[(Bar, f64)], candles: &[Bar], step: u32, tick: f64) -> Resu
     Ok(disputed)
 }
 
+// The chart keeps the first-trade timestamps in its own cache. Research
+// may request the same validation without publishing to that cache.
+pub(in crate::workbench::history) async fn verified_prints(
+    inst: &Instrument,
+    step: u32,
+    at: i64,
+    to: i64,
+) -> Result<Prints> {
+    ensure!(
+        matches!(step, 1 | 5 | 10 | 30 | 60)
+            && at % 300 == 0
+            && to % 300 == 0
+            && at < to
+            && to - at <= HOUR,
+        "逐笔核验窗口无效"
+    );
+    let reference = history::range(inst, 300, at - 300, to).await?;
+    check_range(&reference, 300, at - 300, to)?;
+    let previous = reference.first().context("缺少首笔前收盘")?.close;
+    let rows = gate::closed(inst, step, at, to, previous).await?;
+    validate(&rows, step, at, to)?;
+    for i in reconcile(&rows, &reference[1..], step, inst.tick_size)? {
+        let count = 300 / step as usize;
+        gate::confirm_volume(
+            inst,
+            step,
+            reference[i].ts,
+            reference[i].close,
+            &rows[i * count..(i + 1) * count],
+        )
+        .await?;
+    }
+    Ok(rows)
+}
+
 impl Cache {
     /// Return the verified spans, including those on either side of a
     /// hole. Requesting a longer period must not discard a native prefix.
@@ -176,22 +211,7 @@ impl Cache {
             if !data.is_empty() {
                 break;
             }
-            let reference = history::range(inst, 300, at - 300, to).await?;
-            check_range(&reference, 300, at - 300, to)?;
-            let previous = reference.first().context("缺少首笔前收盘")?.close;
-            let rows = gate::closed(inst, step, at, to, previous).await?;
-            validate(&rows, step, at, to)?;
-            for i in reconcile(&rows, &reference[1..], step, inst.tick_size)? {
-                let count = 300 / step as usize;
-                gate::confirm_volume(
-                    inst,
-                    step,
-                    reference[i].ts,
-                    reference[i].close,
-                    &rows[i * count..(i + 1) * count],
-                )
-                .await?;
-            }
+            let rows = verified_prints(inst, step, at, to).await?;
             sqlx::query("INSERT OR REPLACE INTO candle_chunks(feed,slot,data) VALUES(?,?,?)")
                 .bind(&key)
                 .bind(at)

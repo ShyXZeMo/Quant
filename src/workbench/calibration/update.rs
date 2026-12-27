@@ -184,7 +184,7 @@ impl State {
                     .all(|(i, b)| b.ts == batch.start + i as i64 * width),
             "实时标记价未连续覆盖"
         );
-        self.advance(c, batch, width, (1, 1))
+        self.advance(c, batch, width, None)
     }
 
     fn replay(&mut self, c: &Compiled, batch: Batch, runs: &[directions::Replayed]) -> Result<()> {
@@ -202,18 +202,31 @@ impl State {
             c,
             batch,
             i64::from(first.seconds),
-            (first.marks, last.marks),
+            Some((first.marks, last.marks)),
         )
     }
 
     // Historical observers can consume a coarser, explicitly disclosed
     // mark feed. The live entry point above always requires every sample.
-    fn advance(&mut self, c: &Compiled, batch: Batch, width: i64, clock: (u32, u32)) -> Result<()> {
+    fn advance(
+        &mut self,
+        c: &Compiled,
+        batch: Batch,
+        width: i64,
+        history: Option<(u32, u32)>,
+    ) -> Result<()> {
         let m = &c.profile.execution_modules.context;
         let p = c.recipe.compile(&c.plan, m.lot_size, m.tick_size, width)?;
         let source = self.market.sources();
         let cursor = &mut self.cursor;
-        let mut rates = batch.funding.into_iter().peekable();
+        let clock = history.unwrap_or((1, 1));
+        let mut rates = super::historical::funding::amounts(
+            &batch.marks,
+            batch.funding,
+            history.is_some() && m.venue == "gate",
+        )?
+        .into_iter()
+        .peekable();
         let end = batch.bars.last().context("没有已收盘的采样")?.ts;
         let (first_mark, last_mark) = repair::mark_bounds(batch.start, end, clock.0, clock.1);
         ensure!(
@@ -266,12 +279,11 @@ impl State {
                 t as f64, bar.close, first, bar.open, bar.high, bar.low, bar.volume,
             ];
             cursor.opening(&p, &source, row, &mut journal)?;
+            while let Some((at, amount)) = rates.next_if(|(at, _)| *at <= t) {
+                ensure!(at > batch.start, "资金费不属于本次更新");
+                cursor.fund(&p, at as f64, cursor.funding + amount);
+            }
             while let Some(mark) = marks.next_if(|b| b.ts <= t) {
-                while rates.peek().is_some_and(|(at, _)| *at <= mark.ts) {
-                    let (at, rate) = rates.next().unwrap();
-                    ensure!(at == mark.ts, "费率结算时点与标记价未对齐");
-                    cursor.fund(&p, at as f64, cursor.funding + rate * mark.close);
-                }
                 cursor.mark(&p, mark.ts as f64, mark.close, &mut journal)?;
             }
             let candle = if t % 300 == 0 {

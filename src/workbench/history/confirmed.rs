@@ -68,6 +68,7 @@ fn recover(page: Page, left: Bar, right: Bar, size: f64) -> Option<Vec<Bar>> {
 pub(in crate::workbench) async fn short_gaps(inst: &Instrument, rows: &mut Vec<Bar>) -> Result<()> {
     ensure!(inst.exchange == "gate", "成交补读平台不匹配");
     let mut extra = vec![];
+    let mut failures = 0;
     for pair in rows.windows(2) {
         let span = pair[1].ts - pair[0].ts;
         if !(20..=230).contains(&span) || span % 10 != 0 {
@@ -75,7 +76,20 @@ pub(in crate::workbench) async fn short_gaps(inst: &Instrument, rows: &mut Vec<B
         }
         let radius = (span + 10) / 2;
         let page = Window::new(Venue::Gate, &inst.symbol, pair[0].ts - 10 + radius, radius)?;
-        let bytes = quotes::fetch(page.url(), 3600).await?;
+        let bytes = match quotes::fetch(page.url(), 3600).await {
+            Ok(bytes) => {
+                failures = 0;
+                bytes
+            }
+            Err(e) if quotes::temporary(&e) || quotes::missing(&e) => {
+                failures += 1;
+                if failures >= 2 {
+                    break;
+                }
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
         if let Some(recovered) = recover(page.decode(&bytes)?, pair[0], pair[1], inst.contract_size)
         {
             extra.extend(recovered);

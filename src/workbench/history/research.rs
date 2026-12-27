@@ -5,7 +5,7 @@ use super::{archive, date, next_month, quotes};
 use crate::{
     domain::{Bar, Instrument},
     exchange::venue::Venue,
-    market::archive::Replacement,
+    market::archive::{Aggregation, Replacement},
     workbench::{contracts, replay::check_range, tape},
 };
 use anyhow::{Context, Result, ensure};
@@ -73,12 +73,18 @@ impl Window {
             i == rows.len() || rows[i].ts != b.ts
         });
         if let Some((venue, symbol, changes)) = origin {
+            let aggregation = match (venue, self.step) {
+                (Venue::Binance, 10) => Some(Aggregation::Trades),
+                (Venue::Okx, 10) => Some(Aggregation::ActiveSeconds),
+                _ => None,
+            };
             for row in &extra {
                 let from = row.ts - i64::from(self.step);
                 if let Some(last) = changes.last_mut()
                     && last.to == from
                     && last.step == self.step
                     && last.exchange == venue.id()
+                    && last.aggregation == aggregation
                     && last.symbol == symbol
                 {
                     last.to = row.ts;
@@ -86,6 +92,7 @@ impl Window {
                 } else {
                     changes.push(Replacement {
                         spot: false,
+                        aggregation,
                         exchange: venue.id().into(),
                         symbol: symbol.into(),
                         from,
@@ -114,8 +121,7 @@ impl Window {
         let t = i64::from(step);
         let today = now / DAY * DAY;
         let rest_since = (now / t - 9900) * t;
-        let past_month = next_month(start)? <= today;
-        let prefer_month = past_month && end - start > 4 * DAY;
+        let prefer_month = next_month(start)? <= today;
         let mut rows = Vec::new();
         if prefer_month {
             let month = available(load(start, end, true).await)?;
@@ -148,10 +154,6 @@ impl Window {
             }
         }
         self.merge(&mut rows, daily, None)?;
-        if past_month && !prefer_month && self.gaps(&rows)?.iter().any(|g| g.start < rest_since) {
-            let month = available(load(start, end, true).await)?;
-            self.merge(&mut rows, month, None)?;
-        }
         Ok(rows)
     }
 
@@ -179,7 +181,74 @@ impl Window {
                 return Err(error);
             }
         }
+        if matches!(step, 10 | 60) {
+            self.recover_prints(&mut rows, now, |at| async move {
+                super::cache::verified_prints(inst, step, at, at + 300).await
+            })
+            .await?;
+        }
         Ok(rows)
+    }
+
+    // A missing edge has no pair of neighbouring bars for short_gaps.
+    // Validate the entire five-minute group against Gate, then insert only
+    // the missing closes. Never page through millions of trades for a lost day.
+    async fn recover_prints<F: Future<Output = Result<Vec<(Bar, f64)>>> + Send>(
+        self,
+        rows: &mut Vec<Bar>,
+        now: i64,
+        mut load: impl FnMut(i64) -> F + Send,
+    ) -> Result<()> {
+        let mut groups = std::collections::BTreeSet::new();
+        for gap in self.gaps(rows)? {
+            if gap.end - gap.start > 300 {
+                continue;
+            }
+            for at in (gap.start / 300 * 300..gap.end).step_by(300) {
+                if at + 300 <= now && groups.len() < 2 {
+                    groups.insert(at);
+                }
+            }
+            if groups.len() == 2 {
+                break;
+            }
+        }
+        let mut extra = Vec::new();
+        for at in groups {
+            let response = tokio::time::timeout(std::time::Duration::from_secs(25), load(at)).await;
+            let block = match response {
+                Ok(Ok(data)) => data,
+                Ok(Err(e)) if quotes::missing(&e) || quotes::temporary(&e) => continue,
+                Ok(Err(e))
+                    if e.downcast_ref::<crate::market::collector::Throttled>()
+                        .is_some()
+                        || e.downcast_ref::<reqwest::Error>()
+                            .is_some_and(|e| e.status().is_some()) =>
+                {
+                    return Err(e);
+                }
+                // A disagreement or incomplete trade window is not evidence.
+                // The gap stays open for the documented research fallback.
+                _ => continue,
+            };
+            if block.len() != 300 / self.step as usize
+                || block
+                    .iter()
+                    .enumerate()
+                    .any(|(i, (b, _))| b.ts != at + (i as i64 + 1) * i64::from(self.step))
+            {
+                continue;
+            }
+            for (mut bar, _) in block {
+                if bar.ts > self.start && bar.ts <= self.end {
+                    if bar.volume == 0. {
+                        bar.liquidity_lots = Some(0);
+                    }
+                    extra.push(bar);
+                }
+            }
+        }
+        self.merge(rows, extra, None)
     }
 
     // Bitget's archival endpoint may publish a partial bar under its final
@@ -215,7 +284,7 @@ impl Window {
                 while at < end {
                     let stop = (at + DAY).min(end);
                     let seconds = quotes::replay(inst, 1, at, stop).await?;
-                    rows.extend(tape::aggregate(seconds, 1, 10, at, stop));
+                    rows.extend(okx_tens(seconds, at, stop));
                     at = stop;
                 }
                 Ok(rows)
@@ -223,6 +292,18 @@ impl Window {
             _ => quotes::replay(inst, step, start, end).await,
         }
     }
+}
+
+// In a confirmed second with no trades the exchange can repeat the
+// previous price. Keep the slot for continuity but exclude it from the
+// first trade and extremes, exactly as for an empty Gate print bucket.
+fn okx_tens(mut seconds: Vec<Bar>, start: i64, end: i64) -> Vec<Bar> {
+    for bar in &mut seconds {
+        if bar.volume == 0. {
+            bar.liquidity_lots = Some(0);
+        }
+    }
+    tape::aggregate(seconds, 1, 10, start, end)
 }
 
 async fn repair<F: Future<Output = Result<Vec<Bar>>> + Send>(
@@ -309,42 +390,44 @@ async fn repair<F: Future<Output = Result<Vec<Bar>>> + Send>(
     Ok((rows, changes))
 }
 
-/// Read only closed spot candles of the requested pair. Gate expires its
-/// REST history by resolution. Preserve valid portions of sparse daily files.
+/// Read only closed spot candles of the requested pair. The calibrated
+/// model can need months older than Gate's retained five-minute REST data.
 async fn spot_window(inst: &Instrument, venue: Venue, w: Window) -> Result<Vec<Bar>> {
     use crate::exchange::public::Feed;
     let mut market = inst.clone();
     market.exchange = venue.id().into();
     let feed = Feed::new(&market, 300)?;
-    let rest = (Utc::now().timestamp() / 300 - 9900) * 300;
+    let now = Utc::now().timestamp();
+    let rest = (now / 300 - 9900) * 300;
     let mut rows = vec![];
     let mut cursor = w.start;
+    while venue == Venue::Gate && cursor < rest && cursor < w.end {
+        let end = next_month(cursor)?.min(rest).min(w.end);
+        let part = Window {
+            start: cursor,
+            end,
+            step: 300,
+        };
+        let older = part
+            .archived(now, |lo, hi, monthly| {
+                super::gate_file(&market, 300, lo, hi, monthly, true)
+            })
+            .await?;
+        rows.extend(older);
+        cursor = end;
+    }
     let mut failed = 0;
     while cursor < w.end {
-        let archive = venue == Venue::Gate && cursor < rest;
-        let stop = if archive {
-            ((cursor / DAY + 1) * DAY).min(w.end).min(rest)
-        } else {
-            (cursor + feed.page_size().min(900) * 300).min(w.end)
-        };
-        let result = if archive {
-            super::spot_day(&market, cursor, stop).await
-        } else {
-            let read = || quotes::window(feed.spot_url(cursor, stop), stop);
-            match quotes::historical_page(read).await {
-                Ok(body) => feed.spot_bars(&body, cursor, stop),
-                Err(e) => Err(e),
-            }
+        let stop = (cursor + feed.page_size().min(900) * 300).min(w.end);
+        let read = || quotes::window(feed.spot_url(cursor, stop), stop);
+        let result = match quotes::historical_page(read).await {
+            Ok(body) => feed.spot_bars(&body, cursor, stop),
+            Err(e) => Err(e),
         };
         if result.as_ref().is_err_and(quotes::temporary) {
             failed += 1;
             if failed == 2 {
-                if !archive {
-                    break;
-                }
-                cursor = rest.min(w.end);
-                failed = 0;
-                continue;
+                break;
             }
         } else {
             failed = 0;
@@ -377,6 +460,7 @@ pub(super) async fn spot_bars(
 }
 
 pub(crate) async fn research_bars(
+    cache: &super::cache::Cache,
     inst: &Instrument,
     step: u32,
     start: i64,
@@ -411,7 +495,7 @@ pub(crate) async fn research_bars(
             .with_context(|| format!("{} {} 公开历史读取失败", inst.exchange, inst.symbol))?;
         let (data, segments) = repair(inst, part, native, |venue, window| async move {
             if venue == Venue::Binance && window.step == 10 {
-                return aggregate::missing(&inst.symbol, window).await;
+                return aggregate::missing(cache, inst, window).await;
             }
             let provider = contracts::instrument(venue, &inst.symbol).await?;
             window.native(&provider, now).await

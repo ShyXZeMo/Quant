@@ -4,6 +4,13 @@
 
 [下载稳定版](https://github.com/ShyXZeMo/Quant/releases/latest) · [工作台](docs/workbench.md) · [安装与备份](docs/operations.md) · [软件更新](docs/updates.md) · [MCP 服务](docs/mcp-setup.md)
 
+## 0.3.33
+
+- Gate 已结束月份优先读取[官方月档](https://www.gate.com/zh/developer/historical_quotes)，即使只选其中一天也适用。下载中断后按文件标识和字节范围续传。新回测会优先恢复月档已经覆盖的跨所补值。
+- 精细分仓回测读取 Gate 已结算资金费月档，保留交易所的记录时间。历史现货价格模型也会查找早期月档。
+- Gate 短缺口可核验同合约公开成交。其余 10 秒缺段可由 Binance 原始成交或 OKX 已确认秒线补齐。[来源与校验规则](docs/workbench.md#公开历史行情与补齐)
+- 旧报告保留原结果。使用过跨平台 10 秒补齐的报告建议重新回测。首次重算会重新获取受影响的片段，其他可用缓存保留。
+
 ## 0.3.32
 
 - 工作区自动训练的模型可从「策略工作台」和「回测研究」选择最近 7 天、30 天或自定义日期。回测默认读取公开行情，「原始快照」可单独选择。[历史模型的时间范围](docs/workbench.md#自动训练模型的回测区间)
@@ -148,7 +155,7 @@ cargo run --locked -- --data ./local/data web
 
 - 在 Windows 的开发环境运行 `powershell -File tools/build-windows.ps1`，或在 Linux 运行 `sh tools/build-linux.sh`。
 - 已构建时可执行 `python tools/notices.py` 和 `python tools/package.py windows` 或 `python tools/package.py linux`。运行 `python tools/package.py source` 可单独打包源码。打包工具只拷贝发布清单的资源。
-- 验证解压后的安装包可用 `python tools/smoke.py dist/QuantXZeMo-Windows-x64-v0.3.32`，Linux 换成对应目录。
+- 验证解压后的安装包可用 `python tools/smoke.py dist/QuantXZeMo-Windows-x64-v0.3.33`，Linux 换成对应目录。
 - [代码分层与扩展](docs/architecture.md) 说明从哪里添加函数、行情或新执行能力。依赖信息和随附声明见 `THIRD_PARTY_NOTICES.txt`。
 
 ### 兼容范围

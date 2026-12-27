@@ -54,6 +54,7 @@ async fn december_gate_404_repairs_only_missing_times_and_records_provenance() -
     assert_eq!(
         changes,
         vec![Replacement {
+            aggregation: None,
             spot: false,
             exchange: "binance".into(),
             symbol: inst.symbol.clone(),
@@ -81,6 +82,39 @@ async fn december_gate_404_repairs_only_missing_times_and_records_provenance() -
     let clean = store::create(tmp.path(), &inst, 60, rows.into_iter().map(Ok))?;
     assert_eq!(clean.id, meta.id);
     assert!(clean.replacements.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn ten_second_fills_record_their_own_aggregation_method() -> Result<()> {
+    let inst = Source::Sample.instrument("gate", "ETH_USDT").await?;
+    let start = parse("2025-01-01")?;
+    let w = Window {
+        start,
+        end: start + 40,
+        step: 10,
+    };
+    let (rows, changes) = repair(&inst, w, vec![bar(start + 10, 18.)], |v, p| async move {
+        if v == Venue::Okx {
+            return Ok(vec![bar(p.start + 10, 19.)]);
+        }
+        assert_eq!(v, Venue::Binance);
+        Ok(vec![bar(p.start + 10, 20.), bar(p.start + 20, 21.)])
+    })
+    .await?;
+    assert_eq!(
+        rows.iter().map(|v| v.close).collect::<Vec<_>>(),
+        [18., 19., 20., 21.]
+    );
+    assert_eq!(changes.len(), 2);
+    assert_eq!(changes[0].aggregation, Some(Aggregation::ActiveSeconds));
+    assert_eq!(changes[1].aggregation, Some(Aggregation::Trades));
+    assert!(changes.iter().all(|r| !r.legacy_aggregation()));
+    assert_eq!(changes[1].clipped(start + 30, start + 40).unwrap().rows, 1);
+    let mut stored = serde_json::to_value(&changes[1])?;
+    assert_eq!(stored["aggregation"], "trades");
+    stored.as_object_mut().unwrap().remove("aggregation");
+    assert!(serde_json::from_value::<Replacement>(stored)?.legacy_aggregation());
     Ok(())
 }
 
@@ -199,7 +233,7 @@ async fn one_second_aggregation_requires_ten_confirmed_rows_and_uses_base_volume
         start,
         start + 20,
     )?;
-    let result = tape::aggregate(seconds, 1, 10, start, start + 20);
+    let result = okx_tens(seconds, start, start + 20);
     assert_eq!(result.len(), 1);
     assert_eq!((result[0].ts, result[0].volume), (start + 10, 20.));
     let bitget = Source::Sample.instrument("bitget", "ETH_USDT").await?;
@@ -303,11 +337,11 @@ async fn an_archive_outage_does_not_retry_every_day_or_ignore_a_ban() -> Result<
     };
     let rows = short
         .archived(now, |_, _, monthly| {
-            std::future::ready(if monthly {
-                Ok((1..=60).map(|i| bar(start + i * 60, 11.)).collect())
-            } else {
-                Err(gate_error(502))
-            })
+            assert!(
+                monthly,
+                "a short past interval should not require a retired daily archive"
+            );
+            std::future::ready(Ok((1..=60).map(|i| bar(start + i * 60, 11.)).collect()))
         })
         .await?;
     assert_eq!(rows.len(), 60);
@@ -350,4 +384,132 @@ async fn short_second_gaps_can_still_use_one_verified_day_if_the_other_source_is
     assert_eq!(origins.len(), 4);
     assert!(origins.iter().all(|r| r.rows == 1 && r.to != t + 30));
     Ok(())
+}
+
+#[tokio::test]
+async fn gate_print_repair_requires_closed_groups_and_preserves_the_original_prices() -> Result<()>
+{
+    let t = parse("2026-12-01")?;
+    for step in [10, 60] {
+        let width = i64::from(step);
+        let w = Window {
+            start: t + width,
+            end: t + 600 - width,
+            step,
+        };
+        let mut rows: Vec<_> = (t + 3 * width..=t + 600 - width * 2)
+            .step_by(step as usize)
+            .map(|ts| bar(ts, 50.))
+            .collect();
+        let mut calls = vec![];
+        w.recover_prints(&mut rows, t + 600, |at| {
+            calls.push(at);
+            std::future::ready(Ok((at + width..=at + 300)
+                .step_by(step as usize)
+                .map(|ts| {
+                    let mut b = bar(ts, 60.);
+                    if ts == t + 2 * width {
+                        b.volume = 0.;
+                    }
+                    (b, ts as f64 - 2.)
+                })
+                .collect()))
+        })
+        .await?;
+        check_range(&rows, step, w.start, w.end)?;
+        assert_eq!(calls, [t, t + 300]);
+        assert_eq!(rows[0].liquidity_lots, Some(0));
+        assert_eq!(rows[1].open, 50.);
+        assert_eq!(rows.last().unwrap().open, 60.);
+    }
+    let mut rows = vec![];
+    let w = Window {
+        start: t,
+        end: t + 300,
+        step: 10,
+    };
+    w.recover_prints(&mut rows, t + 300, |_| async {
+        Ok(vec![(bar(t + 10, 99.), t as f64)])
+    })
+    .await?;
+    w.recover_prints(&mut rows, t + 300, |_| async {
+        anyhow::bail!("OHLCV disagreement")
+    })
+    .await?;
+    assert!(rows.is_empty());
+    w.recover_prints(&mut rows, t + 240, |_| async { panic!("still open") })
+        .await?;
+    Window { end: t + DAY, ..w }
+        .recover_prints(&mut rows, t + DAY, |_| async { panic!("whole day") })
+        .await?;
+    for status in [401, 403, 418, 429] {
+        assert!(
+            w.recover_prints(&mut rows, t + 300, |_| async { Err(gate_error(status)) })
+                .await
+                .is_err()
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_day_in_an_old_month_uses_monthly_then_fills_only_the_missing_closes() -> Result<()> {
+    let t = parse("2026-11-06")?;
+    let w = Window {
+        start: t,
+        end: t + DAY,
+        step: 60,
+    };
+    let mut calls = vec![];
+    let bars = w
+        .archived(parse("2026-12-12")?, |a, b, month| {
+            calls.push((a, b, month));
+            std::future::ready(Ok(if month {
+                (1..=1440)
+                    .filter(|i| *i != 13)
+                    .map(|i| bar(t + i * 60, 100.))
+                    .collect()
+            } else {
+                vec![bar(t + 60, 92.), bar(t + 13 * 60, 91.)]
+            }))
+        })
+        .await?;
+    assert_eq!(calls, [(t, t + DAY, true), (t, t + DAY, false)]);
+    check_range(&bars, 60, t, t + DAY)?;
+    assert_eq!(bars[0].close, 100.);
+    assert_eq!(bars[12].close, 91.);
+    Ok(())
+}
+
+#[test]
+fn confirmed_empty_seconds_cannot_set_the_open_high_or_low() {
+    let start = 1_800_000_000;
+    let mut seconds = (1..=30)
+        .map(|i| {
+            let mut b = bar(start + i, if i <= 10 { 1600. } else { 1700. });
+            b.volume = 0.;
+            b
+        })
+        .collect::<Vec<_>>();
+    seconds[1] = bar(start + 2, 1706.);
+    seconds[6] = bar(start + 7, 1706.01);
+    seconds[14] = bar(start + 15, 1700.22);
+    let plus = okx_tens(seconds.clone(), start, start + 30);
+    assert_eq!(plus.len(), 3);
+    assert_eq!(
+        (
+            plus[0].open,
+            plus[0].high,
+            plus[0].low,
+            plus[0].close,
+            plus[0].volume
+        ),
+        (1706., 1706.01, 1706., 1706.01, 4.)
+    );
+    assert_eq!(plus[1].open, 1700.22);
+    assert_eq!(plus[1].ts, start + 20);
+    assert_eq!(plus[2].volume, 0.);
+    assert_eq!(plus[2].liquidity_lots, Some(0));
+    seconds.remove(3);
+    assert_eq!(okx_tens(seconds, start, start + 30), plus[1..]);
 }

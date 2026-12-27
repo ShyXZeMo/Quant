@@ -2118,6 +2118,47 @@ test('最新行情跨视图连续更新，左拖补历史，回放与返回最�
   expect(errors).toEqual([])
 })
 
+test('补齐账本区分旧聚合成交、已核验逐笔和秒线，分钟线保留原标注', async ({ page }) => {
+  const errors = await register(page)
+  await page.goto(base + '/research/#profile=A3-1&sample=10')
+  await expect(page.locator('#status')).toHaveText('待回测')
+  const response = page.waitForResponse(
+    (r) => r.url().endsWith('/desk/backtest') && !r.request().postDataJSON().lookup_only,
+  )
+  await page.locator('#submit').click()
+  const job = await (await response).json()
+  await expect(page.locator('#status')).toHaveText('已完成', { timeout: 30000 })
+  const start = Date.parse(job.start + 'Z') / 1000
+  const segment = { symbol: 'ETH_USDT', exchange: 'binance', step: 10, rows: 6 }
+  await page.route('**/api/desk/job?id=' + job.id, async (route) => {
+    const original = await route.fetch()
+    const data = await original.json()
+    data.result.replacements = [
+      { ...segment, from: start, to: start + 60 },
+      { ...segment, from: start + 60, to: start + 120, aggregation: 'trades' },
+      { ...segment, exchange: 'okx', from: start + 120, to: start + 180 },
+      { ...segment, step: 60, rows: 1, from: start + 180, to: start + 240 },
+      { ...segment, exchange: 'okx', from: start + 240, to: start + 300, aggregation: 'active_seconds' },
+    ]
+    await route.fulfill({ response: original, json: data })
+  })
+  await page.goto(base + '/#strategies')
+  await page.goto(base + '/research/#job=' + job.id)
+  const list = page.locator('.market-replacements')
+  await expect(list.locator('summary')).toContainText('含旧版合成行情')
+  await list.locator('summary').click()
+  await expect(list.locator('li')).toHaveCount(5)
+  await expect(list.locator('li').nth(0)).toContainText('旧版聚合成交')
+  await expect(list.locator('li').nth(1)).toContainText('已核对分钟线')
+  await expect(list.locator('li').nth(2)).toContainText('旧版 1 秒线合成')
+  await expect(list.locator('li').nth(4)).toContainText('跳过无成交秒')
+  await expect(list.locator('li').nth(3).locator('small')).toHaveCount(0)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await fits(page)
+  expect(await list.evaluate((e) => e.scrollWidth <= e.clientWidth)).toBe(true)
+  expect(errors).toEqual([])
+})
+
 test('收盘倒推与后台准备，离开页面继续计算，重开报告保持历史时间', async ({ page }) => {
   const errors = await register(page)
   const at = Date.parse('2026-12-20T10:12:43Z')

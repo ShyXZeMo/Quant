@@ -3,6 +3,7 @@
 //! candles can be repaired with explicit provenance. Funding, mark and
 //! contract precision must come from the selected market.
 mod candles;
+pub(super) mod funding;
 use super::{
     Compiled, Research, archive,
     dataset::{self, Bundle, Index, Market},
@@ -297,12 +298,8 @@ impl Writer<'_> {
         let step = i64::from(self.index.interval);
         let mut total = 0.;
         let mut funding = vec![];
-        for (at, rate) in rates {
-            let pos = marks
-                .binary_search_by_key(&at, |b| b.ts)
-                .ok()
-                .context("资金费缺少对应结算标记价")?;
-            total += rate * marks[pos].close;
+        for (at, amount) in funding::amounts(marks, rates, self.index.venue == "gate")? {
+            total += amount;
             funding.push([at as f64, total]);
         }
         self.rows("marks.bin", marks.iter().map(|b| [b.ts as f64, b.close]))?;
@@ -362,6 +359,7 @@ pub(super) async fn download(
         c.plan.strategy.clean_warmup,
         c.plan.strategy.period_secs,
     ))?;
+    let key = crate::workbench::history::public_key(key, &inst.exchange, step, start, end)?;
     let folder = local.join("cache").join("public").join(key);
     let width = i64::from(step);
     let count = ((end - start) / width) as u64;
@@ -401,7 +399,7 @@ pub(super) async fn download(
             Ok::<_, anyhow::Error>(digest)
         },
         history_marks(&inst, base, start, end, clock),
-        historical_page(|| feed::rates(&inst, start, end)),
+        historical_page(|| Box::pin(funding::history(&inst, start, end))),
     )?;
     index.replacements.clear();
     index.files.insert("bars.bin".into(), bars_hash);

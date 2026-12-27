@@ -1,15 +1,23 @@
 //! Ten-second backtest gaps can outlive the OKX one-second REST window.
-//! Read a checksummed USD-M aggregate trade day into a temporary file,
-//! never into an execution clock. Emit only buckets with actual trades.
+//! Read individual USD-M prints into a temporary file. Grouped trades can
+//! span a close and report later volume at the time of the first print.
+//! Check each reconstructed minute against the official minute archive,
+//! and emit only buckets with actual trades. Research only.
 use super::{Bar, DAY, Result, Venue, Window, ensure, quotes};
-use crate::{market::collector, workbench::history::cache::daily::checksum};
+use crate::{
+    market::collector,
+    workbench::{
+        history::cache::{Cache, daily::checksum},
+        tape,
+    },
+};
 use anyhow::Context;
 use sha2::{Digest, Sha256};
 use std::io::{BufRead, BufReader, Read};
 use tokio::{io::AsyncWriteExt, sync::Semaphore};
 
-const COMPRESSED: u64 = 160 * 1024 * 1024;
-const EXPANDED: u64 = 896 * 1024 * 1024;
+const COMPRESSED: u64 = 256 * 1024 * 1024;
+const EXPANDED: u64 = 2 * 1024 * 1024 * 1024;
 static DOWNLOAD: Semaphore = Semaphore::const_new(1);
 
 fn fold(input: impl Read, day: i64) -> Result<Vec<Bar>> {
@@ -24,35 +32,34 @@ fn fold(input: impl Read, day: i64) -> Result<Vec<Bar>> {
         if reader.by_ref().take(513).read_line(&mut text)? == 0 {
             break;
         }
-        ensure!(text.len() <= 512, "聚合成交记录过长");
-        if header
-            && text.starts_with(
-                "agg_trade_id,price,quantity,first_trade_id,last_trade_id,transact_time,",
-            )
-        {
+        ensure!(text.len() <= 512, "逐笔成交记录过长");
+        if header && text.trim_end() == "id,price,qty,quote_qty,time,is_buyer_maker" {
             header = false;
             continue;
         }
         header = false;
         let mut cols = text.trim_end().split(',');
-        let mut next = || cols.next().context("聚合成交记录不完整");
+        let mut next = || cols.next().context("逐笔成交记录不完整");
         let id = next()?.parse::<u64>()?;
         let price = next()?.parse::<f64>()?;
         let size = next()?.parse::<f64>()?;
-        let first = next()?.parse::<u64>()?;
-        let final_id = next()?.parse::<u64>()?;
+        let quote = next()?.parse::<f64>()?;
         let ms = next()?.parse::<i64>()?;
+        // Published trade IDs can skip. Do not invent a trade or rely on
+        // numerical continuity to prove volume. See verified_minutes.
         ensure!(
-            last.is_none_or(|prev: u64| prev.checked_add(1) == Some(id))
-                && first <= final_id
+            last.is_none_or(|prev| id > prev)
                 && ms >= last_ms
                 && ms < (day + DAY) * 1000
                 && price.is_finite()
                 && price > 0.
                 && size.is_finite()
                 && size > 0.
-                && matches!(next()?, "true" | "false" | "True" | "False"),
-            "聚合成交时间、编号或价格无效"
+                && quote.is_finite()
+                && quote >= 0.
+                && matches!(next()?, "true" | "false" | "True" | "False")
+                && cols.next().is_none(),
+            "逐笔成交时间、编号、数量或价格无效"
         );
         last = Some(id);
         last_ms = ms;
@@ -76,7 +83,7 @@ fn fold(input: impl Read, day: i64) -> Result<Vec<Bar>> {
     }
     ensure!(
         reader.into_inner().limit() > 0 && !rows.is_empty(),
-        "聚合成交内容过大或为空"
+        "逐笔成交内容过大或为空"
     );
     for b in &rows {
         b.validate(10)?;
@@ -84,34 +91,34 @@ fn fold(input: impl Read, day: i64) -> Result<Vec<Bar>> {
     Ok(rows)
 }
 
-// Resume a dropped connection only if the server confirms the exact tail
-// of the same size. The digest still covers the whole archive, never a part.
-fn length(response: &reqwest::Response, offset: u64, total: Option<u64>) -> Result<Option<u64>> {
-    use reqwest::{StatusCode, header::CONTENT_RANGE};
-    if offset == 0 {
-        let n = response.content_length();
-        ensure!(
-            response.status() == StatusCode::OK && n.is_none_or(|v| v > 0 && v <= COMPRESSED),
-            "聚合成交日档过大或不完整"
-        );
-        return Ok(n);
+// Verify each minute using the complete day, even if only a few seconds
+// were requested. A missing or conflicting minute stays open for another
+// provider. Never distribute its price or volume across missing slots.
+fn verified_minutes(rows: &[Bar], minutes: &[Bar], day: i64) -> Vec<Bar> {
+    let mut verified = Vec::with_capacity(rows.len());
+    let index = |b: &Bar| (b.ts - 1 - day) / 60;
+    for group in rows.chunk_by(|a, b| index(a) == index(b)) {
+        let Some((last, rest)) = group.split_last() else {
+            continue;
+        };
+        let slot = index(last);
+        let Some(official) = minutes.get(slot as usize) else {
+            continue;
+        };
+        let observed = tape::combine_tail(rest, *last);
+        if official.ts == day + (slot + 1) * 60
+            && (observed.open, observed.high, observed.low, observed.close)
+                == (official.open, official.high, official.low, official.close)
+            && (observed.volume - official.volume).abs() <= 1e-7 + official.volume * 1e-9
+        {
+            verified.extend_from_slice(group);
+        }
     }
-    let n = total
-        .filter(|n| offset < *n)
-        .context("聚合成交日档长度无效")?;
-    let expected = format!("bytes {offset}-{}/{n}", n - 1);
-    ensure!(
-        response.status() == StatusCode::PARTIAL_CONTENT
-            && response
-                .headers()
-                .get(CONTENT_RANGE)
-                .is_some_and(|value| value == expected.as_str())
-            && response.content_length().is_none_or(|v| v == n - offset),
-        "聚合成交续传区间不匹配"
-    );
-    Ok(Some(n))
+    verified
 }
 
+// Resume a dropped connection only if the server confirms the exact tail
+// of the same size. The digest still covers the whole archive, never a part.
 async fn download<F: Future<Output = Result<reqwest::Response>>>(
     digest: [u8; 32],
     mut request: impl FnMut(u64) -> F,
@@ -125,12 +132,12 @@ async fn download<F: Future<Output = Result<reqwest::Response>>>(
             tokio::time::sleep(std::time::Duration::from_millis(400 * attempt)).await;
         }
         let mut response = request(count).await?;
-        total = length(&response, count, total)?;
+        total = collector::archive_length(&response, count, total, COMPRESSED)?;
         loop {
             match response.chunk().await {
                 Ok(Some(part)) => {
                     count += part.len() as u64;
-                    ensure!(count <= total.unwrap_or(COMPRESSED), "聚合成交日档过大");
+                    ensure!(count <= total.unwrap_or(COMPRESSED), "逐笔成交日档过大");
                     hasher.update(&part);
                     file.write_all(&part).await?;
                 }
@@ -148,34 +155,33 @@ async fn download<F: Future<Output = Result<reqwest::Response>>>(
         if total.is_none_or(|n| count == n) {
             ensure!(
                 digest == <[u8; 32]>::from(hasher.finalize()),
-                "聚合成交日档校验失败"
+                "逐笔成交日档校验失败"
             );
             file.flush().await?;
             return Ok(file.into_std().await);
         }
     }
-    anyhow::bail!("聚合成交日档下载不完整")
+    anyhow::bail!("逐笔成交日档下载不完整")
 }
 
-async fn load(symbol: &str, day: i64) -> Result<Vec<Bar>> {
-    let _slot = DOWNLOAD.acquire().await?;
+async fn load(cache: &Cache, symbol: &str, day: i64) -> Result<Vec<Bar>> {
     let contract = Venue::Binance.contract(symbol)?;
     let stamp = super::date(day)?.format("%F");
-    let name = format!("{contract}-aggTrades-{stamp}");
-    let url = format!(
-        "https://data.binance.vision/data/futures/um/daily/aggTrades/{contract}/{name}.zip"
-    );
+    let name = format!("{contract}-trades-{stamp}");
+    let url =
+        format!("https://data.binance.vision/data/futures/um/daily/trades/{contract}/{name}.zip");
     let expected = checksum(
         &name,
         &quotes::fetch(format!("{url}.CHECKSUM"), 3600).await?,
     )?;
-    let file = download(expected, |offset| collector::aggregate_day(&url, offset)).await?;
+    let minutes = cache.binance_day(symbol, day, 60).await?;
+    let file = download(expected, |offset| collector::trade_day(&url, offset)).await?;
     tokio::task::spawn_blocking(move || {
         let mut archive = zip::ZipArchive::new(file)?;
         ensure!(archive.len() == 1, "日档文件数错误");
         let csv = archive.by_name(&format!("{name}.csv"))?;
-        ensure!(csv.is_file() && csv.size() <= EXPANDED, "聚合成交文件无效");
-        fold(csv, day)
+        ensure!(csv.is_file() && csv.size() <= EXPANDED, "逐笔成交文件无效");
+        Ok(verified_minutes(&fold(csv, day)?, &minutes, day))
     })
     .await?
 }
@@ -233,10 +239,17 @@ impl Days {
     }
 }
 
-pub(super) async fn missing(symbol: &str, w: Window) -> Result<Vec<Bar>> {
+pub(super) async fn missing(
+    cache: &Cache,
+    inst: &crate::domain::Instrument,
+    w: Window,
+) -> Result<Vec<Bar>> {
     let day = w.start / DAY * DAY;
     ensure!(w.start < w.end && w.end <= day + DAY, "日档区间错误");
-    let mut rows = load(symbol, day).await?;
+    let _slot = DOWNLOAD.acquire().await?;
+    let mut rows = cache
+        .verified_trade_day(inst, day, load(cache, &inst.symbol, day))
+        .await?;
     rows.retain(|b| b.ts > w.start && b.ts <= w.end);
     Ok(rows)
 }
@@ -329,7 +342,7 @@ mod tests {
                 .body("def")
                 .unwrap()
                 .into();
-            assert!(length(&response, 3, Some(6)).is_err());
+            assert!(collector::archive_length(&response, 3, Some(6), COMPRESSED).is_err());
         }
         let mismatch = download([0; 32], |_| {
             std::future::ready(Ok(axum::http::Response::new("abc").into()))
@@ -340,19 +353,45 @@ mod tests {
     }
 
     #[test]
-    fn aggregates_real_trades_only_and_rejects_noncontiguous_inputs() -> Result<()> {
-        let csv = "agg_trade_id,price,quantity,first_trade_id,last_trade_id,transact_time,is_buyer_maker\n1,10,0.25,2,4,155,true\n2,12,0.5,5,5,9999,false\n3,13,1,6,7,10000,true\n4,11,1,9,9,30001,false\n";
+    fn actual_trade_times_split_same_price_prints_at_the_close() -> Result<()> {
+        let csv = "id,price,qty,quote_qty,time,is_buyer_maker\n1,10,0.25,2.5,155,true\n2,12,0.5,6,9999,false\n4,12,1,12,10000,true\n5,11,1,11,30001,false\n6,13,2,26,60000,true\n";
         let rows = fold(csv.as_bytes(), 0)?;
-        assert_eq!(rows.iter().map(|b| b.ts).collect::<Vec<_>>(), [10, 20, 40]);
+        assert_eq!(
+            rows.iter().map(|b| b.ts).collect::<Vec<_>>(),
+            [10, 20, 40, 70]
+        );
         assert_eq!(
             (rows[0].open, rows[0].close, rows[0].volume),
             (10., 12., 0.75)
         );
+        assert_eq!((rows[1].open, rows[1].volume), (12., 1.));
+        let mut official = [
+            Bar {
+                ts: 60,
+                open: 10.,
+                high: 12.,
+                low: 10.,
+                close: 11.,
+                volume: 2.75,
+                ..Bar::default()
+            },
+            Bar { ts: 120, ..rows[3] },
+        ];
+        assert_eq!(verified_minutes(&rows, &official, 0), rows);
+        official[0].volume += 1.;
+        assert_eq!(verified_minutes(&rows, &official, 0), rows[3..]);
+        official[1].open = 12.;
+        assert!(verified_minutes(&rows, &official, 0).is_empty());
+        assert!(verified_minutes(&rows, &[], 0).is_empty());
         for broken in [
             csv.replace("9999", "10001"),
-            csv.replace("3,13", "5,13"),
-            csv.replace("30001", "86400000"),
+            csv.replace("4,12", "2,12"),
+            csv.replace("5,11", "3,11"),
+            csv.replace("60000", "86400000"),
             csv.replace("0.25", "NaN"),
+            csv.replace(",11,30001", ",inf,30001"),
+            csv.replace("9999,false", "9999,false,extra"),
+            "1,10,0.25,2,4,155,true\n".into(),
         ] {
             assert!(fold(broken.as_bytes(), 0).is_err());
         }

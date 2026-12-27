@@ -1,5 +1,5 @@
-//! Verified USD-M daily klines for chart replay. These are the same market
-//! as the futures REST feed, never a substitute for spot or mark prices.
+//! Verified USD-M daily inputs. Keep trade-derived research bars separate
+//! from official futures klines, spot prices, marks and execution data.
 use super::{Bar, Cache, DAY, Instrument, Result, ensure, fingerprint, quotes};
 use crate::exchange::venue::Venue;
 use anyhow::Context;
@@ -73,7 +73,58 @@ fn decode(name: &str, data: &[u8], day: i64, step: u32) -> Result<Vec<Bar>> {
 }
 
 impl Cache {
-    async fn binance_day(&self, symbol: &str, day: i64, step: u32) -> Result<Vec<Bar>> {
+    /// A partial gap still costs one full trade archive. Keep only the
+    /// verified day of ten-second bars, not the downloaded trades or ZIP.
+    /// The caller serializes per-day reads and clips to its own gap.
+    pub(in crate::workbench::history) async fn verified_trade_day(
+        &self,
+        inst: &Instrument,
+        day: i64,
+        load: impl Future<Output = Result<Vec<Bar>>>,
+    ) -> Result<Vec<Bar>> {
+        let key = fingerprint(&("research-um-trades-v1", &inst.symbol))?;
+        let old: Option<Vec<u8>> = sqlx::query_scalar(
+            "SELECT data FROM candle_chunks WHERE feed=? AND slot=? AND length(data)<=1048576",
+        )
+        .bind(&key)
+        .bind(day)
+        .fetch_optional(&self.0)
+        .await?;
+        if let Some(bytes) = old
+            && let Ok(block) = super::Block::unpack(&bytes, day, DAY, inst, 10)
+            && block.origins.is_empty()
+            && !block.rows.is_empty()
+            && block
+                .rows
+                .iter()
+                .all(|b| b.volume > 0. && b.visible() == b.ts)
+        {
+            return Ok(block.rows);
+        }
+        let rows = load.await?;
+        if rows.is_empty() {
+            return Ok(rows);
+        }
+        let block = super::Block {
+            rows,
+            origins: vec![],
+        };
+        let bytes = block.pack()?;
+        sqlx::query("INSERT OR REPLACE INTO candle_chunks(feed,slot,data) VALUES(?,?,?)")
+            .bind(&key)
+            .bind(day)
+            .bind(bytes)
+            .execute(&self.0)
+            .await?;
+        Ok(block.rows)
+    }
+
+    pub(in crate::workbench::history) async fn binance_day(
+        &self,
+        symbol: &str,
+        day: i64,
+        step: u32,
+    ) -> Result<Vec<Bar>> {
         let date = chrono::DateTime::from_timestamp(day, 0).context("日归档日期无效")?;
         let contract = Venue::Binance.contract(symbol)?;
         let period = format!("{}m", step / 60);
@@ -158,6 +209,46 @@ mod tests {
         let mut data = checksum("prices", sum.as_bytes())?.to_vec();
         data.extend_from_slice(&raw);
         Ok(data)
+    }
+
+    #[tokio::test]
+    async fn another_gap_in_a_checked_day_reuses_prints_without_exposing_a_native_feed()
+    -> Result<()> {
+        use crate::{
+            storage::Store,
+            workbench::tape::{Source, sample},
+        };
+        let dir = tempfile::tempdir()?;
+        let db = Store::open(dir.path()).await?;
+        let cache = Cache::workspace(&db, "print-cache").await?;
+        let inst = Source::Sample.instrument("gate", "ETH_USDT").await?;
+        let day = crate::workbench::replay::parse("2025-01-01")?;
+        let data = sample("ETH_USDT", day, day + 60, 10).collect::<Vec<_>>();
+        let first = cache
+            .verified_trade_day(&inst, day, async { Ok(data.clone()) })
+            .await?;
+        assert_eq!(first, data);
+        let again = cache
+            .verified_trade_day(&inst, day, async {
+                anyhow::bail!("不应重复下载日档")
+            })
+            .await?;
+        assert_eq!(again, first);
+        assert!(cache.native(&inst, 10, day, day + 60).await?.is_none());
+        assert!(
+            cache
+                .verified_trade_day(&inst, day + DAY, async { Ok(vec![]) })
+                .await?
+                .is_empty()
+        );
+        let other = Cache::workspace(&db, "other").await?;
+        assert!(
+            other
+                .verified_trade_day(&inst, day, async { Ok(vec![]) })
+                .await?
+                .is_empty()
+        );
+        Ok(())
     }
 
     #[test]

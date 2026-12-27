@@ -17,6 +17,13 @@ use std::{
     path::Path,
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Aggregation {
+    Trades,
+    ActiveSeconds,
+}
+
 /// UTC candle opens in [from, to). Quantity is always in base currency.
 /// Kept alongside the immutable input so a replay never needs the network.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -24,6 +31,9 @@ use std::{
 pub struct Replacement {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub spot: bool,
+    /// Absent for native-resolution candles and older reports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aggregation: Option<Aggregation>,
     pub exchange: String,
     pub symbol: String,
     pub from: i64,
@@ -32,6 +42,16 @@ pub struct Replacement {
     pub rows: u64,
 }
 impl Replacement {
+    pub(crate) fn legacy_aggregation(&self) -> bool {
+        !self.spot
+            && self.step == 10
+            && match self.exchange.as_str() {
+                "binance" => self.aggregation != Some(Aggregation::Trades),
+                "okx" => self.aggregation != Some(Aggregation::ActiveSeconds),
+                _ => false,
+            }
+    }
+
     pub(crate) fn clipped(&self, start: i64, end: i64) -> Option<Self> {
         let from = self.from.max(start);
         let to = self.to.min(end);

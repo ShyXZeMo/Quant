@@ -159,7 +159,7 @@ pub(super) async fn collect(
     // The price and indicator loaders independently stop at their last close.
     let (marks, funding, ()) = tokio::try_join!(
         chart_marks(&inst, input.seconds, start, end, now, &mut input.evidence),
-        feed::rates(&inst, start, end),
+        Box::pin(historical::funding::history(&inst, start, end)),
         feed::Candles::Chart {
             cache,
             instrument: &inst,

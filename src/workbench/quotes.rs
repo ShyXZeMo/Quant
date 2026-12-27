@@ -17,10 +17,25 @@ use tokio::sync::{Mutex, Semaphore};
 const GATE: &str = "https://api.gateio.ws/api/v4/futures/usdt";
 static CHANNELS: Semaphore = Semaphore::const_new(4);
 static CLIENT: LazyLock<Result<reqwest::Client>> = LazyLock::new(collector::client);
+// A day-by-day replay may request a missing monthly file dozens of times.
+// Only explicit archive misses are shared, for at most one minute.
+#[derive(Clone, Copy, Debug)]
+struct MissingArchive(reqwest::StatusCode);
+impl std::fmt::Display for MissingArchive {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Gate 公开归档暂不可用（{}）", self.0)
+    }
+}
+
 struct Cached {
     url: String,
-    body: Arc<[u8]>,
+    body: Result<Arc<[u8]>, MissingArchive>,
     expires: Instant,
+}
+impl Cached {
+    fn size(&self) -> usize {
+        self.body.as_ref().map_or(0, |body| body.len())
+    }
 }
 static CACHE: Mutex<VecDeque<Cached>> = Mutex::const_new(VecDeque::new());
 
@@ -100,7 +115,7 @@ pub(super) async fn fetch(url: String, ttl: u64) -> Result<Arc<[u8]>> {
         .iter()
         .find(|row| row.url == url && row.expires > Instant::now())
     {
-        return Ok(Arc::clone(&found.body));
+        return found.body.clone().map_err(anyhow::Error::msg);
     }
     // Many historical pages for spot, reference and marks share one venue
     // budget. Space cache misses without delaying uncached close-boundary
@@ -120,26 +135,35 @@ pub(super) async fn fetch(url: String, ttl: u64) -> Result<Arc<[u8]>> {
         .as_ref()
         .map_err(|e| anyhow::anyhow!("无法初始化行情客户端 {e}"))?;
     let bytes = if file {
-        archive_request(|| collector::get(client, &url)).await
+        archive_request(|| Box::pin(collector::gate_archive(client, &url))).await
     } else {
         collector::get(client, &url).await
     }
-    .context("读取交易所公开行情失败")?;
-    let body: Arc<[u8]> = Arc::from(bytes);
+    .context("读取交易所公开行情失败");
+    let body: Result<Arc<[u8]>, MissingArchive> = match bytes {
+        Ok(bytes) => Ok(Arc::from(bytes)),
+        Err(e) if file => match missing_status(&e) {
+            Some(status) => Err(MissingArchive(status)),
+            None => return Err(e),
+        },
+        Err(e) => return Err(e),
+    };
+    let ttl = if body.is_err() { ttl.min(60) } else { ttl };
+    let size_of_new = body.as_ref().map_or(0, |b| b.len());
     let mut cache = CACHE.lock().await;
     let now = Instant::now();
     cache.retain(|row| row.expires > now && row.url != url);
-    let mut size: usize = cache.iter().map(|c| c.body.len()).sum();
-    while cache.len() >= 96 || size + body.len() > 16 * 1024 * 1024 {
+    let mut size: usize = cache.iter().map(Cached::size).sum();
+    while cache.len() >= 96 || size + size_of_new > 16 * 1024 * 1024 {
         let Some(row) = cache.pop_front() else { break };
-        size -= row.body.len();
+        size -= row.size();
     }
     cache.push_back(Cached {
         url,
         body: body.clone(),
         expires: now + Duration::from_secs(ttl),
     });
-    Ok(body)
+    body.map_err(anyhow::Error::msg)
 }
 
 fn number(v: &Value) -> Option<f64> {
@@ -381,10 +405,14 @@ pub(super) async fn replay(
 // Only explicit missing REST pages count as gaps here. Transport fallback is
 // confined to the research archive loader, never a live or execution request.
 pub(super) fn missing(error: &anyhow::Error) -> bool {
+    error.is::<MissingArchive>() || missing_status(error).is_some()
+}
+
+fn missing_status(error: &anyhow::Error) -> Option<reqwest::StatusCode> {
     error
         .downcast_ref::<reqwest::Error>()
         .and_then(|e| e.status())
-        .is_some_and(|s| s == reqwest::StatusCode::NOT_FOUND || s == reqwest::StatusCode::GONE)
+        .filter(|&s| s == reqwest::StatusCode::NOT_FOUND || s == reqwest::StatusCode::GONE)
 }
 
 /// A transport error in one of hundreds of historical pages must not
@@ -641,6 +669,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn shared_missing_archive_is_still_a_gap_not_a_transient_or_empty_candle() {
+        let url = "https://coalesce.invalid/missing-month.csv.gz";
+        let cached = Cached {
+            url: url.into(),
+            body: Err(MissingArchive(reqwest::StatusCode::NOT_FOUND)),
+            expires: Instant::now() + Duration::from_secs(60),
+        };
+        assert_eq!(cached.size(), 0);
+        CACHE.lock().await.push_back(cached);
+        let err = fetch(url.into(), 3600)
+            .await
+            .unwrap_err()
+            .context("daily slice");
+        assert!(missing(&err));
+        assert!(!temporary(&err));
+        CACHE.lock().await.retain(|item| item.url != url);
+    }
+
+    #[tokio::test]
     async fn identical_requests_wait_for_the_first_download_and_reuse_its_result() {
         let key = "https://coalesce.invalid/symbol?interval=60";
         let lock = flight(key);
@@ -652,7 +699,7 @@ mod tests {
         assert!(!reader.is_finished());
         CACHE.lock().await.push_back(Cached {
             url: key.into(),
-            body: Arc::from(&b"cached"[..]),
+            body: Ok(Arc::from(&b"cached"[..])),
             expires: Instant::now() + Duration::from_secs(20),
         });
         drop(guard);

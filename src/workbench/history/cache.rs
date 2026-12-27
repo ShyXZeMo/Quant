@@ -4,6 +4,8 @@
 pub(super) mod daily;
 mod deals;
 mod observations;
+pub(super) use observations::verified_prints;
+mod published;
 use super::quotes;
 use crate::{
     domain::{Bar, Instrument, fingerprint},
@@ -48,7 +50,7 @@ impl Block {
         ZlibDecoder::new(bytes)
             .take(4 * 1024 * 1024)
             .read_to_end(&mut decoded)?;
-        let block: Self = serde_json::from_slice(&decoded)?;
+        let mut block: Self = serde_json::from_slice(&decoded)?;
         let mut last = day;
         for bar in &block.rows {
             bar.validate(step)?;
@@ -66,11 +68,50 @@ impl Block {
                 "缓存补源区间错误"
             );
         }
+        // Retire only old ten-second substitutes that could assign a
+        // grouped or empty second to the open, on both read and merge. The
+        // immutable archive in an existing report is never read through here.
+        if step == 10 && block.origins.iter().any(Replacement::legacy_aggregation) {
+            let mut old = block
+                .origins
+                .iter()
+                .filter(|r| r.legacy_aggregation())
+                .map(|r| (r.from, r.to))
+                .collect::<Vec<_>>();
+            old.sort_unstable();
+            let mut old = old.into_iter().peekable();
+            block.rows.retain(|b| {
+                while old.peek().is_some_and(|&(_, end)| end < b.ts) {
+                    old.next();
+                }
+                !old.peek().is_some_and(|&(start, _)| start < b.ts)
+            });
+            block.origins.retain(|r| !r.legacy_aggregation());
+        }
         Ok(block)
     }
 
-    // Older daily blocks and new hourly blocks can intersect. Keep the
-    // original price and its provenance together, including concurrent fills.
+    fn substituted(&self, close: i64) -> bool {
+        self.origins.iter().any(|r| r.from < close && close <= r.to)
+    }
+
+    // A native close takes precedence over a substitute in an overlapping
+    // daily/hourly block, regardless of database row or writer order.
+    fn promote(&mut self, index: usize, bar: Bar, origins: &[Replacement], step: u32) {
+        let covers = |r: &Replacement| r.from < bar.ts && bar.ts <= r.to;
+        let Some(i) = self.origins.iter().position(covers) else {
+            return;
+        };
+        if origins.iter().any(covers) {
+            return;
+        }
+        let prior = self.origins.swap_remove(i);
+        self.origins
+            .extend(prior.clipped(prior.from, bar.ts - i64::from(step)));
+        self.origins.extend(prior.clipped(bar.ts, prior.to));
+        self.rows[index] = bar;
+    }
+
     fn insert(&mut self, rows: &[Bar], origins: &[Replacement], step: u32) {
         let existing = self.rows.len();
         if rows.is_empty() {
@@ -85,10 +126,8 @@ impl Block {
             return;
         }
         for row in rows {
-            if self.rows[..existing]
-                .binary_search_by_key(&row.ts, |r| r.ts)
-                .is_ok()
-            {
+            if let Ok(index) = self.rows[..existing].binary_search_by_key(&row.ts, |r| r.ts) {
+                self.promote(index, *row, origins, step);
                 continue;
             }
             self.rows.push(*row);
@@ -110,19 +149,29 @@ fn slot(bar: &Bar) -> i64 {
 // Compact adjacent pieces after splitting at midnight or at a cached edge.
 pub(crate) fn coalesce(changes: &mut Vec<Replacement>) {
     changes.sort_unstable_by(|a, b| {
-        (&a.symbol, a.spot, a.step, &a.exchange, a.from).cmp(&(
-            &b.symbol,
-            b.spot,
-            b.step,
-            &b.exchange,
-            b.from,
-        ))
+        (
+            &a.symbol,
+            a.spot,
+            a.aggregation,
+            a.step,
+            &a.exchange,
+            a.from,
+        )
+            .cmp(&(
+                &b.symbol,
+                b.spot,
+                b.aggregation,
+                b.step,
+                &b.exchange,
+                b.from,
+            ))
     });
     changes.dedup_by(|next, prior| {
         // The same input can warm an indicator and drive the execution clock.
         // Count the union, even if two readers started at different times.
         if prior.to >= next.from
             && prior.spot == next.spot
+            && prior.aggregation == next.aggregation
             && prior.symbol == next.symbol
             && prior.step == next.step
             && prior.step > 0
@@ -354,20 +403,21 @@ impl Cache {
         changes: &mut Vec<Replacement>,
     ) -> Result<(Vec<Bar>, u64)> {
         let base = if step == 30 { 10 } else { step };
-        let (bars, cached) = self
-            .range(
-                inst,
-                Series::Futures(base),
-                start,
-                end,
-                changes,
-                |lo, hi| async move {
-                    let mut origins = vec![];
-                    let bars = quotes::research_bars(inst, base, lo, hi, &mut origins).await?;
-                    Ok((bars, origins))
-                },
-            )
-            .await?;
+        // The multi-venue reader can hold an HTTP transfer and a DB
+        // merge state. Keep that future out of each nested worker frame.
+        let (bars, cached) = Box::pin(self.range(
+            inst,
+            Series::Futures(base),
+            start,
+            end,
+            changes,
+            |lo, hi| async move {
+                let mut origins = vec![];
+                let bars = quotes::research_bars(self, inst, base, lo, hi, &mut origins).await?;
+                Ok((bars, origins))
+            },
+        ))
+        .await?;
         if base == step {
             Ok((bars, cached))
         } else {
@@ -420,7 +470,23 @@ impl Cache {
             "无效分段行情范围"
         );
         let key = fingerprint(&(label, inst, step))?;
-        let blocks = self.blocks(&key, inst, step, start, end).await?;
+        let mut blocks = self.blocks(&key, inst, step, start, end).await?;
+        let fresh = if inst.exchange == "gate" {
+            let spot = matches!(series, Series::Spot);
+            let native = published::refresh(
+                &mut blocks,
+                step,
+                spot,
+                start..end,
+                chrono::Utc::now().timestamp(),
+                |from, to| super::gate_file(inst, step, from, to, true, spot),
+            )
+            .await?;
+            self.save(&key, inst, step, &native, &[]).await?;
+            native.len()
+        } else {
+            0
+        };
         let mut data = Vec::with_capacity(((end - start) / w) as usize);
         let mut cursor = start;
         let mut gaps = vec![];
@@ -437,7 +503,7 @@ impl Cache {
         if cursor < end {
             gaps.push((cursor, end))
         }
-        let reused = data.len() as u64;
+        let reused = (data.len() - fresh) as u64;
         for (lo, hi) in gaps {
             let (more, origins) = fetch(lo, hi).await?;
             check_range(&more, step, lo, hi)?;
@@ -454,7 +520,10 @@ impl Cache {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::workbench::tape::{Source, sample};
+    use crate::{
+        market::archive::Aggregation,
+        workbench::tape::{Source, sample},
+    };
     #[tokio::test]
     async fn spot_cache_requests_only_unseen_closed_hours_and_isolates_contracts() -> Result<()> {
         let root = tempfile::tempdir()?;
@@ -497,9 +566,98 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn old_aggregations_expire_without_losing_native_or_checked_rows() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Store::open(dir.path()).await?;
+        let cache = Cache::workspace(&db, "old-print-time").await?;
+        let inst = Source::Sample.instrument("bitget", "ETH_USDT").await?;
+        let start = crate::workbench::replay::parse("2025-01-01")?;
+        let end = start + 60;
+        let series = Series::Futures(10);
+        let original = sample("ETH_USDT", start, end, 10).collect::<Vec<_>>();
+        let segment = |from: i64, to: i64, exchange: &str, aggregation: bool| Replacement {
+            spot: false,
+            aggregation: aggregation.then_some(match exchange {
+                "okx" => Aggregation::ActiveSeconds,
+                _ => Aggregation::Trades,
+            }),
+            symbol: "ETH_USDT".into(),
+            exchange: exchange.into(),
+            from: start + from,
+            to: start + to,
+            rows: ((to - from) / 10) as u64,
+            step: 10,
+        };
+        let old = vec![
+            segment(40, 50, "binance", false),
+            segment(30, 40, "okx", true),
+            segment(10, 30, "binance", false),
+        ];
+        let key = fingerprint(&("research-v1", &inst, 10_u32))?;
+        cache.save(&key, &inst, 10, &original, &old).await?;
+        assert!(!serde_json::to_string(&old[0])?.contains("aggregation"));
+        assert!(segment(30, 40, "okx", false).legacy_aggregation());
+        let mut changes = vec![];
+        let mut calls = vec![];
+        let (result, count) = cache
+            .range(&inst, series, start, end, &mut changes, |lo, hi| {
+                calls.push((lo - start, hi - start));
+                let span = segment(lo - start, hi - start, "binance", true);
+                async move {
+                    let mut rows = sample("ETH_USDT", lo, hi, 10).collect::<Vec<_>>();
+                    for b in &mut rows {
+                        b.volume += 80.;
+                    }
+                    Ok((rows, vec![span]))
+                }
+            })
+            .await?;
+        assert_eq!(count, 3);
+        assert_eq!(calls, [(10, 30), (40, 50)]);
+        for i in [0, 3, 5] {
+            assert_eq!(result[i], original[i]);
+        }
+        for i in [1, 2, 4] {
+            assert_ne!(result[i].volume, original[i].volume);
+        }
+        let mut next = vec![];
+        let (later, reused) = cache
+            .range(&inst, series, start, end, &mut next, |_, _| async {
+                anyhow::bail!("重复下载")
+            })
+            .await?;
+        assert_eq!(reused, 6);
+        assert_eq!(later, result);
+        coalesce(&mut changes);
+        coalesce(&mut next);
+        assert_eq!(changes, next);
+        assert_eq!(
+            next,
+            [
+                segment(10, 30, "binance", true),
+                segment(30, 40, "okx", true),
+                segment(40, 50, "binance", true)
+            ]
+        );
+        assert!(cache.native(&inst, 10, start, end).await?.is_none());
+        assert_eq!(
+            cache.native(&inst, 10, start, start + 10).await?.unwrap(),
+            original[..1]
+        );
+        let mut mixed = vec![
+            segment(0, 10, "binance", false),
+            segment(10, 20, "binance", true),
+        ];
+        coalesce(&mut mixed);
+        assert_eq!(mixed.len(), 2);
+        Ok(())
+    }
+
     #[test]
     fn overlapping_research_inputs_report_each_substituted_close_once() {
         let piece = |exchange: &str, from, to| Replacement {
+            aggregation: None,
             spot: false,
             exchange: exchange.into(),
             symbol: "ETH_USDT".into(),
@@ -532,7 +690,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let db = Store::open(dir.path()).await?;
         let cache = Cache::workspace(&db, "spotcheck").await?;
-        let inst = Source::Sample.instrument("gate", "ETH_USDT").await?;
+        let inst = Source::Sample.instrument("bitget", "ETH_USDT").await?;
         let start = 1_700_000_100;
         let end = start + 600;
         let mut all = vec![];
@@ -559,6 +717,7 @@ mod tests {
                             })
                             .collect();
                         let change = Replacement {
+                            aggregation: None,
                             spot,
                             exchange: "binance".into(),
                             symbol: "ETH_USDT".into(),
@@ -599,7 +758,7 @@ mod tests {
             workspace: "legacy".into(),
             role: "editor".into(),
         };
-        let inst = Source::Sample.instrument("gate", "ETH_USDT").await?;
+        let inst = Source::Sample.instrument("bitget", "ETH_USDT").await?;
         let cache = Cache::open(&db, &a).await?;
         let second = Cache::open(&db, &a).await?;
         let key = fingerprint(&("research-v1", &inst, 10_u32))?;
@@ -609,6 +768,7 @@ mod tests {
         let past = Block {
             rows: all[..3].to_vec(),
             origins: vec![Replacement {
+                aggregation: Some(Aggregation::ActiveSeconds),
                 spot: false,
                 exchange: "okx".into(),
                 symbol: inst.symbol.clone(),
@@ -668,7 +828,7 @@ mod tests {
             workspace: "cache".into(),
             role: "editor".into(),
         };
-        let inst = Source::Sample.instrument("gate", "ETH_USDT").await?;
+        let inst = Source::Sample.instrument("bitget", "ETH_USDT").await?;
         let cache = Cache::open(&db, &a).await?;
         let start = crate::workbench::replay::parse("2025-01-04T23:58")?;
         let calls = std::sync::Mutex::new(vec![]);
@@ -678,6 +838,7 @@ mod tests {
                 Ok((
                     sample("ETH_USDT", lo, hi, 60).collect(),
                     vec![Replacement {
+                        aggregation: None,
                         spot: false,
                         exchange: "binance".into(),
                         symbol: "ETH_USDT".into(),

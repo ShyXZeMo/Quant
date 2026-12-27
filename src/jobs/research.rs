@@ -372,7 +372,9 @@ pub(super) async fn materialize(db: &Store, lease: &Lease) -> Result<Option<Job>
         })
         .await?
     };
-    tokio::pin!(prepare);
+    // The queued task owns the whole preparation pipeline. Keep the
+    // lease loop small even on workers with a default Windows stack.
+    let mut prepare = Box::pin(prepare);
     let mut timer = tokio::time::interval(Duration::from_secs(1));
     let (job, stage, sha, total, tape_hash) = loop {
         tokio::select! {

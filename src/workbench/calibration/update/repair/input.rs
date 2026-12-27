@@ -1,7 +1,10 @@
 //! The repair lane can read verified public trades for a missing archive
 //! interval. It never serves an order, a live learner or a research report.
 use super::{Bar, Cache, Instrument, Replayed, Result, ensure, feed};
-use crate::{market::policy::MarkClock, workbench::history};
+use crate::{
+    market::policy::MarkClock,
+    workbench::{history, quotes},
+};
 
 pub(super) struct Observations {
     pub seconds: u32,
@@ -102,10 +105,7 @@ async fn gate(
                 return cache.chart_archive(inst, step, start, end, rows).await;
             }
             Ok(_) => {}
-            Err(e)
-                if start < now - 9900 * i64::from(step)
-                    && e.downcast_ref::<reqwest::Error>().and_then(|x| x.status())
-                        == Some(reqwest::StatusCode::NOT_FOUND) => {}
+            Err(e) if start < now - 9900 * i64::from(step) && quotes::missing(&e) => {}
             Err(e) => return Err(e),
         }
     }

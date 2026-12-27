@@ -331,6 +331,9 @@ impl Projection {
                 "{} · {source} · 每 {} 秒采样，按逐笔成交、标记价格和历史资金费结算。",
                 run.exchange, run.sample_seconds
             )];
+            if run.exchange == "gate" && run.uses_public_history() {
+                lines.push("Gate 历史资金费按实际记录时间入账。整点后 5 秒内的结算可使用该整点已收盘的标记价估算。".into());
+            }
             if let Some(stats) = &self.trades.calibrated {
                 lines.push(format!("逐笔成交 {} 笔，净收益目标成交 {} 笔，保证金保护 {} 笔。整笔净盈亏已扣除手续费及资金费。", stats.prints, stats.limits, stats.maintenance));
                 if bound.policy.costs.allow_open_fallback {
