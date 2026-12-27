@@ -2,6 +2,8 @@
 import { computed, onMounted, ref } from 'vue'
 import { Check, Copy, Ticket, ShieldCheck, UserRound, RefreshCw, Plus, Ban, Link2 } from '@lucide/vue'
 import { api, notify } from '../api'
+import type { Software } from './useSoftwareUpdate'
+defineProps<{ site?: Software }>()
 type Role = 'member' | 'admin'
 type Invite = {
   id: string
@@ -129,7 +131,17 @@ onMounted(() => run(load))
               <component :is="item === 'admin' ? ShieldCheck : UserRound" :size="17" />
               <b>{{ item === 'admin' ? '管理员' : '普通用户' }}</b>
               <Check v-if="role === item" :size="15" />
-              <small>{{ item === 'admin' ? '管理自己的工作区与注册邀请' : '管理自己的工作区' }}</small>
+              <small>
+                {{
+                  item === 'member'
+                    ? '管理自己的工作区'
+                    : site?.backup_download
+                      ? '管理邀请、升级全站并下载所有账号的备份'
+                      : site?.managed
+                        ? '管理邀请与站点升级'
+                        : '管理自己的工作区与注册邀请'
+                }}
+              </small>
             </button>
           </div>
           <div class="invite-fields">

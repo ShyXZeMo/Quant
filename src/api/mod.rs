@@ -88,6 +88,8 @@ fn configured_router(
         .nest("/desk", desk::routes())
         .route("/execution", get(execution::list).post(execution::replay))
         .route("/software", get(update::status).post(update::perform))
+        .route("/software/backups", get(update::backups::list))
+        .route("/software/backups/{id}", post(update::backups::download))
         .route("/templates", get(system::templates))
         .route("/validate", post(assets::validate))
         .route("/import", post(assets::import))

@@ -19,6 +19,7 @@ import { endSession, user, writable, engineVersion, hasDeskEdits } from '../work
 import type { Space } from '../types'
 
 import SoftwareUpdate from './SoftwareUpdate.vue'
+import type { Software } from './useSoftwareUpdate'
 import Invitations from './Invitations.vue'
 const admin = computed(
   () => user.value?.admin && writable.value && user.value?.workspace === user.value?.home,
@@ -38,7 +39,7 @@ try {
 } catch {
   /* Browser storage is optional. */
 }
-const software = ref<{ version: string }>()
+const software = ref<Software>()
 const spaces = ref<Space[]>([])
 const viewers = ref<string[]>([])
 const viewer = ref('')
@@ -244,7 +245,7 @@ onMounted(load)
         </div>
       </form>
     </div>
-    <Invitations v-if="admin && section === 'invitations'" />
+    <Invitations v-if="admin && section === 'invitations'" :site="software" />
     <SoftwareUpdate
       v-show="section === 'software'"
       :active="section === 'software'"

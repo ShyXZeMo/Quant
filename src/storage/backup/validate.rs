@@ -7,8 +7,14 @@ use anyhow::{Context, Result, ensure};
 use sqlx::Connection;
 use std::{collections::HashSet, fs, path::Path};
 
-pub async fn verify(source: &Path) -> Result<Backup> {
+pub(super) fn manifest(source: &Path) -> Result<Backup> {
     let path = source.join(MANIFEST);
+    ensure!(
+        source.symlink_metadata()?.is_dir()
+            && path.symlink_metadata()?.is_file()
+            && source.join("backup.sha256").symlink_metadata()?.is_file(),
+        "备份或清单路径无效"
+    );
     ensure!(
         fs::read_to_string(source.join("backup.sha256"))?.trim() == hash_file(&path)?,
         "备份清单校验失败"
@@ -18,11 +24,13 @@ pub async fn verify(source: &Path) -> Result<Backup> {
         backup.format == FORMAT && !backup.files.is_empty(),
         "备份版本或文件清单错误"
     );
+    Ok(backup)
+}
+
+pub async fn verify(source: &Path) -> Result<Backup> {
+    let backup = manifest(source)?;
     let root = source.join("data");
-    ensure!(
-        !root.symlink_metadata()?.is_symlink(),
-        "备份数据目录不得为链接"
-    );
+    ensure!(root.symlink_metadata()?.is_dir(), "备份数据目录不得为链接");
     let mut seen = HashSet::new();
     for (rel, info) in &backup.files {
         ensure!(

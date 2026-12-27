@@ -283,3 +283,76 @@ test('个人区外不可升级，管理员打开未完成进度只跟随，回�
   expect(writes).toBe(0)
   await expect(page.locator('.pref-product')).toContainText('v2.4.0')
 })
+
+test('管理员可下载升级备份、展开历史、重试，权限变化后隐藏备份列表', async ({ page }) => {
+  await connect(page)
+  let admin = true
+  let attempts = 0
+  const item = { id: '0.3.31-' + 'a'.repeat(32), target: '0.3.31', created: 1798350000, bytes: 6400000 }
+  const older = {
+    ...item,
+    id: '0.3.30-' + 'b'.repeat(32),
+    target: '0.3.30',
+    created: item.created - 86400,
+  }
+  await page.route('**/api/software', (route) =>
+    route.fulfill({
+      json: {
+        managed: true,
+        administrator: admin,
+        backup_download: admin,
+        platform: 'linux',
+        version: '0.3.31',
+        engine: '0.3.31',
+        available: false,
+        latest: { version: '0.3.31', checked: Date.now() / 1000, notes: '', restart: false },
+        progress: admin ? { id: '', version: '', phase: 'idle' } : undefined,
+      },
+    }),
+  )
+  await page.route('**/api/software/backups', (route) => {
+    expect(admin).toBeTruthy()
+    return route.fulfill({ json: [item, older] })
+  })
+  await page.route('**/api/software/backups/*', (route) => {
+    expect(route.request().method()).toBe('POST')
+    expect(route.request().headers()['x-quantxzemo']).toBe('1')
+    expect(
+      route
+        .request()
+        .url()
+        .endsWith('/' + item.id),
+    ).toBeTruthy()
+    if (++attempts === 1) return route.fulfill({ status: 409, json: { error: '备份校验未通过' } })
+    return route.fulfill({
+      contentType: 'application/zip',
+      body: Buffer.from('504b0506' + '00'.repeat(18), 'hex'),
+    })
+  })
+  await page.goto(base + '/lab/#settings')
+  const tab = page.getByRole('button', { name: '软件更新' })
+  await tab.click()
+  const panel = page.getByRole('region', { name: '升级备份' })
+  const button = panel.getByRole('button', { name: '下载到本地' })
+  await expect(button).toHaveCount(1)
+  await expect(panel).toContainText('升级至 v0.3.31 前')
+  await shot(page, 'server-backups')
+  await panel.getByText(/查看历史备份/).click()
+  await expect(button).toHaveCount(2)
+  await expect(panel).toContainText('升级至 v0.3.30 前')
+  await page.setViewportSize({ width: 375, height: 812 })
+  await fits(page)
+  await shot(page, 'server-backups-mobile')
+  await panel.getByText('收起历史备份').click()
+  await button.click()
+  await expect(panel.getByRole('alert')).toContainText('备份校验未通过')
+  const [download] = await Promise.all([page.waitForEvent('download'), button.click()])
+  expect(download.suggestedFilename()).toBe('QuantXZeMo-before-' + item.id + '.zip')
+  expect(await download.failure()).toBeNull()
+  expect(attempts).toBe(2)
+  admin = false
+  await page.reload()
+  await tab.click()
+  await expect(page.getByText('只有管理员可以在自己的工作区升级本站。')).toBeVisible()
+  await expect(panel).toHaveCount(0)
+})

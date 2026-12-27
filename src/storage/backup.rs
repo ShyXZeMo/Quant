@@ -1,5 +1,6 @@
 //! Portable, verifiable backups. Only named data classes enter the snapshot,
 //! never session keys, WAL sidecars, logs, temporary attempts or lock files.
+pub(crate) mod archive;
 mod validate;
 use super::{Staging, database::lock, hash_file, read_json, write_json};
 use crate::{ENGINE_VERSION, workspace::path_id};

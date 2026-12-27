@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
+import UpgradeBackups from './UpgradeBackups.vue'
 import {
   ArrowUpRight,
   CircleAlert,
@@ -18,6 +19,7 @@ const { software, pending, issue, progress, currentStep, latest, available, chec
     () => props.active,
     (s) => emit('state', s),
   )
+const downloading = ref(false)
 const labels = ['核验版本', '下载校验', '备份数据', '重启检查']
 const checked = computed(() =>
   latest.value
@@ -104,7 +106,7 @@ const title = computed(
               <small>有未完成的任务时会取消升级。</small>
             </div>
           </div>
-          <button class="primary" @click="install" :disabled="!!pending">
+          <button class="primary" @click="install" :disabled="!!pending || downloading">
             <Download :size="16" />
             {{
               software.managed ? '一键升级服务器' : latest.restart ? '备份并重启更新' : '备份并更新网页'
@@ -113,6 +115,17 @@ const title = computed(
         </div>
       </div>
     </section>
+    <UpgradeBackups
+      v-if="
+        active &&
+        writable &&
+        software?.managed &&
+        software.administrator &&
+        software.backup_download &&
+        currentStep < 0
+      "
+      @downloading="downloading = $event"
+    />
     <section class="pref-block">
       <h2>安装信息</h2>
       <dl class="pref-info">

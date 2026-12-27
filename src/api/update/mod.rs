@@ -1,5 +1,6 @@
 //! Portable updates remain local-only. A managed site can opt into a
 //! narrowly scoped handoff to its own deployment supervisor.
+pub(super) mod backups;
 mod install;
 mod managed;
 mod manifest;
@@ -22,6 +23,7 @@ use tokio::sync::{Mutex, mpsc};
 pub(super) struct Updates {
     local: bool,
     manager: Option<managed::Manager>,
+    backups: Option<backups::Downloads>,
     app: Installation,
     cache: Mutex<Option<Verified>>,
     restart: mpsc::Sender<install::Restart>,
@@ -35,11 +37,16 @@ impl Updates {
     ) -> Result<(Arc<Self>, mpsc::Receiver<install::Restart>)> {
         let exe = std::fs::canonicalize(std::env::current_exe()?)?;
         let (restart, receive) = mpsc::channel(1);
+        let manager = managed::Manager::configured(addr, site)?;
+        let backups = manager
+            .as_ref()
+            .and_then(|_| backups::Downloads::configured());
         Ok((
             Arc::new(Self {
                 app: Installation { web, exe },
                 local,
-                manager: managed::Manager::configured(addr, site)?,
+                manager,
+                backups,
                 cache: Mutex::new(None),
                 restart,
             }),
@@ -99,6 +106,7 @@ impl Updates {
             data["managed"] = json!(true);
             data["administrator"] = json!(can_install);
             if can_install {
+                data["backup_download"] = json!(self.backups.is_some());
                 match manager.status().await {
                     Ok(progress) => {
                         if progress.phase.active() {
@@ -185,6 +193,7 @@ pub(super) async fn perform(
     validate_target(release, &manifest::installed(&ctl.app.web))?;
     if let Some(manager) = &ctl.manager {
         release.info.native()?;
+        let _guard = ctl.backups.as_ref().map(|d| d.reserve()).transpose()?;
         install::idle(&db).await?;
         let progress = manager.install(release).await?;
         eprintln!(

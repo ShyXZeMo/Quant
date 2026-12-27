@@ -29,6 +29,7 @@ export interface Software {
   available: boolean
   managed?: boolean
   administrator?: boolean
+  backup_download?: boolean
   progress?: Progress
   unreachable?: boolean
 }
