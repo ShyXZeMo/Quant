@@ -310,6 +310,29 @@ fn read_chart(
     Ok((page, needed))
 }
 
+// The browser serializes a JSON number such as 1.0 as 1. Keep the full
+// saved document check for queue admission, allowing only exact, lossless
+// numeric representation changes. The worker independently reopens the
+// saved profile and checks the compiled market/model key before doing work.
+fn same_preview(saved: &Value, shown: &Value) -> bool {
+    match (saved, shown) {
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .all(|(key, value)| b.get(key).is_some_and(|other| same_preview(value, other)))
+        }
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| same_preview(x, y))
+        }
+        (Value::Number(a), Value::Number(b)) if a.is_f64() != b.is_f64() => {
+            const JS_SAFE: f64 = 9_007_199_254_740_991.0;
+            a.as_f64()
+                .is_some_and(|n| n.abs() <= JS_SAFE && Some(n) == b.as_f64())
+        }
+        _ => saved == shown,
+    }
+}
+
 pub(super) async fn page(q: Query, db: &Store, a: &Access, view: [i64; 2]) -> Result<Value> {
     ensure!(
         view[0] >= q.start && view[0] < view[1] && view[1] <= q.end,
@@ -327,7 +350,9 @@ pub(super) async fn page(q: Query, db: &Store, a: &Access, view: [i64; 2]) -> Re
     if !needed.is_empty() {
         let saved = if a.can_write() {
             let catalog = Catalog::load(db, a, None).await?;
-            catalog.find(&needed[0].id) == Some(&q.profile)
+            catalog
+                .find(&needed[0].id)
+                .is_some_and(|saved| same_preview(saved, &q.profile))
         } else {
             false
         };

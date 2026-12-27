@@ -942,7 +942,11 @@ test('预览 K 线冷启动自动生成历史多空，补内部缺口并在后�
   const fixture = join(learningRoot(workspace), 'profiles', 'Synthetic-Flow.json')
   const profile = JSON.parse(readFileSync(fixture, 'utf8'))
   profile.rules.warmup = 310
-  writeFileSync(fixture, JSON.stringify(profile))
+  // A stored float can come back from JSON.stringify as a whole number.
+  // The chart must still enqueue a cold build for this saved profile.
+  const stored = JSON.stringify(profile).replace('"price_buffer_bps":0,', '"price_buffer_bps":0.0,')
+  expect(stored).toContain('"price_buffer_bps":0.0,')
+  writeFileSync(fixture, stored)
   let warmed = false
   await page.evaluate((id) => localStorage.setItem('qx.tape.' + id, 'public'), workspace)
   const missing = end - 6 * 300

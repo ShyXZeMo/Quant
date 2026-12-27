@@ -115,3 +115,24 @@ fn an_empty_verified_window_overrides_every_estimate() {
         Vec::<[i64; 2]>::new()
     );
 }
+
+#[test]
+fn browser_can_round_trip_whole_numbers_without_admitting_a_draft() {
+    let saved = json!({"id":"A","values":[0.0, -3.0, {"scale":1.0, "cut":0.5}]});
+    let shown = json!({"id":"A","values":[0, -3, {"scale":1, "cut":0.5}]});
+    assert!(same_preview(&saved, &shown));
+    assert!(same_preview(&shown, &saved));
+    for draft in [
+        json!({"id":"A","values":[0, -3, {"scale":1, "cut":0.5000000000000001}]}),
+        json!({"id":"A","values":[0, -3, {"scale":"1", "cut":0.5}]}),
+        json!({"id":"A","values":[0, -3, {"scale":1, "cut":0.5, "flag":null}]}),
+        json!({"id":"A","values":[-3, 0, {"scale":1, "cut":0.5}]}),
+        json!({"id":"A","values":[0, -3]}),
+    ] {
+        assert!(!same_preview(&saved, &draft));
+    }
+    assert!(!same_preview(
+        &json!(9_007_199_254_740_993_u64),
+        &json!(9_007_199_254_740_992.0)
+    ));
+}
