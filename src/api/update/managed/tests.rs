@@ -122,6 +122,7 @@ async fn managed_install_is_pinned_to_a_fresh_release_and_an_idle_store() -> Res
     };
     let ctl = Arc::new(Updates {
         local: false,
+        backups: None,
         manager: Some(Manager {
             socket,
             site: Site::parse("https://demo.example")?,
