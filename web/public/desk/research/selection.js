@@ -147,6 +147,18 @@ function syncWindow(end=lastClose()){
   if(selectedStart()!==start)setInstant("start",utcInstant(start));
   if(utcSeconds(instant("end"))!==end)setInstant("end",utcInstant(end));
 }
+// Reselecting a venue or sample can hide the seconds fields. Snap the
+// two endpoints to the new close grid only on that explicit change.
+// Keep manual date entry untouched and do not request a future close.
+function alignPublicPeriod(){
+  const p=profile();
+  if(state.tail||frozenSource(p)||(!externalHistory(p)&&QuantDesk.network()!=="mainnet"))return;
+  const grid=closeStep(),start=selectedStart(),end=utcSeconds(instant("end"));
+  if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||end<=start||!(start%grid||end%grid))return;
+  const left=Math.floor(start/grid)*grid,right=Math.floor(end/grid)*grid;
+  if(left<earliestStart(p)||right<=left)return;
+  setInstant("start",utcInstant(left));setInstant("end",utcInstant(right));
+}
 function checkDates(p){
   const start=$("start"),end=$("end"),today=beijingTime(Date.now()/1000).slice(0,10),fixed=calibrated(p);
   const live=!!state.tail&&canFollow(p);
@@ -195,7 +207,10 @@ function archiveStart(){
 }
 function earliestStart(p){
   if(frozenSource(p))return frozenSource(p).start;
-  if(externalHistory(p))return componentSource(p)?.start??1514764800;
+  if(externalHistory(p)){
+    const data=componentSource(p),limits=data?.public_history;
+    return limits?.[researchExchange()]??limits?.default??data?.start??1514764800;
+  }
   if(QuantDesk.archive())return archiveStart();
   return calibrated(p)?a1First:earliestDate();
 }
@@ -224,6 +239,11 @@ function syncPeriodMenu(){
   note.textContent=frozenSource(p)?sourceTitle(p)+" · "+beijingTime(min)+" 至 "+beijingTime(latest)+" 北京时间":fixed?"当前 A1 校准范围 "+beijingTime(min)+" 至 "+beijingTime(a1Until)+"。只能选已收盘的行情。":
     archiveRequired(p)?"逐笔归档截至 "+beijingTime(latest)+"。":
     "全部历史从所选行情和策略共同可用的起点开始。长区间分段读取，保留原采样周期。";
+  const data=componentSource(p);
+  if(data?.public_history&&externalHistory(p)){
+    note.textContent="优先读取 "+QuantDesk.platform(researchExchange())+" 公开行情，缺失 K 线按同一交易对从其他平台补齐，报告列出来源。";
+    if(p.components?.price?.kind==="ensemble")note.textContent+=beijingTime(data.start)+" 前的模型按周用当时已收盘行情训练，结果标为估算。";
+  }
   const modules=p?.execution_modules;
   if(modules?.context&&modules.market?.filter==="basis"){
     note.textContent+=" 联动参照为 "+modules.context.reference+"，需要同一交易所的两组合约与现货行情。示例行情使用合成价格，单合约归档无法回测。";
@@ -448,12 +468,13 @@ function syncArchivePeriod(p){
   const fixed=!!p?.projection||!!legacy;
   const choices=(state.componentSources||[]).filter(a=>a.symbol===(contractFor(p)||$("symbol").value))
     .map(a=>["ticks:"+a.id,QuantDesk.platform(a.venue)+" · "+a.id+" · 逐笔"]);
-  const sources=p?.projection?[["workspace","工作区 · "+QuantDesk.platform(config.venue)],...QuantExecution.venues]:
+  const workspaceLabel=publicModel(p)?"原始快照 · ":"工作区 · ";
+  const sources=p?.projection?[["workspace",workspaceLabel+QuantDesk.platform(config.venue)],...QuantExecution.venues]:
     legacy?[["workspace","私有归档"]]:[
       ...local?[["archive",QuantDesk.platform(local.instrument.exchange)+" · 归档"]]:sample?[["sample","示例行情"]]:[],
       ...QuantExecution.venues,...choices];
   if(clocks.signal.dataset.profile!==id||!clocks.signal.options.length){
-    const initial=fixed?"workspace":local?"archive":sample?"sample":state.previousSample?.venue||venue.value||QuantDesk.venue();
+    const initial=publicModel(p)?config.venue:fixed?"workspace":local?"archive":sample?"sample":state.previousSample?.venue||venue.value||QuantDesk.venue();
     clocks.reset(p,{sample_seconds:fixed?config.interval:local?.interval_secs||(sample?10:60),
       runtime:{evaluation:"close",matching:fixed?"trades":"bars"}},initial);
     clocks.signal.dataset.profile=id;
@@ -494,6 +515,6 @@ function updateHint(){
   if(state.toolbar)state.toolbar.sync();
   const mode=state.followLatest?"按收盘自动回测":state.tail?"按最新收盘倒推区间":"固定起止时间";
   const version=$("profile").value===DRAFT?"使用当前草稿":"使用已保存版本";
-  $("hint").textContent=frozenSource(p)?[version,mode,sourceTitle(p)].join(" · "):[version,mode,externalHistory(p)?QuantDesk.platform(researchExchange())+" 公开行情":QuantDesk.label()].join(" · ")+"。缺失连续行情会中止计算。";
+  $("hint").textContent=frozenSource(p)?[version,mode,sourceTitle(p)].join(" · "):[version,mode,externalHistory(p)?QuantDesk.platform(researchExchange())+" 公开行情":QuantDesk.label()].join(" · ")+(externalHistory(p)||QuantDesk.network()==="mainnet"?"。缺失 K 线自动跨平台补齐，报告注明来源。":"。缺失连续行情会中止计算。");
   $("fresh").hidden=!(state.job?.reused_report&&!state.followLatest);syncButtons();
 }

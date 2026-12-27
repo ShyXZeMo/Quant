@@ -74,7 +74,7 @@
 | GET /follow?id=ID | 返回 follow。首轮完成后另含动态结果 job，job.follow_id 等于 ID，job.id 固定这次读取的收盘时刻，供依据分页查询 |
 | POST /follow/control | 传 id 和 action。pause 暂停续算，resume 沿用原进度，首轮失败或取消后重试会返回新的 id。save 返回固定回测报告 id |
 | GET /jobs?offset=0 | 每页 8 条，列表字段 research_jobs |
-| GET /job/status?id=ID、/job?id=ID | 分别返回轻量进度和完整报告，工作台的完成状态为 done。result.replacements 列明跨平台补行情的交易所、合约、UTC 秒区间、采样与根数。直接任务的 /job 返回策略快照，状态为 direct |
+| GET /job/status?id=ID、/job?id=ID | 分别返回轻量进度和完整报告，工作台的完成状态为 done。result.replacements 列明跨平台补行情的交易所、交易对、UTC 秒区间、采样与根数。`spot: true` 表示现货，缺省为永续。直接任务的 /job 返回策略快照，状态为 direct |
 | GET /job/evidence?id=ID&before=N | 从信号序号 N 往前读取至多 100 条，下一次用返回的 before，0 表示已到起点 |
 | GET /job/signals?id=ID&start=T1&end=T2 | 从报告提取已记录的图表标记。按收盘秒 T1 < ts ≤ T2 查询，单次不超过 31 天及 50,000 个候选，包含方向、判断、价格和委托标记 |
 | POST /jobs/cancel、/jobs/delete | 传 id。删除将已结束的记录从工作台隐藏，正在运行或待对账的任务所引用的依据不可移除 |
@@ -128,7 +128,7 @@
 }
 ```
 
-- `signal_source` 可取 `gate`、`bitget`、`okx`、`binance`。实时缺省为 `account`，按执行账户取信号。使用模型原始市场时可传 `strategy`。回测指定交易所时，若有 `exchange` 必须一致。省略时沿用所选历史源，精细分仓使用工作区归档。普通策略可传工作区的 `trade_archive` 标识，不能同时指定 `signal_source`。
+- `signal_source` 可取 `gate`、`bitget`、`okx`、`binance`。实时缺省为 `account`，按执行账户取信号。使用模型原始市场时可传 `strategy`。回测指定交易所时，若有 `exchange` 必须一致。省略时沿用所选历史源。自动训练的精细分仓模型默认使用所属交易所的公开行情，可在网页回测请求中单独传 `workspace_snapshot: true` 复查初始快照，此时不可同时指定 `signal_source` 或 `trade_archive`。私有固定模型继续使用工作区归档。普通策略可传工作区的 `trade_archive` 标识，不能同时指定 `signal_source`。
 - `runtime.evaluation` 可取 `trade`、`20ms`、`200ms`、`close`、`auto`。旧启动请求的 `evaluation_ms` 仍可用，不能和显式频率并用。原本只按主周期收盘入场的策略仍遵守原确认条件。
 - `runtime.matching` 可取 `trades`、`bars`、`auto`。只影响历史和本地模拟。交易所账户使用实际回执。示例模拟只支持收盘和 K 线。
 - 新报告的 `playback` 包含 `requested_seconds`、`effective_seconds`、`coverage_seconds`、`covered_windows`、`total_windows`、`runtime` 和 `estimated`。如有 `marks`，其 `five_until` 和 `minute_until` 分别表示使用 5 分钟和 1 分钟收盘标记价的区段结束时间（UTC 秒）。缺少逐笔时仅按实际可用收盘评估。旧版固定指令快照按原始参数读取。

@@ -16,7 +16,11 @@ function showReport(tab){
 }
 function jobPhase(job){
   if(job.profile?.projection){
-    if(job.market?.phase==="loading")return "计算信号与校准模型";
+    if(job.market?.phase==="loading"){
+      const {reused,fetched}=job.market;
+      if(job.signal_source&&reused+fetched<job.total_bars)return "读取历史行情";
+      return "计算信号与校准模型";
+    }
     if(job.market?.phase==="writing")return "校验撮合数据";
   }
   return ({waiting:"排队中",checking:"核对缓存",loading:"准备行情",writing:"校验行情"})[job.market?.phase]||
@@ -223,7 +227,8 @@ function backtestBody(fresh=false,allHistory=false,align=true){
   if(archive&&archive.instrument.symbol!==symbol)throw Error("所选归档为 "+archive.instrument.symbol+"，请更换策略或行情。");
   const body={symbol,exchange,start,end,prefer_existing:!fresh};
   if(!p.execution_modules?.calibrated)body.runtime=clocks.read();
-  if(externalHistory(p))body.signal_source=clocks.signal.value;
+  if(externalHistory(p))body.signal_source=exchange;
+  else if(publicModel(p))body.workspace_snapshot=true;
   if(tradeArchive(p))body.trade_archive=tradeArchive(p).id;
   if(!archive)body.sample_seconds=Number(clocks.sample.value);
   const input=researchProfile(p);
@@ -303,13 +308,15 @@ async function refresh(keepPages=false){
         const large=!state.customDates&&utcSeconds(instant("end"))-selectedStart()>31*86400;
         state.toolbar?.schedule({keepMenu:true,lookup:large});
       };
-      sample.onchange=clocks.evaluate.onchange=clocks.matching.onchange=refresh;
+      sample.onchange=()=>{alignPublicPeriod();refresh();};
+      clocks.evaluate.onchange=clocks.matching.onchange=refresh;
       clocks.signal.onchange=()=>{
         const p=profile();
         if(!p?.projection&&!frozenSource(p)&&QuantDesk.network()==="mainnet")setExchange(clocks.signal.value);
         if(!canFollow(p)){state.followLatest=false;state.tail=null;}
         const range=frozenSource(p);
         if(!state.customDates||range&&(selectedStart()<range.start||utcSeconds(instant("end"))>range.until))defaultDates(p);
+        else alignPublicPeriod();
         refresh();
       };
     }

@@ -33,6 +33,8 @@ pub struct Settings {
 #[serde(default, deny_unknown_fields)]
 #[derive(Default)]
 pub struct Request {
+    /// Explicit opt-in when replaying the immutable bootstrap tape.
+    pub workspace_snapshot: bool,
     pub trade_archive: Option<String>,
     pub exchange: Option<String>,
     pub signal_source: Option<SignalSource>,
@@ -65,6 +67,17 @@ pub enum SignalSource {
     Bitget,
     Okx,
     Binance,
+}
+impl From<crate::exchange::venue::Venue> for SignalSource {
+    fn from(venue: crate::exchange::venue::Venue) -> Self {
+        use crate::exchange::venue::Venue;
+        match venue {
+            Venue::Gate => Self::Gate,
+            Venue::Okx => Self::Okx,
+            Venue::Bitget => Self::Bitget,
+            Venue::Binance => Self::Binance,
+        }
+    }
 }
 impl SignalSource {
     pub(crate) fn venue(self) -> Option<&'static str> {
@@ -284,6 +297,14 @@ impl Research {
             serde_json::to_vec(&profile)?.len() <= 262144,
             "策略草稿过大"
         );
+        if request.workspace_snapshot {
+            ensure!(
+                super::calibration::selected(&profile)
+                    && request.signal_source.is_none()
+                    && request.trade_archive.is_none(),
+                "原始快照不能与其他行情源一起使用"
+            );
+        }
         if request.trade_archive.is_some() {
             ensure!(
                 !super::calibrated::selected(&profile) && !super::calibration::selected(&profile),
@@ -327,7 +348,16 @@ impl Research {
                 from,
                 until,
             };
-            super::calibration::resolve(db, &a.workspace, &mut run, request.all_history, now)?;
+            super::calibration::resolve(
+                db,
+                &a.workspace,
+                c,
+                &mut run,
+                request.all_history,
+                request.workspace_snapshot,
+                now,
+            )
+            .await?;
             return Ok(run);
         }
         if super::calibrated::selected(&profile) {

@@ -1,16 +1,17 @@
 //! Bind an existing signal graph to another venue's public history. The private
-//! dataset supplies model snapshots and pre-start labels only. Public futures
-//! candles can be repaired with explicit provenance. Funding, mark, spot and
+//! dataset supplies model snapshots and pre-start labels only. Public futures and spot
+//! candles can be repaired with explicit provenance. Funding, mark and
 //! contract precision must come from the selected market.
 mod candles;
 use super::{
     Compiled, Research, archive,
     dataset::{self, Bundle, Index, Market},
-    feed, input_stamp,
+    feed, history_model, input_stamp,
 };
 use crate::{
     domain::{Bar, Instrument, fingerprint},
     jobs::Preparation,
+    learning::{PriceModel, price::train},
     market::policy::{MarkClock, Playback},
     storage::Staging,
     workbench::{history::cache::Cache, replay::public_step, tape::Source},
@@ -28,17 +29,23 @@ pub(super) fn mark_clock(
     end: i64,
     now: i64,
 ) -> Option<MarkClock> {
-    if venue != "gate" || step >= 300 {
+    if venue != "gate" {
         return None;
     }
-    let cutoff = |width: i64| ((now - 9500 * width + 3599) / 3600 * 3600).min(end);
-    let five = cutoff(60);
-    let minute = cutoff(10);
-    let plan = MarkClock {
-        five_until: (five > start).then_some(five),
-        minute_until: (step < 60 && minute > start.max(five)).then_some(minute),
-    };
-    (plan.five_until.is_some() || plan.minute_until.is_some()).then_some(plan)
+    // Transition only at a close on BOTH grids. The first row of a new
+    // segment is the first price available after the preceding boundary.
+    let cutoff = |width: i64, grid: i64| ((now - 9500 * width + grid - 1) / grid * grid).min(end);
+    MarkClock {
+        older: [
+            Some(cutoff(3600, 14400)),
+            Some(cutoff(1800, 3600)),
+            Some(cutoff(900, 3600)),
+            Some(cutoff(300, 3600)),
+        ],
+        five_until: (step < 300).then(|| cutoff(60, 3600)),
+        minute_until: (step < 60).then(|| cutoff(10, 3600)),
+    }
+    .clipped(start, end)
 }
 
 /// Close timestamps belong to the original mark feed. Never assign
@@ -52,12 +59,11 @@ pub(super) async fn history_marks(
 ) -> Result<Vec<Bar>> {
     let mut rows = Vec::new();
     let mut at = start;
-    for (hi, interval) in [
-        (clock.and_then(|m| m.five_until), 300),
-        (clock.and_then(|m| m.minute_until), 60),
-        (Some(end), base),
-    ] {
-        let Some(to) = hi else { continue };
+    for (to, interval) in clock
+        .into_iter()
+        .flat_map(MarkClock::periods)
+        .chain([(end, base)])
+    {
         if at >= end {
             break;
         }
@@ -86,29 +92,86 @@ pub(super) async fn history_marks(
     Ok(rows)
 }
 
-pub(super) fn resolve(data: &Bundle, run: &mut Research, all: bool, now: i64) -> Result<()> {
+pub(super) fn floor(venue: &str, now: i64) -> i64 {
+    // Before this point even the longest mark series supported by this
+    // replay cannot confirm an opening price or an exact funding settlement.
+    let first = Source::Public.range(now).0;
+    if venue == "gate" {
+        let width = i64::from(MarkClock::OLDER[0]);
+        first.max((now.div_euclid(width) - 9498) * width)
+    } else {
+        first
+    }
+}
+
+/// Determine common listing and warm-up bounds without fetching a tape.
+/// An imported snapshot has no reproducible past; its bound stays exact.
+pub(super) async fn earliest(data: &Bundle, c: &Compiled, venue: &str, now: i64) -> Result<i64> {
+    if !history_model::eligible(data) {
+        return Ok(data.index.start);
+    }
+    let index = &data.index;
+    let platform = venue.parse()?;
+    let listed = |symbol| crate::workbench::contracts::listed_at(platform, symbol, true);
+    let reference = index.reference.as_deref().context("缺少历史参照合约")?;
+    let (a, b) = tokio::try_join!(listed(&index.symbol), listed(reference))?;
+    let first = a
+        .into_iter()
+        .chain(b)
+        .fold(Source::Public.range(now).0, i64::max);
+    let warm = i64::try_from(c.plan.strategy.warmup.max(c.plan.strategy.clean_warmup))? + 64;
+    let preload = (warm * i64::from(c.plan.strategy.period_secs) / 300).max(600) + 24;
+    let mut lower = floor(venue, now).max(first + preload * 300 + 300);
+    if matches!(c.recipe.price, Some(PriceModel::Ensemble { .. })) {
+        let trained = history_model::week(first + train::LOOKBACK + history_model::WEEK - 1);
+        lower = lower.max(trained.min(index.start));
+    }
+    Ok(lower)
+}
+
+pub(super) fn resolve(
+    data: &Bundle,
+    c: &Compiled,
+    run: &mut Research,
+    all: bool,
+    now: i64,
+) -> Result<()> {
     let requested = run.sample_seconds;
     let step = public_step(&run.exchange, requested);
     let width = i64::from(step);
+    let eligible = history_model::eligible(data);
+    let first = if eligible {
+        floor(&run.exchange, now)
+    } else {
+        data.index.start
+    };
     if all {
-        run.from = (data.index.start + width - 1) / width * width;
+        run.from = (run.from.max(first) + width - 1) / width * width;
         run.until = run.until.min(now) / width * width;
         run.start = input_stamp(run.from)?;
         run.end = input_stamp(run.until)?;
     }
     ensure!(
-        run.from >= data.index.start
-            && run.until <= now
-            && run.from < run.until
-            && run.from % width == 0
-            && run.until % width == 0,
-        "请选择模型生效后且与 {} 秒公开行情对齐的完整时段，最早 {}",
-        step,
-        super::readable(data.index.start)
+        run.from >= first,
+        "{}，最早可选 {}",
+        if eligible {
+            "所选时间超出可核验的公开行情"
+        } else {
+            "此快照只能从原模型生效时开始回测"
+        },
+        super::readable(first)
+    );
+    ensure!(
+        run.until <= now && run.from < run.until && run.from % width == 0 && run.until % width == 0,
+        "请选择与 {} 秒公开行情对齐的完整已收盘时段",
+        step
     );
     run.sample_seconds = step;
     let mut evidence = Playback::bars(run.runtime, requested, step, run.until - run.from);
     evidence.marks = mark_clock(&run.exchange, step, run.from, run.until, now);
+    if run.from < data.index.start && matches!(c.recipe.price, Some(PriceModel::Ensemble { .. })) {
+        evidence.historical_fit_until = Some(run.until.min(data.index.start));
+    }
     run.playback = Some(evidence);
     run.source = format!("derived-{}", data.hash);
     Ok(())
@@ -133,6 +196,18 @@ fn candle(group: &[Bar], base: u32) -> [f64; 7] {
         b.low,
         b.volume,
     ]
+}
+
+fn candles(bars: &[Bar], base: u32, step: u32) -> Result<impl Iterator<Item = [f64; 7]> + '_> {
+    ensure!(
+        base > 0 && step >= base && step.is_multiple_of(base),
+        "公开行情采样周期不匹配"
+    );
+    let factor = (step / base) as usize;
+    ensure!(bars.len().is_multiple_of(factor), "公开行情采样不完整");
+    Ok(bars
+        .chunks_exact(factor)
+        .map(move |chunk| candle(chunk, base)))
 }
 
 pub(super) struct Writer<'a> {
@@ -212,6 +287,11 @@ impl Writer<'_> {
         marks: &[Bar],
         rates: Vec<(i64, f64)>,
     ) -> Result<()> {
+        self.rows("bars.bin", candles(bars, base, self.index.interval)?)?;
+        self.settlements(marks, rates)
+    }
+
+    fn settlements(&mut self, marks: &[Bar], rates: Vec<(i64, f64)>) -> Result<()> {
         let step = i64::from(self.index.interval);
         let mut total = 0.;
         let mut funding = vec![];
@@ -223,15 +303,6 @@ impl Writer<'_> {
             total += rate * marks[pos].close;
             funding.push([at as f64, total]);
         }
-        let factor = (self.index.interval / base) as usize;
-        ensure!(
-            factor > 0 && bars.len().is_multiple_of(factor),
-            "公开行情采样不完整"
-        );
-        self.rows(
-            "bars.bin",
-            bars.chunks_exact(factor).map(|chunk| candle(chunk, base)),
-        )?;
         self.rows("marks.bin", marks.iter().map(|b| [b.ts as f64, b.close]))?;
         self.rows("funding.bin", funding)?;
         self.bytes("trades.bin", &[])?;
@@ -251,6 +322,20 @@ pub(super) async fn download(
     p: &Preparation,
     cache: &Cache,
 ) -> Result<Bundle> {
+    let historical_fit = run.playback.and_then(|v| v.historical_fit_until);
+    if run.from < original.index.start {
+        ensure!(
+            history_model::eligible(&original),
+            "历史模型训练来源已更改，请重新选择数据源"
+        );
+        let priced = matches!(c.recipe.price, Some(PriceModel::Ensemble { .. }));
+        ensure!(
+            historical_fit == priced.then_some(run.until.min(original.index.start)),
+            "历史训练区间不匹配"
+        );
+    } else {
+        ensure!(historical_fit.is_none(), "历史训练区间不匹配");
+    }
     let inst = Source::Public
         .instrument(&run.exchange, &run.symbol)
         .await?;
@@ -263,7 +348,8 @@ pub(super) async fn download(
     m.tick_size = inst.tick_size;
     let clock = run.playback.and_then(|p| p.marks);
     let key = fingerprint(&(
-        "public-signals-v4",
+        "public-signals-v6",
+        historical_fit,
         clock,
         &original.hash,
         &inst,
@@ -301,27 +387,57 @@ pub(super) async fn download(
     let base = if step == 30 { 10 } else { step };
     let from = start - ((lookback + width - 1) / width + 1) * width;
     let history = History::new(cache, &inst);
-    let (rows, marks, rates) = tokio::try_join!(
+    fs::create_dir_all(folder.parent().unwrap())?;
+    let stage = Staging::new(&folder)?;
+    let path = stage.path().join("bars.bin");
+    p.phase("loading");
+    let (bars_hash, marks, rates) = tokio::try_join!(
         async {
             // Prime the shared cache before requesting overlapping indicator inputs.
-            let rows = history.primary(base, step, from, start, end, p).await?;
+            let digest = history.primary(&path, &index, base, from, p).await?;
             feed::Candles::Research(&history)
                 .auxiliary(&index, c, &mut aux, start, end, true)
                 .await?;
-            Ok::<_, anyhow::Error>(rows)
+            Ok::<_, anyhow::Error>(digest)
         },
         history_marks(&inst, base, start, end, clock),
         feed::rates(&inst, start, end),
     )?;
-    index.replacements = history.finish()?;
-    fs::create_dir_all(folder.parent().unwrap())?;
-    let stage = Staging::new(&folder)?;
+    index.replacements.clear();
+    index.files.insert("bars.bin".into(), bars_hash);
     let mut out = Writer {
         path: stage.path(),
         index,
     };
-    out.market(base, &rows, &marks, rates)?;
+    out.settlements(&marks, rates)?;
     out.inputs(&aux, &original)?;
+    if let Some(until) = historical_fit {
+        fs::create_dir_all(out.path.join("price"))?;
+        let mut earlier = Vec::new();
+        let root = local.join("cache");
+        for cut in history_model::cuts(start, until, original.index.start) {
+            let model = history_model::get(
+                &root,
+                cache,
+                &out.index,
+                &inst.exchange,
+                cut,
+                Some(&history),
+            )
+            .await
+            .with_context(|| {
+                format!(
+                    "无法用 {} 及以前的公开行情训练历史模型",
+                    super::readable(cut)
+                )
+            })?;
+            out.bytes(&format!("price/{cut}.json"), &serde_json::to_vec(&model)?)?;
+            earlier.push(cut);
+        }
+        earlier.append(&mut out.index.models);
+        out.index.models = earlier;
+    }
+    out.index.replacements = history.finish()?;
     fs::write(
         stage.path().join("market.json"),
         serde_json::to_vec(&out.index)?,
@@ -381,5 +497,31 @@ mod tests {
         let old = mark_clock("gate", 10, start, start + 3600, now).unwrap();
         assert_eq!(old.five_until, Some(start + 3600));
         assert_eq!(old.minute_until, None);
+    }
+
+    #[test]
+    fn archived_marks_preserve_close_times_through_each_retention_boundary() {
+        let now = 1_790_000_010;
+        let first = floor("gate", now);
+        let plan = mark_clock("gate", 10, first, now, now).unwrap();
+        let mut previous = first;
+        let mut prior_width = 14400;
+        for (until, width) in plan.periods() {
+            assert!(until > previous && width <= prior_width);
+            assert_eq!(previous % i64::from(width), 0);
+            assert_eq!(until % i64::from(width), 0);
+            assert!(now - previous < 9850 * i64::from(width));
+            previous = until;
+            prior_width = width;
+        }
+        assert_eq!(plan.widest(), 14400);
+        assert_eq!(plan.clipped(now - 45 * 86400, now).unwrap().widest(), 900);
+        assert_eq!(plan.clipped(now - 15 * 86400, now).unwrap().widest(), 300);
+        assert!(plan.clipped(now - 3600, now).is_none());
+        assert!(mark_clock("gate", 300, now - 7 * 86400, now, now).is_none());
+        let old: MarkClock =
+            serde_json::from_str(r#"{"five_until":null,"minute_until":1234}"#).unwrap();
+        assert_eq!(old.widest(), 60);
+        assert!(!serde_json::to_string(&old).unwrap().contains("older"));
     }
 }

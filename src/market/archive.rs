@@ -22,6 +22,8 @@ use std::{
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Replacement {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub spot: bool,
     pub exchange: String,
     pub symbol: String,
     pub from: i64,

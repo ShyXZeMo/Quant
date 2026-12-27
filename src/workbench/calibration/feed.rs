@@ -322,7 +322,8 @@ impl Candles<'_> {
         let cursor = last(&m.quoted, five);
         let rows = match self {
             Self::Chart { cache, .. } => chart_spot(cache, &main, cursor, to).await?,
-            _ => spot(&main, cursor, to).await?,
+            Self::Research(history) => history.spot(&main, cursor, to).await?,
+            Self::Native => spot(&main, cursor, to).await?,
         };
         m.quoted.extend(rows.into_iter().map(quote));
         Ok(())
@@ -357,9 +358,13 @@ impl Candles<'_> {
         if c.recipe.screen.basis.is_some() {
             let begin = start / 3600 * 3600 - 3600;
             let to = until / 3600 * 3600;
+            let hourly = async |inst: &Instrument, since| match self {
+                Self::Research(history) => history.hourly(inst, since, to).await,
+                _ => cross::spot(inst, since, to).await,
+            };
             let (a, b) = tokio::try_join!(
-                cross::spot(&main, last(&m.spot, begin), to),
-                cross::spot(&reference, last(&m.other, begin), to)
+                hourly(&main, last(&m.spot, begin)),
+                hourly(&reference, last(&m.other, begin))
             )?;
             m.spot.extend(a.into_iter().map(|(t, v)| [t as f64, v]));
             m.other.extend(b.into_iter().map(|(t, v)| [t as f64, v]));

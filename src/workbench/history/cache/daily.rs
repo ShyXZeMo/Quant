@@ -8,7 +8,7 @@ use std::io::{Cursor, Read};
 
 const LIMIT: usize = 1024 * 1024;
 
-fn checksum(name: &str, bytes: &[u8]) -> Result<[u8; 32]> {
+pub(in crate::workbench::history) fn checksum(name: &str, bytes: &[u8]) -> Result<[u8; 32]> {
     ensure!(bytes.len() <= 512, "日归档校验文件过长");
     let mut fields = std::str::from_utf8(bytes)?.split_ascii_whitespace();
     let digest = fields.next().context("日归档缺少校验码")?;

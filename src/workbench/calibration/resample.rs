@@ -83,6 +83,7 @@ pub(super) fn describe(
     run.playback = Some(Playback {
         runtime,
         marks: None,
+        historical_fit_until: None,
         requested_seconds: step,
         effective_seconds: step,
         coverage_seconds: width as u32,

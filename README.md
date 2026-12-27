@@ -4,6 +4,12 @@
 
 [下载稳定版](https://github.com/ShyXZeMo/Quant/releases/latest) · [工作台](docs/workbench.md) · [安装与备份](docs/operations.md) · [软件更新](docs/updates.md) · [MCP 服务](docs/mcp-setup.md)
 
+## 0.3.32
+
+- 工作区自动训练的模型可从「策略工作台」和「回测研究」选择最近 7 天、30 天或自定义日期。回测默认读取公开行情，「原始快照」可单独选择。[历史模型的时间范围](docs/workbench.md#自动训练模型的回测区间)
+- 历史模型按周使用当时已收盘的公开行情训练。报告标出估算区间、标记价周期和其他交易所补齐的行情。原模型和正在运行的策略保持原样。
+- Gate 逐笔成交跳号时支持定位较早的分页。对于同一 10 秒内单个编号缺失，需由同合约公开成交和官方收盘数据共同核实。
+
 ## 0.3.31
 
 - 接入升级管理器的站点支持[网页一键升级](docs/updates.md#在网站升级)。管理员在自己的工作区打开「账号设置 → 软件更新」，有新版时点「一键升级服务器」。任务未结束时保留当前版本。站点单独开启[下载升级备份](docs/updates.md#下载升级备份)后，各管理员可在该页保存全站备份。
@@ -142,7 +148,7 @@ cargo run --locked -- --data ./local/data web
 
 - 在 Windows 的开发环境运行 `powershell -File tools/build-windows.ps1`，或在 Linux 运行 `sh tools/build-linux.sh`。
 - 已构建时可执行 `python tools/notices.py` 和 `python tools/package.py windows` 或 `python tools/package.py linux`。运行 `python tools/package.py source` 可单独打包源码。打包工具只拷贝发布清单的资源。
-- 验证解压后的安装包可用 `python tools/smoke.py dist/QuantXZeMo-Windows-x64-v0.3.31`，Linux 换成对应目录。
+- 验证解压后的安装包可用 `python tools/smoke.py dist/QuantXZeMo-Windows-x64-v0.3.32`，Linux 换成对应目录。
 - [代码分层与扩展](docs/architecture.md) 说明从哪里添加函数、行情或新执行能力。依赖信息和随附声明见 `THIRD_PARTY_NOTICES.txt`。
 
 ### 兼容范围

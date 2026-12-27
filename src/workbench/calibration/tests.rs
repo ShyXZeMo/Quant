@@ -569,7 +569,7 @@ async fn external_candle_replay() -> anyhow::Result<()> {
     }))?;
     let mut c = compile(&config)?;
     let original = Bundle::open(&src, &c)?;
-    super::historical::resolve(&original, &mut run, false, now)?;
+    super::historical::resolve(&original, &c, &mut run, false, now)?;
     let playback = run.playback.unwrap();
     assert!(playback.estimated && playback.covered_windows == 0);
     assert_eq!(playback.requested_seconds, request);

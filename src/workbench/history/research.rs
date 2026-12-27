@@ -12,6 +12,7 @@ use anyhow::{Context, Result, ensure};
 use chrono::{Months, Utc};
 use std::ops::Range;
 
+mod aggregate;
 #[cfg(test)]
 mod tests;
 
@@ -84,6 +85,7 @@ impl Window {
                     last.rows += 1;
                 } else {
                     changes.push(Replacement {
+                        spot: false,
                         exchange: venue.id().into(),
                         symbol: symbol.into(),
                         from,
@@ -163,7 +165,7 @@ impl Window {
         for gap in self.gaps(&rows)? {
             let lo = gap.start.max(rest_since);
             if lo < gap.end {
-                recent.extend(quotes::historical(inst, step, lo, gap.end).await?);
+                recent.extend(quotes::replay(inst, step, lo, gap.end).await?);
             }
         }
         self.merge(&mut rows, recent, None)?;
@@ -194,7 +196,7 @@ impl Window {
             "gate" => self.gate(inst, now).await,
             "bitget" if step >= 60 && end > now - 120 => {
                 let mut cursor = self.archived_until(now);
-                let mut rows = quotes::historical(inst, step, start, cursor).await?;
+                let mut rows = quotes::replay(inst, step, start, cursor).await?;
                 while cursor < end {
                     rows.push(quotes::closed(inst, step, cursor).await?);
                     cursor += i64::from(step);
@@ -212,13 +214,13 @@ impl Window {
                 let mut rows = Vec::new();
                 while at < end {
                     let stop = (at + DAY).min(end);
-                    let seconds = quotes::historical(inst, 1, at, stop).await?;
+                    let seconds = quotes::replay(inst, 1, at, stop).await?;
                     rows.extend(tape::aggregate(seconds, 1, 10, at, stop));
                     at = stop;
                 }
                 Ok(rows)
             }
-            _ => quotes::historical(inst, step, start, end).await,
+            _ => quotes::replay(inst, step, start, end).await,
         }
     }
 }
@@ -231,13 +233,26 @@ async fn repair<F: Future<Output = Result<Vec<Bar>>> + Send>(
 ) -> Result<(Vec<Bar>, Vec<Replacement>)> {
     let mut changes = Vec::new();
     let mut tried = vec![inst.exchange.clone()];
-    for venue in [Venue::Binance, Venue::Okx, Venue::Bitget, Venue::Gate] {
-        if venue.id() == inst.exchange || (window.step == 10 && venue != Venue::Okx) {
+    let sources: &[Venue] = if window.step == 10 {
+        &[Venue::Binance, Venue::Okx, Venue::Binance]
+    } else {
+        &[Venue::Binance, Venue::Okx, Venue::Bitget, Venue::Gate]
+    };
+    let mut days = aggregate::Days::default();
+    for (round, &venue) in sources.iter().enumerate() {
+        if venue.id() == inst.exchange {
             continue;
         }
-        let gaps = window.gaps(&rows)?;
+        let mut gaps = window.gaps(&rows)?;
         if gaps.is_empty() {
             break;
+        }
+        let archive = venue == Venue::Binance && window.step == 10;
+        if archive {
+            gaps = days.plan(gaps, round == 0, Utc::now().timestamp());
+            if gaps.is_empty() {
+                continue;
+            }
         }
         let mut extra = Vec::new();
         let mut status = venue.id().to_owned();
@@ -247,18 +262,30 @@ async fn repair<F: Future<Output = Result<Vec<Bar>>> + Send>(
                 end: gap.end,
                 ..window
             };
-            match load(venue, part).await {
+            let request = load(venue, part);
+            let response = if archive {
+                days.read(part, round == 0, request).await
+            } else {
+                request.await
+            };
+            match response {
                 Ok(data) => {
                     part.gaps(&data)?;
                     extra.extend(data);
                 }
-                Err(_) => {
-                    status.push_str("（请求失败）");
-                    break;
+                Err(e) => {
+                    if status == venue.id() {
+                        status.push_str("（请求失败）");
+                    }
+                    if !quotes::missing(&e) && !quotes::temporary(&e) {
+                        break;
+                    }
                 }
             }
         }
-        tried.push(status);
+        if !tried.contains(&status) {
+            tried.push(status);
+        }
         window.merge(&mut rows, extra, Some((venue, &inst.symbol, &mut changes)))?;
     }
     if let Some(gap) = window.gaps(&rows)?.first() {
@@ -280,6 +307,73 @@ async fn repair<F: Future<Output = Result<Vec<Bar>>> + Send>(
     check_range(&rows, window.step, window.start, window.end)?;
     changes.sort_unstable_by_key(|r| r.from);
     Ok((rows, changes))
+}
+
+/// Read only closed spot candles of the requested pair. Gate expires its
+/// REST history by resolution. Preserve valid portions of sparse daily files.
+async fn spot_window(inst: &Instrument, venue: Venue, w: Window) -> Result<Vec<Bar>> {
+    use crate::exchange::public::Feed;
+    let mut market = inst.clone();
+    market.exchange = venue.id().into();
+    let feed = Feed::new(&market, 300)?;
+    let rest = (Utc::now().timestamp() / 300 - 9900) * 300;
+    let mut rows = vec![];
+    let mut cursor = w.start;
+    let mut failed = 0;
+    while cursor < w.end {
+        let archive = venue == Venue::Gate && cursor < rest;
+        let stop = if archive {
+            ((cursor / DAY + 1) * DAY).min(w.end).min(rest)
+        } else {
+            (cursor + feed.page_size().min(900) * 300).min(w.end)
+        };
+        let result = if archive {
+            super::spot_day(&market, cursor, stop).await
+        } else {
+            let read = || quotes::window(feed.spot_url(cursor, stop), stop);
+            match quotes::historical_page(read).await {
+                Ok(body) => feed.spot_bars(&body, cursor, stop),
+                Err(e) => Err(e),
+            }
+        };
+        if result.as_ref().is_err_and(quotes::temporary) {
+            failed += 1;
+            if failed == 2 {
+                if !archive {
+                    break;
+                }
+                cursor = rest.min(w.end);
+                failed = 0;
+                continue;
+            }
+        } else {
+            failed = 0;
+        }
+        rows.extend(available(result)?);
+        cursor = stop;
+    }
+    w.gaps(&rows)?;
+    Ok(rows)
+}
+
+pub(super) async fn spot_bars(
+    inst: &Instrument,
+    start: i64,
+    end: i64,
+) -> Result<(Vec<Bar>, Vec<Replacement>)> {
+    let window = Window {
+        start,
+        end,
+        step: 300,
+    };
+    let native = spot_window(inst, inst.exchange.parse()?, window).await?;
+    let (bars, mut changes) = repair(inst, window, native, |v, w| spot_window(inst, v, w))
+        .await
+        .context("历史现货价格未补齐")?;
+    for r in &mut changes {
+        r.spot = true;
+    }
+    Ok((bars, changes))
 }
 
 pub(crate) async fn research_bars(
@@ -316,6 +410,9 @@ pub(crate) async fn research_bars(
             .await
             .with_context(|| format!("{} {} 公开历史读取失败", inst.exchange, inst.symbol))?;
         let (data, segments) = repair(inst, part, native, |venue, window| async move {
+            if venue == Venue::Binance && window.step == 10 {
+                return aggregate::missing(&inst.symbol, window).await;
+            }
             let provider = contracts::instrument(venue, &inst.symbol).await?;
             window.native(&provider, now).await
         })

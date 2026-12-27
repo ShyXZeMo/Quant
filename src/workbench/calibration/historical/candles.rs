@@ -1,5 +1,6 @@
 //! One workspace cache and one provenance log for a public historical replay.
 //! Mark prices, funding, spot, and account feeds never enter this path.
+use super::Index;
 use crate::{
     domain::{Bar, Instrument},
     market::archive::Replacement,
@@ -9,7 +10,12 @@ use crate::{
     },
 };
 use anyhow::{Context, Result, ensure};
-use std::sync::Mutex;
+use std::{
+    fs::File,
+    io::{BufWriter, Write},
+    path::Path,
+    sync::Mutex,
+};
 
 pub(crate) struct History<'a> {
     cache: &'a Cache,
@@ -26,6 +32,47 @@ impl<'a> History<'a> {
         }
     }
 
+    pub(in crate::workbench::calibration) fn fork(&self) -> History<'_> {
+        History::new(self.cache, self.main)
+    }
+
+    pub(in crate::workbench::calibration) fn record(
+        &self,
+        changes: Vec<Replacement>,
+    ) -> Result<()> {
+        self.replacements
+            .lock()
+            .ok()
+            .context("历史补源记录不可用")?
+            .extend(changes);
+        Ok(())
+    }
+
+    pub(crate) async fn hourly(
+        &self,
+        inst: &Instrument,
+        from: i64,
+        to: i64,
+    ) -> Result<std::collections::BTreeMap<i64, f64>> {
+        let mut changes = vec![];
+        let rows = crate::workbench::cross::research_spot(self.cache, inst, from, to, &mut changes)
+            .await?;
+        self.record(changes)?;
+        Ok(rows)
+    }
+
+    pub(crate) async fn spot(&self, inst: &Instrument, mut from: i64, to: i64) -> Result<Vec<Bar>> {
+        let mut changes = vec![];
+        let mut rows = vec![];
+        while from < to {
+            let end = (from + 30 * 86400).min(to);
+            rows.extend(self.cache.spot_bars(inst, from, end, &mut changes).await?);
+            from = end;
+        }
+        self.record(changes)?;
+        Ok(rows)
+    }
+
     pub(crate) async fn bars(
         &self,
         inst: &Instrument,
@@ -36,24 +83,72 @@ impl<'a> History<'a> {
         self.load(inst, step, from, to, |_, _| {}).await
     }
 
+    /// Keep the primary series on disk. A multi-year ten-second tape
+    /// must not require a second in-memory copy for hashing or resampling.
     pub(super) async fn primary(
         &self,
+        path: &Path,
+        index: &Index,
         base: u32,
-        step: u32,
         from: i64,
-        start: i64,
-        to: i64,
-        p: &crate::jobs::Preparation,
-    ) -> Result<Vec<Bar>> {
-        let mut rows = self.bars(self.main, base, from, start).await?;
+        progress: &crate::jobs::Preparation,
+    ) -> Result<String> {
+        let step = index.interval;
         let factor = u64::from(step / base);
-        rows.extend(
-            self.load(self.main, base, start, to, |reused, total| {
-                p.add(reused / factor, total / factor - reused / factor);
-            })
-            .await?,
-        );
-        Ok(rows)
+        let mut writer = BufWriter::new(File::create_new(path)?);
+        let mut at = from;
+        let block = if base < 60 { 86400 } else { 7 * 86400 };
+        // The chart cache is keyed by the public feed's volume units.
+        // Its decisions, model state and ordered matching never enter a tape.
+        let recorded = (self.main.exchange == "gate" && base == 10)
+            .then(|| super::feed::contract(&self.main.symbol, "gate", self.main.contract_size))
+            .transpose()?;
+        while at < index.until {
+            // Cache complete days as soon as they are available. A retry
+            // then has to fetch only the still-missing data.
+            let bound = if at < index.start {
+                index.start
+            } else {
+                index.until
+            };
+            let end = ((at / block + 1) * block).min(bound);
+            let cached = match recorded.as_ref() {
+                Some(inst) => self.cache.verified_aggregates(inst, at, end).await?,
+                None => None,
+            };
+            let (rows, openings) = if let Some(prints) = cached {
+                if at >= index.start {
+                    progress.add(prints.len() as u64 / factor, 0);
+                }
+                let (bars, times): (Vec<_>, Vec<_>) = prints.into_iter().unzip();
+                (bars, Some(times))
+            } else {
+                let bars = self
+                    .load(self.main, base, at, end, |reused, total| {
+                        if at >= index.start {
+                            progress.add(reused / factor, total / factor - reused / factor);
+                        }
+                    })
+                    .await?;
+                (bars, None)
+            };
+            for (i, mut row) in super::candles(&rows, base, step)?.enumerate() {
+                if let Some(times) = &openings {
+                    let n = factor as usize;
+                    let begin = i * n;
+                    row[2] = (begin..begin + n)
+                        .find(|&j| times[j] < rows[j].ts as f64)
+                        .map_or(row[0], |j| times[j]);
+                }
+                for field in row {
+                    writer.write_all(&field.to_le_bytes())?;
+                }
+            }
+            at = end;
+        }
+        writer.flush()?;
+        drop(writer);
+        crate::storage::hash_file(path)
     }
 
     async fn load(
@@ -90,15 +185,11 @@ impl<'a> History<'a> {
             rows.extend(part);
             at = end;
         }
-        self.replacements
-            .lock()
-            .ok()
-            .context("历史补源记录不可用")?
-            .extend(changes);
+        self.record(changes)?;
         Ok(rows)
     }
 
-    pub(super) fn finish(self) -> Result<Vec<Replacement>> {
+    pub(in crate::workbench::calibration) fn finish(self) -> Result<Vec<Replacement>> {
         let mut changes = self
             .replacements
             .into_inner()

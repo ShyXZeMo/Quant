@@ -313,7 +313,12 @@ function renderStrategyResult(job,heading){
     badge.append(node("strong",label),node("span","逐笔覆盖 "+pct.toFixed(2)+"%"),
       node("span",sample),node("span",rate));
     if(partial)badge.append(node("span","缺口按 "+time(play.coverage_seconds)+"收盘估算"));
-    if(play.marks)badge.append(node("span","较早标记价最长 "+time(play.marks.five_until?300:60)));
+    if(play.marks){
+      const index=play.marks.older?.findIndex(at=>at!=null);
+      const width=index>=0?[14400,3600,1800,900][index]:play.marks.five_until?300:60;
+      badge.append(node("span","较早标记价最长 "+time(width)));
+    }
+    if(play.historical_fit_until)badge.append(node("span",beijingTime(play.historical_fit_until)+" 前按周训练估算"));
     badge.title=r.notes?.[0]||"";
     box.append(badge);
   }
@@ -322,9 +327,9 @@ function renderStrategyResult(job,heading){
     const venues=[...new Set(r.replacements.map(x=>QuantDesk.platform(x.exchange)))];
     const count=r.replacements.reduce((n,x)=>n+x.rows,0);
     info.append(node("summary","跨平台补齐 · "+venues.join("、")+" · "+count.toLocaleString("zh-CN")+" 根 K 线"));
-    info.append(node("p","仅以下缺口使用其他平台的同周期永续行情，价格和成交量可能与原平台不同。时间为北京时间，不含结束时刻。"));
+    info.append(node("p","以下区间使用其他平台的同周期行情，可能包含预热与历史模型训练。价格和成交量可能有差异。北京时间，不含结束时刻。"));
     const list=node("ul");
-    for(const x of r.replacements)list.append(node("li",[QuantDesk.platform(x.exchange),x.symbol,beijingTime(x.from)+" 至 "+beijingTime(x.to),x.step+" 秒",x.rows+" 根"].join(" · ")));
+    for(const x of r.replacements)list.append(node("li",[QuantDesk.platform(x.exchange),x.symbol+(x.spot?" 现货":" 永续"),beijingTime(x.from)+" 至 "+beijingTime(x.to),x.step+" 秒",x.rows+" 根"].join(" · ")));
     info.append(list);box.append(info);
   }
   if(r.modules?.length)box.append(node("p","执行模块　"+r.modules.join(" · "),"form-note"));

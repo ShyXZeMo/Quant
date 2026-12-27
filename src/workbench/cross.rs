@@ -1,6 +1,6 @@
 //! Freeze the second perpetual and synchronized hourly spot closes alongside
 //! the trading tape. Live execution always uses the native venue. A research
-//! tape can explicitly record a fallback source for missing perpetual candles.
+//! tape can explicitly record a fallback source for missing candles.
 use super::{
     replay::check_range,
     tape::{self, Source},
@@ -109,6 +109,48 @@ pub(super) async fn spot(
     Ok(prices)
 }
 
+/// A missing spot hour can use the close of the last complete five-minute
+/// candle of that hour. Fill only missing spot inputs, never perpetuals.
+pub(super) async fn research_spot(
+    cache: &super::history::cache::Cache,
+    inst: &Instrument,
+    mut start: i64,
+    end: i64,
+    changes: &mut Vec<crate::market::archive::Replacement>,
+) -> Result<BTreeMap<i64, f64>> {
+    use super::quotes;
+    let mut rows = BTreeMap::new();
+    let since = (chrono::Utc::now().timestamp() / 3600 - 9900) * 3600;
+    while start < end {
+        let stop = (start + 96 * 3600).min(end);
+        if inst.exchange != "gate" || start >= since {
+            match cache
+                .spot(inst, start, stop, |lo, hi| spot(inst, lo, hi))
+                .await
+            {
+                Ok(native) => {
+                    rows.extend(native);
+                    start = stop;
+                    continue;
+                }
+                Err(e)
+                    if quotes::temporary(&e)
+                        || quotes::missing(&e)
+                        || e.is::<quotes::Unpublished>() => {}
+                Err(e) => return Err(e),
+            }
+        }
+        let data = cache.spot_bars(inst, start, stop, changes).await?;
+        rows.extend(
+            data.into_iter()
+                .filter(|b| b.ts % 3600 == 0)
+                .map(|b| (b.ts, b.close)),
+        );
+        start = stop;
+    }
+    Ok(rows)
+}
+
 fn synthetic(inst: &Instrument, start: i64, end: i64) -> BTreeMap<i64, f64> {
     let offset = if inst.symbol == "BTC_USDT" { 0.7 } else { 2.1 };
     tape::sample(&inst.symbol, start, end, 3600)
@@ -156,16 +198,14 @@ pub(crate) async fn collect_research(
     let hour = start / 3600 * 3600;
     let stop = end / 3600 * 3600;
     let cache = research.as_ref().map(|(cache, _)| *cache);
-    let prices = async |symbol: &Instrument| -> Result<BTreeMap<i64, f64>> {
+    let prices = async |symbol: &Instrument, changes: &mut Vec<_>| -> Result<BTreeMap<i64, f64>> {
         if !basis || hour == stop {
             return Ok(BTreeMap::new());
         }
         if matches!(source, Source::Sample) {
             Ok(synthetic(symbol, hour, stop))
         } else if let Some(cache) = cache {
-            cache
-                .spot(symbol, hour, stop, |lo, hi| spot(symbol, lo, hi))
-                .await
+            research_spot(cache, symbol, hour, stop, changes).await
         } else {
             spot(symbol, hour, stop).await
         }
@@ -207,7 +247,16 @@ pub(crate) async fn collect_research(
         }
         Ok::<_, anyhow::Error>(rows)
     };
-    let (mut rows, left, right) = tokio::try_join!(futures, prices(inst), prices(&peer))?;
+    let (mut main_spot, mut peer_spot) = (vec![], vec![]);
+    let (mut rows, left, right) = tokio::try_join!(
+        futures,
+        prices(inst, &mut main_spot),
+        prices(&peer, &mut peer_spot)
+    )?;
+    if let Some((_, changes)) = research {
+        changes.extend(main_spot);
+        changes.extend(peer_spot);
+    }
     if basis {
         for row in &mut rows {
             let ts = row.ts;

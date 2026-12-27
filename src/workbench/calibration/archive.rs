@@ -244,7 +244,14 @@ pub(crate) async fn prepare(
             runtime.evaluation,
             &progress,
         )?;
-        let _stamp = build(&data, &mut c, &local.join("cache"), &root, &progress)?;
+        // A public download has already counted each requested sample.
+        // Do not double the UI count when replaying the same observations.
+        let replay = if run.signal_source.is_some() {
+            Preparation::default()
+        } else {
+            progress
+        };
+        let _stamp = build(&data, &mut c, &local.join("cache"), &root, &replay)?;
         super::super::calibrated::overrides(&mut c.profile, &run.research_settings)?;
         let dynamic = runtime.evaluation.intrabar()
             || runtime.matching == crate::market::policy::Matching::Bars

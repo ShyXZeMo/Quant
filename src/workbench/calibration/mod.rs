@@ -4,6 +4,7 @@ mod archive;
 mod dataset;
 pub(super) mod feed;
 mod historical;
+mod history_model;
 pub(crate) mod provision;
 mod resample;
 mod update;
@@ -160,8 +161,15 @@ pub fn compile(p: &Value) -> Result<Compiled> {
 }
 
 /// Resolve the immutable data version before computing the normal request key.
-pub(crate) fn resolve(db: &Store, ws: &str, run: &mut Research, all: bool, now: i64) -> Result<()> {
-    let mut program = compile(&run.profile)?;
+pub(super) async fn resolve(
+    db: &Store,
+    ws: &str,
+    mut program: Compiled,
+    run: &mut Research,
+    all: bool,
+    snapshot: bool,
+    now: i64,
+) -> Result<()> {
     let cfg = &program.profile.execution_modules;
     ensure!(
         run.symbol == cfg.context.contract
@@ -182,8 +190,20 @@ pub(crate) fn resolve(db: &Store, ws: &str, run: &mut Research, all: bool, now: 
     );
     super::calibrated::overrides(&mut program.profile, &run.research_settings)?;
     program.profile.validate()?;
+    // Public training and the original bootstrap tape are separate
+    // choices. Old private bundles keep their immutable archive default.
+    if run.signal_source.is_none() && !snapshot && history_model::eligible(&data) {
+        run.signal_source = Some(
+            run.exchange
+                .parse::<crate::exchange::venue::Venue>()?
+                .into(),
+        );
+    }
     if run.signal_source.is_some() {
-        return historical::resolve(&data, run, all, now);
+        if all {
+            run.from = historical::earliest(&data, &program, &run.exchange, now).await?;
+        }
+        return historical::resolve(&data, &program, run, all, now);
     }
     if all {
         run.from = index.start;
@@ -222,7 +242,15 @@ pub(crate) fn resize(db: &Store, ws: &str, run: &mut Research) -> Result<()> {
         let (data, _) = tape::open(&home::root(db, ws)?, id)?;
         resample::describe(&data, None, run)
     } else if selected(&run.profile) && run.signal_source.is_none() {
-        resolve(db, ws, run, false, run.until)
+        let c = compile(&run.profile)?;
+        let data = dataset::Bundle::workspace(&home::root(db, ws)?, &c)?;
+        ensure!(
+            run.source == format!("derived-{}", data.hash)
+                && run.from >= data.index.start
+                && run.until <= data.index.until,
+            "行情或模型已更改，请重新选择共同区间"
+        );
+        resample::describe(&data, Some(&c), run)
     } else {
         let mut next = crate::market::policy::Playback::bars(
             run.runtime,
@@ -230,15 +258,13 @@ pub(crate) fn resize(db: &Store, ws: &str, run: &mut Research) -> Result<()> {
             run.sample_seconds,
             run.until - run.from,
         );
-        next.marks = playback.marks.and_then(|mut plan| {
-            let clip = |at: i64| at.min(run.until);
-            plan.five_until = plan.five_until.map(clip).filter(|at| *at > run.from);
-            plan.minute_until = plan
-                .minute_until
-                .map(clip)
-                .filter(|at| *at > plan.five_until.unwrap_or(run.from));
-            (plan.five_until.is_some() || plan.minute_until.is_some()).then_some(plan)
-        });
+        next.marks = playback
+            .marks
+            .and_then(|plan| plan.clipped(run.from, run.until));
+        next.historical_fit_until = playback
+            .historical_fit_until
+            .map(|at| at.min(run.until))
+            .filter(|at| *at > run.from);
         run.playback = Some(next);
         Ok(())
     }

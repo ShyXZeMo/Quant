@@ -263,7 +263,9 @@ fn read_prices(dir: &Path, index: &Index, mut tick: impl FnMut() -> Result<()>) 
         "历史估算跨度无效"
     );
     ensure!(
-        index.mark_interval.is_none_or(|s| matches!(s, 60 | 300)),
+        index
+            .mark_interval
+            .is_none_or(|s| matches!(s, 60 | 300 | 900 | 1800 | 3600 | 14400)),
         "历史标记价周期无效"
     );
     let mark_width = fallback.max(i64::from(index.mark_interval.unwrap_or(0)));

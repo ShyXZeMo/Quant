@@ -157,6 +157,32 @@ pub(crate) async fn spot_deals(symbol: &str, month: &str) -> Result<reqwest::Res
     Ok(response)
 }
 
+/// Streaming archive response. Restrict this longer read budget to the
+/// fixed public USD-M archive origin. No credentials or redirects.
+pub(crate) async fn aggregate_day(url: &str, offset: u64) -> Result<reqwest::Response> {
+    const HOST: &str = "data.binance.vision";
+    ensure!(
+        url.starts_with("https://data.binance.vision/data/futures/um/daily/aggTrades/"),
+        "不支持的公开聚合成交归档"
+    );
+    throttle::check(HOST)?;
+    let client = Client::builder()
+        .https_only(true)
+        .redirect(Policy::none())
+        .connect_timeout(Duration::from_secs(12))
+        .read_timeout(Duration::from_secs(25))
+        .timeout(Duration::from_secs(480))
+        .user_agent(concat!("QuantXZeMo/", env!("CARGO_PKG_VERSION")))
+        .build()?;
+    let mut request = client.get(url);
+    if offset > 0 {
+        request = request.header(reqwest::header::RANGE, format!("bytes={offset}-"));
+    }
+    let response = request.send().await?;
+    throttle::observe(HOST, &response)?;
+    Ok(response.error_for_status()?)
+}
+
 pub(crate) async fn get(client: &Client, url: &str) -> Result<Vec<u8>> {
     let endpoint = reqwest::Url::parse(url)?;
     let host = endpoint

@@ -54,6 +54,7 @@ async fn december_gate_404_repairs_only_missing_times_and_records_provenance() -
     assert_eq!(
         changes,
         vec![Replacement {
+            spot: false,
             exchange: "binance".into(),
             symbol: inst.symbol.clone(),
             from: day,
@@ -138,7 +139,7 @@ async fn unsupported_gaps_are_reported_without_interpolation_or_downsampling_min
         window,
         vec![bar(start + 10, 11.)],
         |venue, part| async move {
-            assert_eq!(venue, Venue::Okx);
+            assert!(matches!(venue, Venue::Binance | Venue::Okx));
             assert_eq!((part.start, part.end), (start + 10, start + 20));
             Ok(vec![])
         },
@@ -310,5 +311,43 @@ async fn an_archive_outage_does_not_retry_every_day_or_ignore_a_ban() -> Result<
         })
         .await?;
     assert_eq!(rows.len(), 60);
+    Ok(())
+}
+
+#[tokio::test]
+async fn short_second_gaps_can_still_use_one_verified_day_if_the_other_source_is_partial()
+-> Result<()> {
+    let inst = Source::Sample.instrument("gate", "ETH_USDT").await?;
+    let t = parse("2023-12-01")?;
+    let w = Window {
+        start: t,
+        end: t + 50,
+        step: 10,
+    };
+    let mut requests = vec![];
+    let (bars, origins) = repair(&inst, w, vec![bar(t + 30, 150.)], |v, part| {
+        requests.push((v, part.start, part.end));
+        std::future::ready(Ok(match v {
+            Venue::Okx if part.start == t => vec![bar(t + 10, 101.)],
+            Venue::Okx => vec![bar(t + 50, 99.)],
+            Venue::Binance => vec![bar(t + 20, 102.), bar(t + 30, 1.), bar(t + 40, 98.)],
+            _ => panic!("unexpected source"),
+        }))
+    })
+    .await?;
+    assert_eq!(
+        requests,
+        [
+            (Venue::Okx, t, t + 20),
+            (Venue::Okx, t + 30, t + 50),
+            (Venue::Binance, t + 10, t + 40)
+        ]
+    );
+    assert_eq!(
+        bars.iter().map(|b| b.close).collect::<Vec<_>>(),
+        [101., 102., 150., 98., 99.]
+    );
+    assert_eq!(origins.len(), 4);
+    assert!(origins.iter().all(|r| r.rows == 1 && r.to != t + 30));
     Ok(())
 }

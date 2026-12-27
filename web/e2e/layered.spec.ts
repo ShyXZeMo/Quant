@@ -716,6 +716,132 @@ test('标准模板无需其他策略，基础与精细撮合均能逐项预览�
 declare const QuantDesk: { read(path: string, draft: unknown): Promise<unknown> }
 declare const RecipeLibrary: { same(a: unknown, b: unknown): boolean }
 
+test('可重建的短快照支持跨日回测，工作台、日历和提交范围一致', async ({ page }) => {
+  const errors: string[] = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  await connect(page)
+  const { workspace } = await (await page.request.get(base + '/api/me')).json()
+  const home = learningRoot(workspace)
+  const cut = (Math.floor(Date.now() / 86400000) - 2) * 86400
+  source(home, true, cut)
+  // The date picker needs only a provenance record. No public exchange
+  // call or signal computation is part of this form/validation test.
+  const root = join(home, 'datasets', 'Synthetic')
+  const manifest = join(root, 'market.json')
+  const m = JSON.parse(readFileSync(manifest, 'utf8'))
+  const bytes = Buffer.from(JSON.stringify({ cut }))
+  const name = 'price/' + cut + '.json'
+  mkdirSync(join(root, 'price'))
+  writeFileSync(join(root, name), bytes)
+  m.files[name] = createHash('sha256').update(bytes).digest('hex')
+  writeFileSync(manifest, JSON.stringify({ ...m, models: [cut], reference: 'BTC_USDT' }))
+  writeFileSync(
+    join(root, 'training.json'),
+    JSON.stringify({
+      version: 'public-price-v1',
+      prepared: m.until,
+      model: m.files[name].slice(0, 12),
+      from: cut - 26 * 86400,
+      cut,
+      samples: 2400,
+      calibration: 300,
+    }),
+  )
+  await page.route('**/api/desk/backtest', (route) => {
+    const body = route.request().postDataJSON()
+    return route.continue({ postData: JSON.stringify({ ...body, lookup_only: true }) })
+  })
+  await page.goto(base + '/#strategies')
+  await page.reload()
+  await page.locator('#profile-list [data-profile-id="Synthetic-Flow"]').click()
+  await page.locator('[data-strategy-step="5"]').click()
+  await page.locator('#strategy-backtest').click()
+  await expect(page.locator('#profile')).toHaveValue('Synthetic-Flow')
+  await expect(page.locator('#date-range')).toContainText('7 天')
+  const start = page.locator('#start'),
+    end = page.locator('#end')
+  const day = (days: number) => new Date((cut - days * 86400) * 1000).toISOString().slice(0, 10)
+  expect((await start.getAttribute('min'))! < day(30)).toBeTruthy()
+  expect((await end.getAttribute('max'))! > day(0)).toBeTruthy()
+  await page.locator('#bt-period').click()
+  for (const days of [1, 7, 14, 30, 90, 180]) {
+    await expect(page.locator('#bt-period-presets [data-days="' + days + '"]')).toBeEnabled()
+  }
+  const trial = (span: number) =>
+    page.waitForResponse((r) => {
+      if (!r.url().endsWith('/desk/backtest')) return false
+      const b = r.request().postDataJSON()
+      return (
+        b.signal_source === 'gate' &&
+        b.exchange === 'gate' &&
+        Date.parse(b.end + 'Z') - Date.parse(b.start + 'Z') === span * 86400000
+      )
+    })
+  const full = trial(30)
+  await page.locator('#bt-period-presets [data-days="30"]').click()
+  expect((await full).ok()).toBeTruthy()
+  await expect(page.locator('#date-range')).toContainText('30 天')
+  const custom = trial(11)
+  await start.fill(day(16))
+  await end.fill(day(5))
+  expect((await custom).ok()).toBeTruthy()
+  await expect(start).toHaveValue(day(16))
+  await expect(end).toHaveValue(day(5))
+  await expect(page.locator('#date-range')).toContainText('11 天')
+  await page.locator('#start-clock').fill('09:15:20')
+  await page.locator('#end-clock').fill('09:15:20')
+  await page.locator('#bt-more').click()
+  await expect(page.locator('#bt-signal')).toHaveValue('gate')
+  await page.locator('#bt-signal').selectOption('okx')
+  await expect(page.locator('#date-range')).toHaveAttribute('data-invalid', 'false')
+  await expect(page.locator('#date-range')).toContainText('11 天')
+  await expect(page.locator('#start-clock')).toHaveValue(/^09:15(:00)?$/)
+  await expect(start).toHaveValue(day(16))
+  await expect(end).toHaveValue(day(5))
+  await page.locator('#bt-more').click()
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.locator('#bt-period').click()
+  await expect(page.locator('#bt-period-presets [data-days="30"]')).toBeEnabled()
+  await fits(page)
+  await shot(page, 'history-calendar-mobile')
+  await page.locator('#bt-period').click()
+  await page.setViewportSize({ width: 1440, height: 960 })
+  // Even inside the seed interval, the default stays on public candles.
+  await page.goto(base + '/#strategies')
+  const exact = page.waitForResponse((r) => {
+    if (!r.url().endsWith('/desk/backtest')) return false
+    const b = r.request().postDataJSON()
+    return b.strategy_id === 'Synthetic-Flow' && b.signal_source === 'gate' && !b.workspace_snapshot
+  })
+  await page.goto(
+    base +
+      '/research/#profile=Synthetic-Flow&start=' +
+      day(0) +
+      'T00:00&end=' +
+      day(0) +
+      'T03:00&sample=10',
+  )
+  expect((await exact).ok()).toBeTruthy()
+  await expect(page.locator('#date-range')).toContainText('3 小时')
+  await expect(page.locator('#bt-signal')).toHaveValue('gate')
+  const pinned = page.waitForResponse((r) => {
+    if (!r.url().endsWith('/desk/backtest')) return false
+    const b = r.request().postDataJSON()
+    return b.workspace_snapshot === true && !b.signal_source
+  })
+  await page.locator('#bt-more').click()
+  await page.locator('#bt-signal').selectOption('workspace')
+  expect((await pinned).ok()).toBeTruthy()
+  await expect(start).toHaveAttribute('min', day(0))
+  await page.locator('#bt-more').click()
+  await page.locator('#profile').selectOption('Synthetic-Source')
+  await expect(start).toHaveAttribute('min', day(0))
+  await expect(end).toHaveAttribute('max', day(0))
+  await page.locator('#bt-period').click()
+  await expect(page.locator('#bt-period-presets [data-days="7"]')).toBeDisabled()
+  expect(errors).toEqual([])
+})
+
 test('普通策略在更多设置独立选择逐笔归档、采样、评估和撮合并还原报告', async ({ page }) => {
   const errors: string[] = []
   page.on('pageerror', (e) => errors.push(e.stack || e.message))

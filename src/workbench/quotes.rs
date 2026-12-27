@@ -329,7 +329,14 @@ pub(super) async fn recent(
     start: i64,
     end: i64,
 ) -> Result<Vec<Bar>> {
-    pages(Feed::new(inst, interval)?, interval, start, end, false).await
+    pages(
+        Feed::new(inst, interval)?,
+        interval,
+        start,
+        end,
+        Read::Recent,
+    )
+    .await
 }
 
 pub(super) async fn historical(
@@ -338,7 +345,37 @@ pub(super) async fn historical(
     start: i64,
     end: i64,
 ) -> Result<Vec<Bar>> {
-    pages(Feed::history(inst, interval)?, interval, start, end, true).await
+    pages(
+        Feed::history(inst, interval)?,
+        interval,
+        start,
+        end,
+        Read::Historical,
+    )
+    .await
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Read {
+    Recent,
+    Historical,
+    Replay,
+}
+
+pub(super) async fn replay(
+    inst: &Instrument,
+    interval: u32,
+    start: i64,
+    end: i64,
+) -> Result<Vec<Bar>> {
+    pages(
+        Feed::history(inst, interval)?,
+        interval,
+        start,
+        end,
+        Read::Replay,
+    )
+    .await
 }
 
 // Only explicit missing REST pages count as gaps here. Transport fallback is
@@ -350,13 +387,21 @@ pub(super) fn missing(error: &anyhow::Error) -> bool {
         .is_some_and(|s| s == reqwest::StatusCode::NOT_FOUND || s == reqwest::StatusCode::GONE)
 }
 
-async fn pages(
-    feed: Feed,
-    interval: u32,
-    start: i64,
-    end: i64,
-    allow_gaps: bool,
-) -> Result<Vec<Bar>> {
+/// A transport error in one of hundreds of historical pages must not
+/// discard a whole day. Never retry a ban, a missing file or bad prices.
+pub(super) async fn historical_page<F: Future<Output = Result<Arc<[u8]>>>>(
+    mut read: impl FnMut() -> F,
+) -> Result<Arc<[u8]>> {
+    for pause in [400, 1200] {
+        match read().await {
+            Err(e) if temporary(&e) => tokio::time::sleep(Duration::from_millis(pause)).await,
+            value => return value,
+        }
+    }
+    read().await
+}
+
+async fn pages(feed: Feed, interval: u32, start: i64, end: i64, mode: Read) -> Result<Vec<Bar>> {
     let mut cursor = start;
     let mut output = vec![];
     let page = feed.page_size() * i64::from(interval);
@@ -364,11 +409,30 @@ async fn pages(
         start >= 0 && end >= start && end - start <= i64::from(interval) * 1_100_000,
         "单次历史行情分片过大"
     );
+    let mut unavailable = 0;
     while cursor < end {
         let stop = (cursor + page).min(end);
-        match window(feed.url(cursor, stop), stop).await {
-            Ok(body) => output.extend(feed.decode(&body, cursor, stop)?),
-            Err(e) if allow_gaps && missing(&e) => {}
+        let read = || window(feed.url(cursor, stop), stop);
+        let result = if mode == Read::Replay {
+            historical_page(read).await
+        } else {
+            read().await
+        };
+        match result {
+            Ok(body) => {
+                unavailable = 0;
+                output.extend(feed.decode(&body, cursor, stop)?);
+            }
+            Err(e) if mode != Read::Recent && missing(&e) => unavailable = 0,
+            Err(e) if mode == Read::Replay && temporary(&e) => {
+                // Two consecutive pages have each exhausted their retries.
+                // Let the fallback inspect the remaining gaps, keeping the
+                // prefix that this venue already published.
+                unavailable += 1;
+                if unavailable == 2 {
+                    break;
+                }
+            }
             Err(e) => return Err(e),
         }
         cursor = stop;

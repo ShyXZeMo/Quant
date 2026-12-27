@@ -1,5 +1,6 @@
 //! Public derivatives feeds used by execution. Normalize sizes to base
 //! currency here so the broker never receives exchange-specific contracts.
+pub(crate) mod gate;
 use super::{Feed, Venue, number, trades::Print};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -62,6 +63,10 @@ pub(super) fn trade(
     let (ms, price, amount, multiplier) = match venue {
         Venue::Gate => {
             ensure!(row["contract"] == id, "逐笔合约不匹配");
+            ensure!(
+                row["is_internal"].is_null() || row["is_internal"].is_boolean(),
+                "Gate 成交类型无效"
+            );
             if row["is_internal"] == true {
                 return Ok(None);
             }

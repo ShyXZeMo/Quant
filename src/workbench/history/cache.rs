@@ -1,7 +1,7 @@
 //! Per-workspace closed public candles. The cache is disposable and never an
 //! order feed or an input to a running strategy. Research freezes its own
 //! verified Parquet snapshot before the engine can see any prices.
-mod daily;
+pub(super) mod daily;
 mod deals;
 mod observations;
 use super::quotes;
@@ -19,6 +19,13 @@ use sqlx::SqlitePool;
 use std::{collections::BTreeMap, io::Read};
 
 const DAY: i64 = 86400;
+
+#[derive(Clone, Copy)]
+enum Series {
+    Futures(u32),
+    Spot,
+}
+
 // Bound the rewrite on each close to at most 360 bars, even on the 10 s feed.
 const HOUR: i64 = 3600;
 #[derive(Clone)]
@@ -103,12 +110,19 @@ fn slot(bar: &Bar) -> i64 {
 // Compact adjacent pieces after splitting at midnight or at a cached edge.
 pub(crate) fn coalesce(changes: &mut Vec<Replacement>) {
     changes.sort_unstable_by(|a, b| {
-        (&a.symbol, a.step, &a.exchange, a.from).cmp(&(&b.symbol, b.step, &b.exchange, b.from))
+        (&a.symbol, a.spot, a.step, &a.exchange, a.from).cmp(&(
+            &b.symbol,
+            b.spot,
+            b.step,
+            &b.exchange,
+            b.from,
+        ))
     });
     changes.dedup_by(|next, prior| {
         // The same input can warm an indicator and drive the execution clock.
         // Count the union, even if two readers started at different times.
         if prior.to >= next.from
+            && prior.spot == next.spot
             && prior.symbol == next.symbol
             && prior.step == next.step
             && prior.step > 0
@@ -341,11 +355,18 @@ impl Cache {
     ) -> Result<(Vec<Bar>, u64)> {
         let base = if step == 30 { 10 } else { step };
         let (bars, cached) = self
-            .range(inst, base, start, end, changes, |lo, hi| async move {
-                let mut origins = vec![];
-                let bars = quotes::research_bars(inst, base, lo, hi, &mut origins).await?;
-                Ok((bars, origins))
-            })
+            .range(
+                inst,
+                Series::Futures(base),
+                start,
+                end,
+                changes,
+                |lo, hi| async move {
+                    let mut origins = vec![];
+                    let bars = quotes::research_bars(inst, base, lo, hi, &mut origins).await?;
+                    Ok((bars, origins))
+                },
+            )
             .await?;
         if base == step {
             Ok((bars, cached))
@@ -357,15 +378,36 @@ impl Cache {
         }
     }
 
+    /// Historical model inputs use a separate namespace. A substituted
+    /// spot price must never appear in perpetual or native chart data.
+    pub(in crate::workbench) async fn spot_bars(
+        &self,
+        inst: &Instrument,
+        from: i64,
+        to: i64,
+        changes: &mut Vec<Replacement>,
+    ) -> Result<Vec<Bar>> {
+        let (rows, _) = self
+            .range(inst, Series::Spot, from, to, changes, |lo, hi| {
+                super::research::spot_bars(inst, lo, hi)
+            })
+            .await?;
+        Ok(rows)
+    }
+
     async fn range<F: Future<Output = Result<(Vec<Bar>, Vec<Replacement>)>>>(
         &self,
         inst: &Instrument,
-        step: u32,
+        series: Series,
         start: i64,
         end: i64,
         changes: &mut Vec<Replacement>,
         mut fetch: impl FnMut(i64, i64) -> F,
     ) -> Result<(Vec<Bar>, u64)> {
+        let (label, step) = match series {
+            Series::Futures(period) => ("research-v1", period),
+            Series::Spot => ("research-spot-v1", 300),
+        };
         let w = i64::from(step);
         ensure!(
             matches!(step, 10 | 60 | 300)
@@ -377,7 +419,7 @@ impl Cache {
                 && end - start <= 32 * DAY,
             "无效分段行情范围"
         );
-        let key = fingerprint(&("research-v1", inst, step))?;
+        let key = fingerprint(&(label, inst, step))?;
         let blocks = self.blocks(&key, inst, step, start, end).await?;
         let mut data = Vec::with_capacity(((end - start) / w) as usize);
         let mut cursor = start;
@@ -458,6 +500,7 @@ mod tests {
     #[test]
     fn overlapping_research_inputs_report_each_substituted_close_once() {
         let piece = |exchange: &str, from, to| Replacement {
+            spot: false,
             exchange: exchange.into(),
             symbol: "ETH_USDT".into(),
             from,
@@ -485,6 +528,70 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn spot_and_futures_caches_never_exchange_prices_or_provenance() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Store::open(dir.path()).await?;
+        let cache = Cache::workspace(&db, "spotcheck").await?;
+        let inst = Source::Sample.instrument("gate", "ETH_USDT").await?;
+        let start = 1_700_000_100;
+        let end = start + 600;
+        let mut all = vec![];
+        for (series, spot) in [(Series::Futures(300), false), (Series::Spot, true)] {
+            let price = if spot { 10. } else { 11. };
+            let mut records = vec![];
+            let (rows, count) = cache
+                .range(
+                    &inst,
+                    series,
+                    start,
+                    end,
+                    &mut records,
+                    |lo, hi| async move {
+                        let bars = (1..=2)
+                            .map(|i| Bar {
+                                ts: lo + i * 300,
+                                open: price,
+                                high: price,
+                                low: price,
+                                close: price,
+                                volume: 1.,
+                                ..Bar::default()
+                            })
+                            .collect();
+                        let change = Replacement {
+                            spot,
+                            exchange: "binance".into(),
+                            symbol: "ETH_USDT".into(),
+                            from: lo,
+                            to: hi,
+                            step: 300,
+                            rows: 2,
+                        };
+                        Ok((bars, vec![change]))
+                    },
+                )
+                .await?;
+            assert_eq!(count, 0);
+            assert_eq!(rows[0].close, price);
+            let (again, reused) = cache
+                .range(&inst, series, start, end, &mut all, |_, _| async {
+                    panic!("unexpected fetch")
+                })
+                .await?;
+            assert_eq!(reused, 2);
+            assert_eq!(again, rows);
+        }
+        coalesce(&mut all);
+        assert_eq!(all.len(), 2);
+        assert_ne!(all[0].spot, all[1].spot);
+        let legacy = serde_json::to_value(all.iter().find(|r| !r.spot).unwrap())?;
+        assert!(legacy.get("spot").is_none());
+        assert!(!serde_json::from_value::<Replacement>(legacy)?.spot);
+        assert!(cache.native(&inst, 300, start, end).await?.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn daily_legacy_cache_and_concurrent_appends_preserve_every_close() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let db = Store::open(temp.path()).await?;
@@ -502,6 +609,7 @@ mod tests {
         let past = Block {
             rows: all[..3].to_vec(),
             origins: vec![Replacement {
+                spot: false,
                 exchange: "okx".into(),
                 symbol: inst.symbol.clone(),
                 from: t - 20,
@@ -525,9 +633,14 @@ mod tests {
         r?;
         let mut changes = vec![];
         let (rows, reused) = cache
-            .range(&inst, 10, t - 20, t + 50, &mut changes, |_, _| async {
-                anyhow::bail!("重复下载已缓存的行情")
-            })
+            .range(
+                &inst,
+                Series::Futures(10),
+                t - 20,
+                t + 50,
+                &mut changes,
+                |_, _| async { anyhow::bail!("重复下载已缓存的行情") },
+            )
             .await?;
         assert_eq!(rows, all);
         assert_eq!(reused, 7);
@@ -565,6 +678,7 @@ mod tests {
                 Ok((
                     sample("ETH_USDT", lo, hi, 60).collect(),
                     vec![Replacement {
+                        spot: false,
                         exchange: "binance".into(),
                         symbol: "ETH_USDT".into(),
                         from: lo,
@@ -576,13 +690,27 @@ mod tests {
             }
         };
         cache
-            .range(&inst, 60, start, start + 300, &mut vec![], fetch)
+            .range(
+                &inst,
+                Series::Futures(60),
+                start,
+                start + 300,
+                &mut vec![],
+                fetch,
+            )
             .await?;
         drop(cache);
         let cache = Cache::open(&db, &a).await?;
         let mut origins = vec![];
         let (got, reused) = cache
-            .range(&inst, 60, start - 120, start + 420, &mut origins, fetch)
+            .range(
+                &inst,
+                Series::Futures(60),
+                start - 120,
+                start + 420,
+                &mut origins,
+                fetch,
+            )
             .await?;
         assert_eq!(reused, 5);
         assert_eq!(
@@ -601,13 +729,27 @@ mod tests {
         assert_eq!(origins.len(), 1);
         assert_eq!(origins[0].rows, 9);
         let (_, reused) = cache
-            .range(&inst, 60, start - 120, start + 420, &mut vec![], fetch)
+            .range(
+                &inst,
+                Series::Futures(60),
+                start - 120,
+                start + 420,
+                &mut vec![],
+                fetch,
+            )
             .await?;
         assert_eq!(reused, 9);
         let unused = Source::Sample.instrument("okx", "ETH_USDT").await?;
         assert_eq!(
             cache
-                .range(&unused, 60, start, start + 60, &mut vec![], fetch)
+                .range(
+                    &unused,
+                    Series::Futures(60),
+                    start,
+                    start + 60,
+                    &mut vec![],
+                    fetch
+                )
                 .await?
                 .1,
             0
@@ -618,7 +760,14 @@ mod tests {
             .await?;
         assert_eq!(
             cache
-                .range(&inst, 60, start, start + 300, &mut vec![], fetch)
+                .range(
+                    &inst,
+                    Series::Futures(60),
+                    start,
+                    start + 300,
+                    &mut vec![],
+                    fetch
+                )
                 .await?
                 .1,
             3

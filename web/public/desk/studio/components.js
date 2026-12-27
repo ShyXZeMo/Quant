@@ -203,7 +203,7 @@ const StrategyComponents=(()=>{
       });
       if(!source)picker.querySelector("option").disabled=true;
       return [compatible.length&&grid(picker),
-        source&&note(date(source.start)+" 至 "+date(source.until)+" UTC · "+(source.training?"K 线近似回放":"信号按策略自动生成")),setup()];
+        source&&note((source.public_history?"初始快照 · ":"")+date(source.start)+" 至 "+date(source.until)+" UTC · "+(source.public_history?"回测可选更早日期":source.training?"K 线近似回放":"信号按策略自动生成")),setup()];
     },!!p,setPrecision));
     if(!p&&state.profiles.source_training?.request?.symbol===symbol)slots.data.append(setup());
   }

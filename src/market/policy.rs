@@ -93,13 +93,45 @@ impl Trigger {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MarkClock {
+    /// Exclusive end of each older series, longest to shortest. Absent
+    /// on earlier reports, whose serialized identity must stay stable.
+    #[serde(default, skip_serializing_if = "no_older_marks")]
+    pub older: [Option<i64>; 4],
     pub five_until: Option<i64>,
     pub minute_until: Option<i64>,
 }
 
+fn no_older_marks(times: &[Option<i64>; 4]) -> bool {
+    times.iter().all(Option::is_none)
+}
+
 impl MarkClock {
+    pub(crate) const OLDER: [u32; 4] = [14400, 3600, 1800, 900];
+
+    pub(crate) fn periods(self) -> impl Iterator<Item = (i64, u32)> {
+        self.older
+            .into_iter()
+            .zip(Self::OLDER)
+            .chain([(self.five_until, 300), (self.minute_until, 60)])
+            .filter_map(|(until, width)| until.map(|at| (at, width)))
+    }
+
     pub fn widest(self) -> u32 {
-        if self.five_until.is_some() { 300 } else { 60 }
+        self.periods().next().map_or(0, |(_, width)| width)
+    }
+
+    pub(crate) fn clipped(mut self, mut start: i64, end: i64) -> Option<Self> {
+        for time in self
+            .older
+            .iter_mut()
+            .chain([&mut self.five_until, &mut self.minute_until])
+        {
+            *time = time.map(|t| t.min(end)).filter(|&t| t > start);
+            if let Some(t) = *time {
+                start = t;
+            }
+        }
+        (self.widest() > 0).then_some(self)
     }
 }
 
@@ -111,6 +143,9 @@ pub struct Playback {
     pub runtime: Runtime,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub marks: Option<MarkClock>,
+    /// End of the span replayed using strictly prior, weekly public fits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub historical_fit_until: Option<i64>,
     pub requested_seconds: u32,
     pub effective_seconds: u32,
     pub coverage_seconds: u32,
@@ -127,6 +162,7 @@ impl Playback {
         Self {
             runtime,
             marks: None,
+            historical_fit_until: None,
             requested_seconds: requested,
             effective_seconds: actual,
             coverage_seconds: actual,
@@ -170,8 +206,13 @@ impl Playback {
         let marks = self.marks.map_or_else(String::new, |m| {
             format!("。较早标记价按已收盘 K 线读取，最长 {} 秒", m.widest())
         });
+        let history = if self.historical_fit_until.is_some() {
+            "。原模型生效前按周用当时已收盘行情训练，结果为历史估算"
+        } else {
+            ""
+        };
         format!(
-            "{step} · {mode} · 逐笔覆盖 {pct:.2}%（{}/{}）{partial}{evaluation}{marks}。",
+            "{step} · {mode} · 逐笔覆盖 {pct:.2}%（{}/{}）{partial}{evaluation}{marks}{history}。",
             self.covered_windows, self.total_windows
         )
     }

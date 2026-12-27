@@ -145,6 +145,10 @@ pub(crate) fn library(db: &Store, ws: &str) -> Value {
             let path = dir.join("datasets").join(id);
             let data=Bundle::market(&path).ok()?;
             if !data.complete(){return None;}
+            let public_history=super::history_model::eligible(&data).then(||{
+                let now=chrono::Utc::now().timestamp();
+                json!({"gate":super::historical::floor("gate", now), "default":super::historical::floor("",now)})
+            });
             let m=data.index;
             let spec=read(&path.join("instrument.json"),16384).ok()
                 .and_then(|bytes|decode::<crate::domain::Instrument>(&bytes).ok())
@@ -156,7 +160,7 @@ pub(crate) fn library(db: &Store, ws: &str) -> Value {
                 "reference":m.reference,"start":m.start,"until":m.until,
                 "refresh":m.refresh.is_some(),"realtime":m.refresh.is_some()&&super::feed::capable(&m.venue,m.interval),"prices":!m.models.is_empty(),
                 "tick_size":spec.as_ref().map(|i|i.tick_size),"lot_size":spec.as_ref().map(|i|i.units()),
-                "training":training,"labels":m.files.contains_key("outcomes.bin")
+                "training":training,"public_history":public_history,"labels":m.files.contains_key("outcomes.bin")
             }))
         })
         .collect();

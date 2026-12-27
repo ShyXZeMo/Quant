@@ -2,7 +2,10 @@
 //! latest-value channel. A short disconnect can be repaired only with a
 //! verified overlap of the same public contract. No cross-venue substitution.
 use super::{Instrument, MarkEvent, Print, Receiver, TradeUpdate, channel};
-use crate::exchange::public::{Feed, precision::Mark};
+use crate::exchange::public::{
+    Feed,
+    precision::{Mark, gate},
+};
 use crate::workbench::quotes;
 use anyhow::{Context, Result, ensure};
 use std::{collections::VecDeque, time::Duration};
@@ -11,9 +14,13 @@ use tokio::{
     time::{Instant, sleep, timeout},
 };
 
+mod verify;
+type Trades = broadcast::Receiver<Option<TradeUpdate>>;
+
 pub(in crate::workbench) struct Raw {
     _keep: Receiver,
-    stream: broadcast::Receiver<Option<TradeUpdate>>,
+    stream: Trades,
+    audit: Option<Trades>,
     contract: Instrument,
     ready: VecDeque<Print>,
     last: Option<Print>,
@@ -36,6 +43,7 @@ pub(in crate::workbench) fn raw(inst: &Instrument, step: u32) -> Result<Raw> {
     Ok(Raw {
         _keep,
         stream: tx.prints.subscribe(),
+        audit: (inst.exchange == "gate").then(|| tx.prints.subscribe()),
         contract: inst.clone(),
         ready: VecDeque::new(),
         last: None,
@@ -252,18 +260,24 @@ impl Raw {
 
     async fn repair(&mut self, anchor: Print, required: Print) -> Result<()> {
         let feed = Feed::new(&self.contract, 60)?;
-        let rows = repair_gap(&feed, anchor, required, quotes::live_tail)
-            .await
-            .with_context(|| {
-                format!(
-                    "{} {} {}后逐笔缺口无法核实，停止推进（成交编号 {} → {}）",
-                    self.contract.exchange,
-                    self.contract.symbol,
-                    self.interrupted.unwrap_or("成交跳号"),
-                    anchor.id,
-                    required.id
-                )
-            })?;
+        let rows = repair_gap(
+            &feed,
+            anchor,
+            required,
+            self.audit.as_mut(),
+            quotes::live_tail,
+        )
+        .await
+        .with_context(|| {
+            format!(
+                "{} {} {}后逐笔缺口无法核实，停止推进（成交编号 {} → {}）",
+                self.contract.exchange,
+                self.contract.symbol,
+                self.interrupted.unwrap_or("成交跳号"),
+                anchor.id,
+                required.id
+            )
+        })?;
         if let Some((id, ms)) = self.internal {
             ensure!(
                 rows.first().is_some_and(|p| p.id > id && p.ms >= ms),
@@ -283,9 +297,11 @@ async fn repair_gap<F: Future<Output = Result<Vec<u8>>>>(
     feed: &Feed,
     anchor: Print,
     required: Print,
+    mut audit: Option<&mut Trades>,
     mut request: impl FnMut(String) -> F,
 ) -> Result<Vec<Print>> {
     let mut wide = false;
+    let mut offset = 0_u64;
     let mut last = None;
     let started = Instant::now();
     for (delay, budget, publish_ms) in [(0, 1500, 0), (180, 2400, 650), (420, 4200, 3000)] {
@@ -297,11 +313,31 @@ async fn repair_gap<F: Future<Output = Result<Vec<u8>>>>(
             let publish = Duration::from_millis(publish_ms).saturating_sub(started.elapsed());
             sleep(if wide { pause.max(publish) } else { pause }).await;
         }
-        let url = feed.recovery_url(anchor, Some(required), wide)?;
+        let mut url = feed.recovery_url(anchor, Some(required), wide)?;
+        if offset != 0 {
+            url.push_str(&format!("&offset={offset}"));
+        }
         match timeout(Duration::from_millis(budget), request(url)).await {
             Ok(Ok(bytes)) => match feed.recover(&bytes, anchor, Some(required)) {
                 Ok(rows) => return Ok(rows),
                 Err(e) => {
+                    match feed.gate_hint(&bytes, anchor, required)? {
+                        gate::Hint::Offset(by) => {
+                            offset = (offset + by).min(7000);
+                        }
+                        gate::Hint::Verify => {
+                            return verify::confirm(
+                                feed,
+                                anchor,
+                                required,
+                                audit.take(),
+                                &mut request,
+                            )
+                            .await
+                            .context("Gate 同一合约的逐笔与收盘核验未通过");
+                        }
+                        gate::Hint::Retry => offset = 0,
+                    }
                     wide = true;
                     last = Some(e);
                 }
@@ -334,6 +370,7 @@ mod tests {
     ) -> Raw {
         Raw {
             _keep: tokio::sync::watch::channel(None).1,
+            audit: Some(stream.resubscribe()),
             stream,
             contract: instrument(),
             ready: VecDeque::new(),
@@ -502,7 +539,7 @@ mod tests {
         let b = print(3, start + 3);
         let mut calls = vec![];
         let began = Instant::now();
-        let recovered = repair_gap(&feed, a, b, |url| {
+        let recovered = repair_gap(&feed, a, b, None, |url| {
             calls.push(url);
             let data = if calls.len() == 1 {
                 page(&[3, 2])
@@ -519,7 +556,7 @@ mod tests {
         // A delayed request is retried at the narrow size. The response
         // can include later trades which must stay on the socket clock.
         let mut attempts = 0;
-        let rows = repair_gap(&feed, a, b, |url| {
+        let rows = repair_gap(&feed, a, b, None, |url| {
             attempts += 1;
             assert!(url.ends_with("&limit=64"));
             let stalled = attempts == 1;
@@ -535,7 +572,7 @@ mod tests {
         assert_eq!(attempts, 2);
         assert_eq!(rows, recovered);
         let mut calls = 0;
-        let error = repair_gap(&feed, a, b, |_| {
+        let error = repair_gap(&feed, a, b, None, |_| {
             calls += 1;
             std::future::ready(Ok(page(&[3, 1])))
         })
@@ -544,7 +581,7 @@ mod tests {
         assert_eq!(calls, 3);
         assert!(format!("{error:#}").contains("编号不连续"));
         let mut calls = 0;
-        let error = repair_gap(&feed, a, b, |_| {
+        let error = repair_gap(&feed, a, b, None, |_| {
             calls += 1;
             std::future::ready(Err(anyhow::anyhow!("不允许请求")))
         })
@@ -552,6 +589,90 @@ mod tests {
         .unwrap_err();
         assert_eq!(calls, 1);
         assert_eq!(error.to_string(), "不允许请求");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn gate_hole_seeks_the_older_traffic_and_verifies_the_closed_bucket() -> Result<()> {
+        let f = Feed::new(&instrument(), 60)?;
+        let start = 1_700_000_000;
+        let ms = start * 1000 + 123;
+        let (a, b) = (print(400, ms), print(402, ms));
+        let mut calls = vec![];
+        let recovered = repair_gap(&f, a, b, None, |url|{
+            let range=|from,to| (from..=to).rev().filter(|&n|n!=401).map(|id|
+                json!({"id":id,"contract":"ETH_USDT","price":"100","size":"-0.1","create_time_ms":ms,
+                "create_time_us":ms*1000+800})).collect::<Vec<_>>();
+            let data=if url.ends_with("limit=64"){range(1525,1588)}
+                else if url.ends_with("offset=1138"){range(1,450)}
+                else if url.ends_with("offset=0"){range(589,1588)}
+                else if url.ends_with("offset=1000"){range(1,588)}
+                else if url.contains("interval=10s"){
+                    vec![json!({"t":start,"o":"100","h":"100","l":"100","c":"100","v":"158.7"})]
+                }else{vec![]};
+            calls.push(url);
+            std::future::ready(Ok(serde_json::to_vec(&data).unwrap()))
+        }).await?;
+        assert_eq!(recovered, [b]);
+        assert!(calls[1].ends_with("limit=1000&offset=1138"));
+        assert!(calls.iter().any(|url| url.ends_with("limit=1000&offset=0")));
+        assert!(
+            calls
+                .iter()
+                .any(|url| url.ends_with("limit=1000&offset=1000"))
+        );
+        assert!(calls.iter().any(|url| url.contains("interval=10s")));
+        assert!(calls.iter().all(
+            |u| u.starts_with("https://api.gateio.ws/api/v4/futures/usdt/")
+                && u.contains("contract=ETH_USDT")
+        ));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn gate_complete_stream_needs_only_a_close_after_public_overlap() -> Result<()> {
+        let f = Feed::new(&instrument(), 60)?;
+        let t = 1_700_000_000_i64;
+        let start = t * 1000;
+        let (a, b) = (print(2, start + 100), print(4, start + 101));
+        let (sender, mut original) = broadcast::channel(32);
+        let mut copy = original.resubscribe();
+        let sequence = [
+            print(1, start - 1),
+            a,
+            b,
+            print(5, start + 200),
+            print(6, start + 10000),
+        ];
+        for p in sequence {
+            sender.send(Some(TradeUpdate::Market(p)))?;
+        }
+        let mut calls = vec![];
+        let rows = repair_gap(&f, a, b, Some(&mut copy), |url| {
+            let data = if url.contains("candlesticks?") {
+                // The first close lookup may return an unpublished candle.
+                if calls.len() == 1 {
+                    json!([])
+                } else {
+                    json!([{"t":t,"o":"100","h":"100","l":"100","c":"100","v":"0.3"}])
+                }
+            } else {
+                json!([sequence[3], b, a].map(|p| json!({
+                    "id":p.id,"contract":"ETH_USDT","price":"100",
+                    "size":"-0.1","create_time_ms":p.ms
+                })))
+            };
+            calls.push(url);
+            std::future::ready(Ok(serde_json::to_vec(&data).unwrap()))
+        })
+        .await?;
+        assert_eq!(rows, [b]);
+        assert_eq!(calls.len(), 3);
+        assert!(calls[1].contains("interval=10s"));
+        assert_eq!(calls[1], calls[2]);
+        for p in sequence {
+            assert_eq!(original.try_recv()?, Some(TradeUpdate::Market(p)));
+        }
         Ok(())
     }
 
@@ -845,7 +966,7 @@ mod tests {
                         let anchor = prev.unwrap();
                         let next = timeout(Duration::from_secs(15), r.recv()).await??;
                         let feed = Feed::new(&inst, 60)?;
-                        let recovered = repair_gap(&feed, anchor, next, quotes::live_tail)
+                        let recovered = repair_gap(&feed, anchor, next, None, quotes::live_tail)
                             .await
                             .with_context(|| format!("{venue} 逐笔重叠核验失败"))?;
                         ensure!(

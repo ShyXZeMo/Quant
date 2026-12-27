@@ -57,8 +57,10 @@ function researchInputs(profile){
   if(profile?.projection){
     const data=state.profiles?.component_sources?.find(m=>m.id===profile.projection.dataset);
     if(data){
+      const defaults={symbol:data.symbol,exchange:data.venue,sample:data.interval,initial_usdt};
+      if(data.public_history)return defaults;
       const stamp=t=>new Date(t*1000).toISOString().slice(0,16);
-      return {symbol:data.symbol,exchange:data.venue,start:stamp(data.start),end:stamp(data.until),sample:data.interval,initial_usdt};
+      return {...defaults,start:stamp(data.start),end:stamp(data.until)};
     }
   }
   return {initial_usdt,symbol:profile.rules?.contract||$("paper-symbol").value.trim().toUpperCase()};

@@ -1,5 +1,5 @@
 //! The confirmed archive and the live cursor are inputs only. Output is
-//! confined to the chart directory, including any earlier public fit.
+//! confined to the chart directory apart from reusable public model fits.
 use super::super::{Signals, Stamp, State, directions::History, feed, persist, repair};
 use super::{
     Access, DAY, Head, Job, Lane, Path, Replayed, Result, Source, Store, archive, decode, ensure,
@@ -7,77 +7,28 @@ use super::{
 };
 use crate::{
     jobs::Preparation,
-    learning::{
-        PriceModel,
-        price::{Ensemble, Prices, train},
-        runner::Cursor,
-    },
-    storage::write_json,
+    learning::{PriceModel, price::Ensemble, runner::Cursor},
+    workbench::calibration::history_model,
     workbench::{contracts, history::cache::Cache},
 };
 use anyhow::Context;
-use std::fs;
 
 async fn price(src: &Source, cache: &Cache, job: &Job, dir: &Path) -> Result<Ensemble> {
+    // Older chart checkpoints have a private fit. Continue them with the
+    // same weights, but never import from their directory into a report.
     let path = dir.join("earlier.json");
     if path.try_exists()? {
-        let model: Ensemble = decode(&home::read(&path, 8 * 1024 * 1024)?)?;
-        ensure!(model.cut == job.start, "预览模型时间不匹配");
-        model.validate()?;
-        return Ok(model);
+        return history_model::read(&path, job.start);
     }
-    let idx = &src.bundle.index;
-    let at = job.start;
-
-    let asset = feed::contract(&idx.symbol, &job.venue, 1.)?;
-    let peer = feed::contract(
-        idx.reference.as_deref().context("缺少价格参照合约")?,
+    history_model::get(
+        &src.cache,
+        cache,
+        &src.bundle.index,
         &job.venue,
-        1.,
-    )?;
-    let (asset, peer) = (&asset, &peer);
-    let inputs = |from| async move {
-        tokio::try_join!(
-            feed::chart_range(cache, asset, 300, from, at),
-            feed::chart_range(cache, peer, 300, from, at),
-            feed::chart_spot(cache, asset, from, at)
-        )
-    };
-    let mut from = at - train::LOOKBACK;
-    let (a, b, c) = match inputs(from).await {
-        Ok(data) => data,
-        Err(error)
-            if error
-                .downcast_ref::<reqwest::Error>()
-                .and_then(|e| e.status())
-                == Some(reqwest::StatusCode::NOT_FOUND) =>
-        {
-            // A missing archive early in the lookback needn't hide a
-            // recent week. The shorter fit remains strictly pre-window.
-            from = at - 18 * DAY;
-            inputs(from).await?
-        }
-        Err(error) => return Err(error),
-    };
-    tokio::task::spawn_blocking(move || {
-        let quotes =
-            |bars: Vec<crate::domain::Bar>| bars.into_iter().map(feed::quote).collect::<Vec<_>>();
-        let model = train::fit_chart(
-            &Prices {
-                asset: &quotes(a),
-                minute: &[],
-                reference: &quotes(b),
-                spot: &quotes(c),
-            },
-            from,
-            at,
-        )?;
-        let tmp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
-        write_json(&tmp, &model)?;
-        fs::rename(tmp, path)?;
-        Ok(model)
-    })
-    .await?
+        job.start,
+        None,
+    )
+    .await
 }
 
 fn resume(src: &Source, job: &Job, dir: &Path, prev: Option<&Head>) -> Result<(State, bool)> {

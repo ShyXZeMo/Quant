@@ -63,7 +63,11 @@ const tradeArchive=p=>{
   if(!value.startsWith("ticks:"))return;
   return state.componentSources?.find(a=>a.id===value.slice(6));
 };
-const externalHistory=p=>(!!p?.projection||QuantDesk.network()!=="mainnet")&&
+// The bootstrap dataset supplies the trained model, not a limit on
+// public candles. Only an explicit archive selection pins its date range.
+const publicModel=p=>!!componentSource(p)?.public_history;
+const externalHistory=p=>(publicModel(p)&&!chosen(p))||
+  (!!p?.projection||QuantDesk.network()!=="mainnet")&&
   QuantExecution.venues.some(([v])=>v===chosen(p));
 const frozenSource=p=>p?.projection?(externalHistory(p)?undefined:componentSource(p)):
   p?.execution_modules?.calibrated||tradeArchive(p);
@@ -83,7 +87,7 @@ function lastClose(){
 function researchExchange(){
   const p=profile(),archive=frozenSource(p);
   if(archive)return archive.venue||replaySettings(p).context.venue;
-  if(externalHistory(p))return clocks.signal.value;
+  if(externalHistory(p))return chosen(p)||componentSource(p)?.venue;
   return QuantDesk.archive()?.instrument.exchange||$("ir-venue").value||"gate";
 }
 function setExchange(value){

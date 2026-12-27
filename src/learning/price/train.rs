@@ -108,12 +108,12 @@ pub(crate) fn fit(prices: &Prices<'_>, cut: i64) -> Result<(Ensemble, usize, usi
     fit_range(prices, cut.saturating_sub(LOOKBACK), cut)
 }
 
-/// Only for an earlier chart estimate. Never skip a gap *inside* the
+/// For a historical estimate only. Never skip a gap *inside* the
 /// training sample or reduce the minimum counts of settled labels.
-pub(crate) fn fit_chart(prices: &Prices<'_>, start: i64, cut: i64) -> Result<Ensemble> {
+pub(crate) fn fit_history(prices: &Prices<'_>, start: i64, cut: i64) -> Result<Ensemble> {
     ensure!(
         start % 300 == 0 && (18 * DAY..=LOOKBACK).contains(&cut.saturating_sub(start)),
-        "预览模型连续样本不足"
+        "历史模型连续样本不足"
     );
     Ok(fit_range(prices, start, cut)?.0)
 }
@@ -259,8 +259,8 @@ mod tests {
             minute: &[],
         };
         assert!(fit_model(with_gap).is_err());
-        assert!(fit_chart(&chart, cut - 17 * DAY, cut).is_err());
-        let projected = fit_chart(&chart, cut - 18 * DAY, cut)?;
+        assert!(fit_history(&chart, cut - 17 * DAY, cut).is_err());
+        let projected = fit_history(&chart, cut - 18 * DAY, cut)?;
         assert!(projected.fit_last < (cut - CALIBRATION) as f64 && projected.cal_end < cut as f64);
         let (m, n, k) = fit_model(&data)?;
         assert!(m.fit_last < (cut - CALIBRATION) as f64 && m.cal_end < cut as f64);

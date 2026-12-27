@@ -40,7 +40,7 @@
 
 - `GET /api/software` 用于读取版本、安装权限和最近一次检查结果。
 - 同源登录后向 `POST /api/software` 提交 `{"action":"check"}`。成功结果可复用 30 秒。
-- 提交 `{"action":"install","version":"0.3.31"}` 时用检查返回的目标版本，超过 15 分钟须重新检查。安装请求需具备相应的本机或站点权限。站点升级返回操作编号与进度，之后只轮询 `GET /api/software`。在响应中，`managed` 表示站点已配置管理器，`administrator` 表示当前会话满足站点升级条件，`progress` 返回本次操作状态。
+- 提交 `{"action":"install","version":"0.3.32"}` 时用检查返回的目标版本，超过 15 分钟须重新检查。安装请求需具备相应的本机或站点权限。站点升级返回操作编号与进度，之后只轮询 `GET /api/software`。在响应中，`managed` 表示站点已配置管理器，`administrator` 表示当前会话满足站点升级条件，`progress` 返回本次操作状态。
 
 ## 发布维护
 
@@ -55,7 +55,7 @@ python tools/updates.py --notes "本次改动摘要"
 仅修改前端时，先在 `web` 目录运行 `npm run build`。保持 Rust 引擎版本不变，在项目根目录引用上一次已签名清单，生成更高的网页版本。例如
 
 ```sh
-python tools/updates.py --version 0.3.31 --previous dist/updates/v0.3.30/quantxzemo-update.json --notes "改善图表交互"
+python tools/updates.py --version 0.3.32 --previous dist/updates/v0.3.31/quantxzemo-update.json --notes "改善图表交互"
 ```
 
 将 `dist/updates/v<版本>/` 中的文件作为对应 `v<版本>` GitHub Release 的附件。先上传完成再设为最新稳定版。仅更新网页时只生成网页资源和签名清单，保留上一引擎版本的附件，供跨版本升级使用。下一次引擎版本必须高于所有已发布网页版本。不要覆盖已发布的版本号。

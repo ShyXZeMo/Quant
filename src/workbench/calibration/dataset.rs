@@ -75,7 +75,7 @@ fn check(k: &str) -> bool {
 }
 impl Bundle {
     pub(super) fn market(path: &Path) -> Result<Self> {
-        let raw = home::read(&path.join("market.json"), 65536)
+        let raw = home::read(&path.join("market.json"), 256 * 1024)
             .context("找不到匹配的校准行情与本机模型")?;
         let index: Index = decode(&raw)?;
         let step = i64::from(index.interval);
@@ -98,7 +98,8 @@ impl Bundle {
                 .chain([&"source_300.bin"])
                 .all(|name| index.files.contains_key(*name))
                 && index.files.values().all(|v| check(v))
-                && index.models.len() <= 120
+                // Weekly snapshots for a multi-year public history.
+                && index.models.len() <= 520
                 && index.models.windows(2).all(|w| w[0] < w[1]),
             "行情或模型清单不完整"
         );

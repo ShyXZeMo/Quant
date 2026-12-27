@@ -15,7 +15,7 @@ use std::path::PathBuf;
 
 pub(super) use queue::worker;
 const DAY: i64 = 86400;
-const WEEK: i64 = DAY * 7;
+use super::super::history_model::{self, WEEK};
 const FIRST: i64 = 1_514_764_800;
 
 // Align the requested range, replay engine and chart metadata to the
@@ -112,7 +112,7 @@ impl Job {
         let mut weekly = |lane, lower: i64, mut t: i64, earliest: i64| {
             let earliest = earliest.max(lower);
             while t > earliest {
-                let start = ((t - 1).div_euclid(WEEK) * WEEK).max(lower);
+                let start = history_model::week(t - 1).max(lower);
                 add(lane, start, t);
                 t = start;
             }

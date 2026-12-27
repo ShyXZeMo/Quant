@@ -1,5 +1,6 @@
-//! Reconstructed openings are chart evidence, not native candles. Never
-//! publish them under the research cache key or use them in live execution.
+//! Reconstructed openings remain separate from native candle files. A
+//! historical estimate may read verified samples. Never publish them
+//! under a native research cache key or use them in live execution.
 use super::{Bar, Cache, HOUR, Instrument, Result, check_range, ensure, fingerprint};
 use crate::{exchange::public::history::gate, workbench::history};
 use anyhow::Context;
@@ -74,6 +75,59 @@ fn reconcile(rows: &[(Bar, f64)], candles: &[Bar], step: u32, tick: f64) -> Resu
 }
 
 impl Cache {
+    /// Only complete, previously reconciled blocks are reusable. A partial
+    /// or stale cache falls through to the ordinary public archive reader.
+    pub(in crate::workbench) async fn verified_aggregates(
+        &self,
+        inst: &Instrument,
+        start: i64,
+        end: i64,
+    ) -> Result<Option<Prints>> {
+        ensure!(
+            inst.exchange == "gate"
+                && start < end
+                && end - start <= 86400
+                && start % 10 == 0
+                && end % 10 == 0,
+            "历史聚合范围无效"
+        );
+        let key = fingerprint(&("chart-trades-v1", inst, 10_u32))?;
+        let chunks: Vec<(i64, Vec<u8>)> = sqlx::query_as(
+            "SELECT slot,data FROM candle_chunks WHERE feed=? AND slot>=? AND slot<? AND length(data)<=1048576 ORDER BY slot",
+        ).bind(key).bind(start / HOUR * HOUR).bind(end).fetch_all(&self.0).await?;
+        let mut data = Vec::new();
+        let mut cursor = start;
+        for (slot, bytes) in chunks {
+            if slot > cursor {
+                return Ok(None);
+            }
+            let Ok(block) = serde_json::from_slice::<Prints>(&bytes) else {
+                return Ok(None);
+            };
+            let until = slot + block.len() as i64 * 10;
+            if slot % 300 != 0
+                || until % 300 != 0
+                || until > (slot / HOUR + 1) * HOUR
+                || validate(&block, 10, slot, until).is_err()
+            {
+                return Ok(None);
+            }
+            if until > cursor {
+                data.extend(
+                    block
+                        .into_iter()
+                        .filter(|(b, _)| b.ts > cursor && b.ts <= end),
+                );
+                cursor = until.min(end);
+            }
+            if cursor == end {
+                validate(&data, 10, start, end)?;
+                return Ok(Some(data));
+            }
+        }
+        Ok(None)
+    }
+
     /// Use a cached prefix when available. On a miss limit one pass to a
     /// single hour so other workspaces also get a turn during a long repair.
     pub(crate) async fn chart_prints(
@@ -206,6 +260,75 @@ impl Cache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn only_contiguous_same_workspace_aggregates_can_be_replayed() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let db = crate::storage::Store::open(tmp.path()).await?;
+        let cache = Cache::workspace(&db, "one").await?;
+        let other = Cache::workspace(&db, "two").await?;
+        let inst = crate::workbench::tape::Source::Sample
+            .instrument("gate", "ETH_USDT")
+            .await?;
+        let key = fingerprint(&("chart-trades-v1", &inst, 10_u32))?;
+        let t = 1_800_000_000_i64;
+        for offset in [0, 300, 900] {
+            let begin = t + offset;
+            let rows: Prints = (1..=30)
+                .map(|i| {
+                    let ts = begin + i * 10;
+                    (
+                        Bar {
+                            ts,
+                            open: 100.,
+                            close: 100.,
+                            high: 100.,
+                            low: 100.,
+                            volume: 1.,
+                            ..Bar::default()
+                        },
+                        (ts - 10) as f64 + 0.75,
+                    )
+                })
+                .collect();
+            sqlx::query("INSERT INTO candle_chunks(feed,slot,data) VALUES(?,?,?)")
+                .bind(&key)
+                .bind(begin)
+                .bind(serde_json::to_vec(&rows)?)
+                .execute(&cache.0)
+                .await?;
+        }
+        let rows = cache
+            .verified_aggregates(&inst, t + 20, t + 580)
+            .await?
+            .unwrap();
+        assert_eq!(rows.len(), 56);
+        assert_eq!(rows[0].1, t as f64 + 20.75);
+        assert!(
+            cache
+                .verified_aggregates(&inst, t, t + 1200)
+                .await?
+                .is_none()
+        );
+        assert!(
+            other
+                .verified_aggregates(&inst, t, t + 600)
+                .await?
+                .is_none()
+        );
+        assert!(cache.native(&inst, 10, t, t + 600).await?.is_none());
+        sqlx::query("UPDATE candle_chunks SET data=x'00' WHERE slot=?")
+            .bind(t)
+            .execute(&cache.0)
+            .await?;
+        assert!(
+            cache
+                .verified_aggregates(&inst, t, t + 600)
+                .await?
+                .is_none()
+        );
+        Ok(())
+    }
 
     #[test]
     fn detects_sparse_edges_and_a_long_gap_without_relaxing_the_time_grid() -> Result<()> {
