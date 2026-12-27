@@ -75,14 +75,14 @@ fn reconcile(rows: &[(Bar, f64)], candles: &[Bar], step: u32, tick: f64) -> Resu
 }
 
 impl Cache {
-    /// Only complete, previously reconciled blocks are reusable. A partial
-    /// or stale cache falls through to the ordinary public archive reader.
+    /// Return the verified spans, including those on either side of a
+    /// hole. Requesting a longer period must not discard a native prefix.
     pub(in crate::workbench) async fn verified_aggregates(
         &self,
         inst: &Instrument,
         start: i64,
         end: i64,
-    ) -> Result<Option<Prints>> {
+    ) -> Result<Vec<Prints>> {
         ensure!(
             inst.exchange == "gate"
                 && start < end
@@ -95,14 +95,10 @@ impl Cache {
         let chunks: Vec<(i64, Vec<u8>)> = sqlx::query_as(
             "SELECT slot,data FROM candle_chunks WHERE feed=? AND slot>=? AND slot<? AND length(data)<=1048576 ORDER BY slot",
         ).bind(key).bind(start / HOUR * HOUR).bind(end).fetch_all(&self.0).await?;
-        let mut data = Vec::new();
-        let mut cursor = start;
+        let mut data = Vec::<Prints>::new();
         for (slot, bytes) in chunks {
-            if slot > cursor {
-                return Ok(None);
-            }
             let Ok(block) = serde_json::from_slice::<Prints>(&bytes) else {
-                return Ok(None);
+                continue;
             };
             let until = slot + block.len() as i64 * 10;
             if slot % 300 != 0
@@ -110,22 +106,33 @@ impl Cache {
                 || until > (slot / HOUR + 1) * HOUR
                 || validate(&block, 10, slot, until).is_err()
             {
-                return Ok(None);
+                continue;
             }
-            if until > cursor {
-                data.extend(
-                    block
-                        .into_iter()
-                        .filter(|(b, _)| b.ts > cursor && b.ts <= end),
-                );
-                cursor = until.min(end);
-            }
-            if cursor == end {
-                validate(&data, 10, start, end)?;
-                return Ok(Some(data));
+            for (bar, first) in block
+                .into_iter()
+                .filter(|(b, _)| b.ts > start && b.ts <= end)
+            {
+                if let Some(rows) = data.last_mut() {
+                    let after = rows.last().unwrap().0.ts;
+                    if bar.ts <= after {
+                        // Two differently sized reads can overlap within an hour.
+                        // Never silently choose between conflicting observations.
+                        let i = (bar.ts - rows[0].0.ts) / 10;
+                        ensure!(
+                            i >= 0 && rows.get(i as usize) == Some(&(bar, first)),
+                            "同一逐笔聚合时段存在不同价格或首笔时间"
+                        );
+                        continue;
+                    }
+                    if bar.ts == after + 10 {
+                        rows.push((bar, first));
+                        continue;
+                    }
+                }
+                data.push(vec![(bar, first)]);
             }
         }
-        Ok(None)
+        Ok(data)
     }
 
     /// Use a cached prefix when available. On a miss limit one pass to a
@@ -298,35 +305,28 @@ mod tests {
                 .execute(&cache.0)
                 .await?;
         }
-        let rows = cache
-            .verified_aggregates(&inst, t + 20, t + 580)
-            .await?
-            .unwrap();
-        assert_eq!(rows.len(), 56);
-        assert_eq!(rows[0].1, t as f64 + 20.75);
-        assert!(
-            cache
-                .verified_aggregates(&inst, t, t + 1200)
-                .await?
-                .is_none()
-        );
+        let rows = cache.verified_aggregates(&inst, t + 20, t + 580).await?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].len(), 56);
+        assert_eq!(rows[0][0].1, t as f64 + 20.75);
+        let spans = cache.verified_aggregates(&inst, t, t + 1200).await?;
+        assert_eq!(spans.iter().map(Vec::len).collect::<Vec<_>>(), [60, 30]);
+        assert_eq!(&spans[0][2..58], rows[0]);
+        assert_eq!(spans[1][0].1, t as f64 + 900.75);
         assert!(
             other
                 .verified_aggregates(&inst, t, t + 600)
                 .await?
-                .is_none()
+                .is_empty()
         );
         assert!(cache.native(&inst, 10, t, t + 600).await?.is_none());
         sqlx::query("UPDATE candle_chunks SET data=x'00' WHERE slot=?")
             .bind(t)
             .execute(&cache.0)
             .await?;
-        assert!(
-            cache
-                .verified_aggregates(&inst, t, t + 600)
-                .await?
-                .is_none()
-        );
+        let rest = cache.verified_aggregates(&inst, t, t + 600).await?;
+        assert_eq!(rest.len(), 1);
+        assert_eq!(rest[0], spans[0][30..]);
         Ok(())
     }
 

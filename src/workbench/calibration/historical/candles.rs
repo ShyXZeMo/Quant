@@ -1,5 +1,5 @@
 //! One workspace cache and one provenance log for a public historical replay.
-//! Mark prices, funding, spot, and account feeds never enter this path.
+//! Mark prices, funding and account feeds never enter this path.
 use super::Index;
 use crate::{
     domain::{Bar, Instrument},
@@ -114,37 +114,48 @@ impl<'a> History<'a> {
             let end = ((at / block + 1) * block).min(bound);
             let cached = match recorded.as_ref() {
                 Some(inst) => self.cache.verified_aggregates(inst, at, end).await?,
-                None => None,
+                None => vec![],
             };
-            let (rows, openings) = if let Some(prints) = cached {
-                if at >= index.start {
-                    progress.add(prints.len() as u64 / factor, 0);
-                }
-                let (bars, times): (Vec<_>, Vec<_>) = prints.into_iter().unzip();
-                (bars, Some(times))
-            } else {
-                let bars = self
-                    .load(self.main, base, at, end, |reused, total| {
-                        if at >= index.start {
-                            progress.add(reused / factor, total / factor - reused / factor);
-                        }
-                    })
-                    .await?;
-                (bars, None)
-            };
-            for (i, mut row) in super::candles(&rows, base, step)?.enumerate() {
-                if let Some(times) = &openings {
-                    let n = factor as usize;
-                    let begin = i * n;
-                    row[2] = (begin..begin + n)
-                        .find(|&j| times[j] < rows[j].ts as f64)
-                        .map_or(row[0], |j| times[j]);
-                }
-                for field in row {
-                    writer.write_all(&field.to_le_bytes())?;
+            let mut spans = cached.into_iter().peekable();
+            while at < end {
+                let boundary = spans
+                    .peek()
+                    .map_or(end, |part| part[0].0.ts - i64::from(base));
+                ensure!(
+                    boundary >= at && boundary <= end && boundary % i64::from(step) == 0,
+                    "逐笔聚合片段与采样起点不匹配"
+                );
+                let (rows, openings) = if at == boundary {
+                    let prints = spans.next().context("逐笔聚合片段为空")?;
+                    if at >= index.start {
+                        progress.add(prints.len() as u64 / factor, 0);
+                    }
+                    let (bars, times): (Vec<_>, Vec<_>) = prints.into_iter().unzip();
+                    (bars, Some(times))
+                } else {
+                    let bars = self
+                        .load(self.main, base, at, boundary, |reused, total| {
+                            if at >= index.start {
+                                progress.add(reused / factor, total / factor - reused / factor);
+                            }
+                        })
+                        .await?;
+                    (bars, None)
+                };
+                at = rows.last().context("缺少回测行情片段")?.ts;
+                for (i, mut row) in super::candles(&rows, base, step)?.enumerate() {
+                    if let Some(times) = &openings {
+                        let n = factor as usize;
+                        let begin = i * n;
+                        row[2] = (begin..begin + n)
+                            .find(|&j| times[j] < rows[j].ts as f64)
+                            .map_or(row[0], |j| times[j]);
+                    }
+                    for field in row {
+                        writer.write_all(&field.to_le_bytes())?;
+                    }
                 }
             }
-            at = end;
         }
         writer.flush()?;
         drop(writer);
