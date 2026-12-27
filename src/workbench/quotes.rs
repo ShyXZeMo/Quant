@@ -389,9 +389,9 @@ pub(super) fn missing(error: &anyhow::Error) -> bool {
 
 /// A transport error in one of hundreds of historical pages must not
 /// discard a whole day. Never retry a ban, a missing file or bad prices.
-pub(super) async fn historical_page<F: Future<Output = Result<Arc<[u8]>>>>(
+pub(super) async fn historical_page<T, F: Future<Output = Result<T>>>(
     mut read: impl FnMut() -> F,
-) -> Result<Arc<[u8]>> {
+) -> Result<T> {
     for pause in [400, 1200] {
         match read().await {
             Err(e) if temporary(&e) => tokio::time::sleep(Duration::from_millis(pause)).await,
@@ -533,6 +533,37 @@ mod tests {
         assert!(from_minutes(rows[1..].to_vec(), start, end)?.is_none());
         rows[2] = rows[1];
         assert!(from_minutes(rows, start, end).is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn historical_read_retries_only_transport_failures_and_keeps_the_bound() -> Result<()> {
+        let mut reads = 0;
+        let found = historical_page(|| {
+            reads += 1;
+            std::future::ready(if reads < 3 {
+                Err(std::io::Error::from(std::io::ErrorKind::ConnectionReset).into())
+            } else {
+                Ok(123_u64)
+            })
+        })
+        .await?;
+        assert_eq!((reads, found), (3, 123));
+        for status in [401, 403, 404, 418, 429] {
+            let mut reads = 0;
+            let failure = historical_page(|| {
+                reads += 1;
+                let res: reqwest::Response = axum::http::Response::builder()
+                    .status(status)
+                    .body("")
+                    .unwrap()
+                    .into();
+                std::future::ready(res.error_for_status().map_err(Into::into))
+            })
+            .await;
+            assert!(failure.is_err());
+            assert_eq!(reads, 1);
+        }
         Ok(())
     }
 

@@ -14,7 +14,9 @@ use crate::{
     learning::{PriceModel, price::train},
     market::policy::{MarkClock, Playback},
     storage::Staging,
-    workbench::{history::cache::Cache, replay::public_step, tape::Source},
+    workbench::{
+        history::cache::Cache, quotes::historical_page, replay::public_step, tape::Source,
+    },
 };
 use anyhow::{Context, Result, ensure};
 pub(super) use candles::History;
@@ -74,7 +76,7 @@ pub(super) async fn history_marks(
             to <= end && from < until && (rows.is_empty() || from == at),
             "历史标记价分段错位"
         );
-        let chunk = feed::marks(inst, interval, from, until)
+        let chunk = historical_page(|| feed::marks(inst, interval, from, until))
             .await
             .with_context(|| {
                 format!(
@@ -336,9 +338,7 @@ pub(super) async fn download(
     } else {
         ensure!(historical_fit.is_none(), "历史训练区间不匹配");
     }
-    let inst = Source::Public
-        .instrument(&run.exchange, &run.symbol)
-        .await?;
+    let inst = historical_page(|| Source::Public.instrument(&run.exchange, &run.symbol)).await?;
     let (start, end, step) = (run.from, run.until, run.sample_seconds);
     let lookback = i64::from(c.profile.execution_modules.allocation.lookback_secs);
     let m = &mut c.profile.execution_modules.context;
@@ -401,7 +401,7 @@ pub(super) async fn download(
             Ok::<_, anyhow::Error>(digest)
         },
         history_marks(&inst, base, start, end, clock),
-        feed::rates(&inst, start, end),
+        historical_page(|| feed::rates(&inst, start, end)),
     )?;
     index.replacements.clear();
     index.files.insert("bars.bin".into(), bars_hash);

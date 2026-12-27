@@ -123,7 +123,7 @@ fn listed(venue: Venue, row: &Value) -> Option<i64> {
 }
 
 pub(super) async fn listed_at(venue: Venue, symbol: &str, discover: bool) -> Result<Option<i64>> {
-    let data = details(venue, symbol).await?;
+    let data = quotes::historical_page(|| details(venue, symbol)).await?;
     let row = contract(venue, symbol, &data)?;
     let known = listed(venue, row);
     if known.is_some() || !discover {
@@ -147,7 +147,7 @@ async fn bitget_first(symbol: &str) -> Result<i64> {
             start * 1000,
             end * 1000
         );
-        let body = fetch(url, 86400).await?;
+        let body = quotes::historical_page(|| fetch(url.clone(), 86400)).await?;
         let reply: Value = serde_json::from_slice(&body)?;
         ensure!(reply["code"] == "00000", "读取 Bitget 合约最早行情失败");
         let rows = reply["data"].as_array().context("缺少 Bitget 历史序列")?;

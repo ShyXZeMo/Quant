@@ -180,7 +180,11 @@ impl<'a> History<'a> {
         let instrument = if self.main.exchange == inst.exchange && self.main.symbol == inst.symbol {
             self.main
         } else {
-            peer = contracts::instrument(inst.exchange.parse()?, &inst.symbol).await?;
+            let venue = inst.exchange.parse()?;
+            peer = crate::workbench::quotes::historical_page(|| {
+                contracts::instrument(venue, &inst.symbol)
+            })
+            .await?;
             &peer
         };
         let mut at = from;
