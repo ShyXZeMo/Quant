@@ -2,6 +2,7 @@
 //! order feed or an input to a running strategy. Research freezes its own
 //! verified Parquet snapshot before the engine can see any prices.
 mod daily;
+mod deals;
 mod observations;
 use super::quotes;
 use crate::{

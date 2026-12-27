@@ -10,6 +10,34 @@ pub(super) struct Observations {
     pub evidence: Vec<Replayed>,
 }
 
+impl Observations {
+    // The public trade check uses whole five-minute buckets. Only the
+    // requested closed samples and their original opening times are replayed.
+    pub(super) fn clip(&mut self, start: i64, end: i64) -> Result<()> {
+        let first = self.bars.partition_point(|b| b.ts <= start);
+        let after = self.bars.partition_point(|b| b.ts <= end);
+        ensure!(
+            after > first
+                && self.bars[first].ts == start + i64::from(self.seconds)
+                && self.bars[after - 1].ts == end,
+            "补算行情未覆盖预览区间"
+        );
+        if let Some(times) = &mut self.openings {
+            ensure!(times.len() == self.bars.len(), "补算首价时间不完整");
+            times.truncate(after);
+            times.drain(..first);
+        }
+        self.bars.truncate(after);
+        self.bars.drain(..first);
+        self.evidence.retain_mut(|r| {
+            r.start = r.start.max(start);
+            r.end = r.end.min(end);
+            r.start < r.end
+        });
+        Ok(())
+    }
+}
+
 fn describe(
     rows: Vec<(Bar, Option<f64>)>,
     seconds: u32,
@@ -145,7 +173,7 @@ mod tests {
             };
             rows.push((sample, (31..=60).contains(&i).then_some(t as f64 - 9.5)));
         }
-        let out = describe(rows, 10, base + 12 * 86400, "gate")?;
+        let mut out = describe(rows, 10, base + 12 * 86400, "gate")?;
         let spans: Vec<_> = out
             .evidence
             .iter()
@@ -159,9 +187,17 @@ mod tests {
                 (600, 900, false, 300)
             ]
         );
-        let times = out.openings.unwrap();
+        let times = out.openings.as_ref().unwrap();
         assert_eq!(times[9], (base + 100) as f64);
         assert_eq!(times[30], base as f64 + 300.5);
+        out.clip(base + 290, base + 570)?;
+        assert_eq!(out.bars.len(), 28);
+        assert_eq!(out.bars.last().unwrap().ts, base + 570);
+        assert_eq!(out.openings.as_ref().unwrap()[1], base as f64 + 300.5);
+        assert_eq!(out.evidence.len(), 2);
+        assert_eq!(out.evidence[0].start, base + 290);
+        assert_eq!(out.evidence[1].end, base + 570);
+        assert!(out.clip(base + 570, base + 610).is_err());
         Ok(())
     }
 }

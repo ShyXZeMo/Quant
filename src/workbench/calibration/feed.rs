@@ -15,6 +15,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 mod funding;
+mod minutes;
 pub(super) mod observed;
 pub(super) use funding::rates;
 
@@ -129,15 +130,49 @@ pub(super) async fn spot(main: &Instrument, mut cursor: i64, to: i64) -> Result<
     }
     Ok(out)
 }
+// A missing file or a hole in a well-formed grid is recoverable. Reject
+// malformed prices, duplicate rows, bad ordering and late observations.
+fn chart_grid(input: Result<Vec<Bar>>, step: u32, from: i64, to: i64) -> Result<Option<Vec<Bar>>> {
+    let rows = match input {
+        Ok(rows) => rows,
+        Err(e) if quotes::missing(&e) || quotes::temporary(&e) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let width = i64::from(step);
+    ensure!(
+        from < to && from % width == 0 && to % width == 0,
+        "图表归档边界无效"
+    );
+    let mut previous = from;
+    for b in &rows {
+        b.validate(step)?;
+        ensure!(
+            b.ts > previous && b.ts <= to && b.ts % width == 0 && b.visible() == b.ts,
+            "图表归档顺序或收盘时间无效"
+        );
+        previous = b.ts;
+    }
+    Ok((rows.len() as i64 * width == to - from).then_some(rows))
+}
+
 /// Gate's REST spot feed retains only the last 10,000 candles. For an
 /// older chart fit, read the same market's daily files and verify the
 /// entire five-minute grid. A partial file never advances a checkpoint.
-pub(super) async fn chart_spot(main: &Instrument, mut cursor: i64, to: i64) -> Result<Vec<Bar>> {
+pub(super) async fn chart_spot(
+    cache: &Cache,
+    main: &Instrument,
+    mut cursor: i64,
+    to: i64,
+) -> Result<Vec<Bar>> {
     let mut out = Vec::new();
     let rest_since = (chrono::Utc::now().timestamp() / 300 - 9900) * 300;
     while main.exchange == "gate" && cursor < rest_since && cursor < to {
         let hi = ((cursor / 86400 + 1) * 86400).min(to);
-        let rows = crate::workbench::history::spot_day(main, cursor, hi).await?;
+        let file = crate::workbench::history::spot_day(main, cursor, hi).await;
+        let rows = match chart_grid(file, 300, cursor, hi)? {
+            Some(rows) => rows,
+            None => cache.chart_deals(main, cursor, hi).await?,
+        };
         complete(&rows, 300, cursor, hi).context("图表现货归档缺少收盘数据")?;
         out.extend(rows);
         cursor = hi;
@@ -222,7 +257,7 @@ impl Candles<'_> {
                 instrument,
                 bars,
                 step: base,
-                ..
+                cache,
             } if step == 60
                 && base <= 60
                 && 60 % base == 0
@@ -231,18 +266,7 @@ impl Candles<'_> {
                 && instrument.symbol == inst.symbol
                 && from < to =>
             {
-                match range(inst, step, from, to).await {
-                    Ok(rows) => Ok(rows),
-                    Err(error) => {
-                        let rows =
-                            crate::workbench::tape::aggregate(bars.to_vec(), base, step, from, to);
-                        if complete(&rows, 60, from, to).is_ok() {
-                            Ok(rows)
-                        } else {
-                            Err(error)
-                        }
-                    }
-                }
+                minutes::gate(cache, instrument, inst, bars, base, from, to).await
             }
             Self::Chart { cache, .. } => chart_range(cache, inst, step, from, to).await,
             Self::Native => range(inst, step, from, to).await,
@@ -297,7 +321,7 @@ impl Candles<'_> {
         m.minute.extend(c.into_iter().map(quote));
         let cursor = last(&m.quoted, five);
         let rows = match self {
-            Self::Chart { .. } => chart_spot(&main, cursor, to).await?,
+            Self::Chart { cache, .. } => chart_spot(cache, &main, cursor, to).await?,
             _ => spot(&main, cursor, to).await?,
         };
         m.quoted.extend(rows.into_iter().map(quote));

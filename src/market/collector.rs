@@ -132,6 +132,31 @@ fn public_client(connect: u64, timeout: u64) -> Result<Client> {
         .map_err(Into::into)
 }
 
+// Public spot deals can be much larger than an ordinary K-line page.
+// A dedicated streaming reader enforces its own size, timeout and CRC checks.
+pub(crate) async fn spot_deals(symbol: &str, month: &str) -> Result<reqwest::Response> {
+    const HOST: &str = "download.gatedata.org";
+    ensure!(
+        !symbol.is_empty()
+            && symbol
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+            && month.len() == 6
+            && month.bytes().all(|b| b.is_ascii_digit()),
+        "现货逐笔归档名称无效"
+    );
+    throttle::check(HOST)?;
+    let url = format!("https://{HOST}/spot/deals/{month}/{symbol}-{month}.csv.gz");
+    let response = public_client(12, 240)?.get(url).send().await?;
+    throttle::observe(HOST, &response)?;
+    let response = response.error_for_status()?;
+    ensure!(
+        response.status() == reqwest::StatusCode::OK,
+        "现货逐笔归档响应不完整"
+    );
+    Ok(response)
+}
+
 pub(crate) async fn get(client: &Client, url: &str) -> Result<Vec<u8>> {
     let endpoint = reqwest::Url::parse(url)?;
     let host = endpoint

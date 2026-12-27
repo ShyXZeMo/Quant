@@ -188,3 +188,98 @@ test('设置页区分工作区、安全和软件版本，非便携服务禁止�
   await page.getByRole('button', { name: '工作区与共享' }).click()
   await fits(page)
 })
+
+test('管理员在网站一键升级，服务重启期间只读取状态并回到软件更新', async ({ page }) => {
+  await connect(page)
+  let installs = 0
+  let reads = 0
+  let checked = false
+  let done = false
+  const target = '2.4.1'
+  const status = (phase: string) => ({
+    version: done ? target : '2.4.0',
+    engine: done ? target : '2.4.0',
+    platform: 'linux',
+    managed: true,
+    administrator: true,
+    installable: !installs || done,
+    available: checked && !done,
+    latest: checked
+      ? { version: target, restart: true, checked: Date.now() / 1000, notes: '优化历史多空的后台补算。' }
+      : undefined,
+    progress: { id: installs ? 'site-test' : '', version: installs ? target : '', phase },
+  })
+  await page.route('**/api/software', async (route) => {
+    if (route.request().method() === 'POST') {
+      const action = route.request().postDataJSON()
+      if (action.action === 'check') {
+        checked = true
+        return route.fulfill({ json: status('idle') })
+      }
+      expect(action).toEqual({ action: 'install', version: target })
+      installs++
+      return route.fulfill({
+        json: { version: target, managed: true, restart: true, progress: status('verify').progress },
+      })
+    }
+    if (!installs) return route.fulfill({ json: status('idle') })
+    reads++
+    if (reads === 1) return route.fulfill({ json: status('download') })
+    if (reads === 2) return route.fulfill({ status: 503, body: 'Service Unavailable' })
+    done = true
+    return route.fulfill({ json: status('healthy') })
+  })
+  await page.goto(base + '/lab/#settings')
+  await page.getByRole('button', { name: '软件更新' }).click()
+  const install = page.getByRole('button', { name: '一键升级服务器' })
+  await expect(install).toBeEnabled()
+  await shot(page, 'server-update')
+  await page.setViewportSize({ width: 375, height: 820 })
+  await fits(page)
+  await shot(page, 'server-update-mobile')
+  await install.click()
+  await expect(page.getByRole('list', { name: '服务器升级进度' })).toBeVisible()
+  await expect(install).toHaveCount(0)
+  await fits(page)
+  await expect(page.locator('.pref-result')).toContainText('正在等待服务器恢复连接')
+  await expect(page.locator('.pref-product')).toContainText('v' + target, { timeout: 18000 })
+  await expect(page.locator('.pref-result')).toContainText('已是最新版本')
+  expect(installs).toBe(1)
+  await expect(install).toHaveCount(0)
+})
+
+test('个人区外不可升级，管理员打开未完成进度只跟随，回退时提示原版本', async ({ page }) => {
+  await connect(page)
+  let admin = false
+  let resumed = false
+  let writes = 0
+  await page.route('**/api/software', async (route) => {
+    if (route.request().method() === 'POST') writes++
+    const phase = resumed ? 'restored' : 'restart'
+    await route.fulfill({
+      json: {
+        managed: true,
+        administrator: admin,
+        installable: false,
+        platform: 'linux',
+        version: '2.4.0',
+        engine: '2.4.0',
+        available: true,
+        latest: { version: '2.4.1', notes: '更新测试', checked: Date.now() / 1000, restart: true },
+        progress: admin ? { version: '2.4.1', id: 'record', phase } : undefined,
+      },
+    })
+  })
+  await page.goto(base + '/lab/#settings')
+  await page.getByRole('button', { name: '软件更新' }).click()
+  await expect(page.getByText('只有管理员可以在自己的工作区升级本站。')).toBeVisible()
+  await expect(page.getByRole('button', { name: '一键升级服务器' })).toHaveCount(0)
+  admin = true
+  await page.reload()
+  await page.getByRole('button', { name: '软件更新' }).click()
+  await expect(page.getByText('正在重启并检查服务')).toBeVisible()
+  resumed = true
+  await expect(page.getByText(/已恢复上一版程序/)).toBeVisible()
+  expect(writes).toBe(0)
+  await expect(page.locator('.pref-product')).toContainText('v2.4.0')
+})

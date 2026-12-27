@@ -65,7 +65,7 @@ impl Site {
     pub(super) fn local(&self) -> bool {
         self.0.origin.starts_with("http://")
     }
-    fn parse(raw: &str) -> Result<Self> {
+    pub(super) fn parse(raw: &str) -> Result<Self> {
         let url = Url::parse(raw).context("请设置完整的 QUANTXZEMO_MCP_ORIGIN")?;
         let origin = url.origin().ascii_serialization();
         ensure!(
@@ -87,7 +87,7 @@ impl Site {
             resource,
         })))
     }
-    fn valid(&self, h: &HeaderMap, require_origin: bool) -> bool {
+    pub(super) fn valid(&self, h: &HeaderMap, require_origin: bool) -> bool {
         let single = |key| h.get_all(key).iter().count() == 1;
         single(header::HOST)
             && h[header::HOST]

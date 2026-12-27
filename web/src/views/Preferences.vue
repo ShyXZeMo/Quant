@@ -30,6 +30,14 @@ const tabs = computed(() => [
   { id: 'software', text: '软件更新', icon: RefreshCw },
 ])
 const section = ref('spaces')
+try {
+  if (sessionStorage.getItem('qx:updated')) {
+    sessionStorage.removeItem('qx:updated')
+    section.value = 'software'
+  }
+} catch {
+  /* Browser storage is optional. */
+}
 const software = ref<{ version: string }>()
 const spaces = ref<Space[]>([])
 const viewers = ref<string[]>([])
@@ -237,7 +245,11 @@ onMounted(load)
       </form>
     </div>
     <Invitations v-if="admin && section === 'invitations'" />
-    <SoftwareUpdate v-show="section === 'software'" @state="software = $event" />
+    <SoftwareUpdate
+      v-show="section === 'software'"
+      :active="section === 'software'"
+      @state="software = $event"
+    />
   </div>
 </template>
 <style src="../styles/preferences.css"></style>

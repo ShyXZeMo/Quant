@@ -184,22 +184,42 @@ impl State {
                     .all(|(i, b)| b.ts == batch.start + i as i64 * width),
             "实时标记价未连续覆盖"
         );
-        self.advance(c, batch, width)
+        self.advance(c, batch, width, (1, 1))
+    }
+
+    fn replay(&mut self, c: &Compiled, batch: Batch, runs: &[directions::Replayed]) -> Result<()> {
+        let first = runs.first().context("缺少预览起点")?;
+        let last = runs.last().context("缺少预览终点")?;
+        ensure!(
+            first.start == batch.start
+                && Some(last.end) == batch.bars.last().map(|b| b.ts)
+                && first.marks > 0
+                && last.marks > 0
+                && runs.iter().all(|r| r.seconds == first.seconds),
+            "预览精度与收盘区间不符"
+        );
+        self.advance(
+            c,
+            batch,
+            i64::from(first.seconds),
+            (first.marks, last.marks),
+        )
     }
 
     // Historical observers can consume a coarser, explicitly disclosed
     // mark feed. The live entry point above always requires every sample.
-    fn advance(&mut self, c: &Compiled, batch: Batch, width: i64) -> Result<()> {
+    fn advance(&mut self, c: &Compiled, batch: Batch, width: i64, clock: (u32, u32)) -> Result<()> {
         let m = &c.profile.execution_modules.context;
         let p = c.recipe.compile(&c.plan, m.lot_size, m.tick_size, width)?;
         let source = self.market.sources();
         let cursor = &mut self.cursor;
         let mut rates = batch.funding.into_iter().peekable();
+        let end = batch.bars.last().context("没有已收盘的采样")?.ts;
+        let (first_mark, last_mark) = repair::mark_bounds(batch.start, end, clock.0, clock.1);
         ensure!(
             batch.start >= cursor.last
-                && !batch.bars.is_empty()
-                && batch.marks.first().is_some_and(|b| b.ts == batch.start)
-                && batch.marks.last().map(|b| b.ts) == batch.bars.last().map(|b| b.ts)
+                && batch.marks.first().is_some_and(|b| b.ts == first_mark)
+                && batch.marks.last().is_some_and(|b| b.ts == last_mark)
                 && batch.marks.windows(2).all(|w| w[0].ts < w[1].ts),
             "更新区间不连续"
         );

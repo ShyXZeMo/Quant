@@ -4,6 +4,11 @@
 
 [下载稳定版](https://github.com/ShyXZeMo/Quant/releases/latest) · [工作台](docs/workbench.md) · [安装与备份](docs/operations.md) · [软件更新](docs/updates.md) · [MCP 服务](docs/mcp-setup.md)
 
+## 0.3.31
+
+- 接入升级管理器的站点支持[网页一键升级](docs/updates.md#在网站升级)。管理员在自己的工作区打开「账号设置 → 软件更新」，有新版时点「一键升级服务器」。任务未结束时保留当前版本。
+- Gate 历史多空会补读缺失的预热分钟线和现货归档。拖动图表到 5 分钟内的任意采样时点，也能按收盘边界续算。[补算精度](docs/workbench.md#缺口与历史补算)
+
 ## 0.3.30
 
 - 交易运行和指标预览的 K 线可以直接显示历史多空。虚线表示当前 K 线候选，金点表示历史估算。校准记录到达后自动更新。[信号与图例](docs/workbench.md#历史多空与成交)
@@ -137,7 +142,7 @@ cargo run --locked -- --data ./local/data web
 
 - 在 Windows 的开发环境运行 `powershell -File tools/build-windows.ps1`，或在 Linux 运行 `sh tools/build-linux.sh`。
 - 已构建时可执行 `python tools/notices.py` 和 `python tools/package.py windows` 或 `python tools/package.py linux`。运行 `python tools/package.py source` 可单独打包源码。打包工具只拷贝发布清单的资源。
-- 验证解压后的安装包可用 `python tools/smoke.py dist/QuantXZeMo-Windows-x64-v0.3.30`，Linux 换成对应目录。
+- 验证解压后的安装包可用 `python tools/smoke.py dist/QuantXZeMo-Windows-x64-v0.3.31`，Linux 换成对应目录。
 - [代码分层与扩展](docs/architecture.md) 说明从哪里添加函数、行情或新执行能力。依赖信息和随附声明见 `THIRD_PARTY_NOTICES.txt`。
 
 ### 兼容范围

@@ -1,7 +1,9 @@
-//! Browser updates are limited to the personal workspace of the first local
-//! account. Managed services expose the release information but never restart.
+//! Portable updates remain local-only. A managed site can opt into a
+//! narrowly scoped handoff to its own deployment supervisor.
 mod install;
+mod managed;
 mod manifest;
+mod protocol;
 use super::{Api, Failure};
 use crate::{accounts::Principal, storage::Store};
 use anyhow::{Result, ensure};
@@ -19,18 +21,25 @@ use tokio::sync::{Mutex, mpsc};
 
 pub(super) struct Updates {
     local: bool,
+    manager: Option<managed::Manager>,
     app: Installation,
     cache: Mutex<Option<Verified>>,
     restart: mpsc::Sender<install::Restart>,
 }
 impl Updates {
-    pub fn new(web: PathBuf, local: bool) -> Result<(Arc<Self>, mpsc::Receiver<install::Restart>)> {
+    pub fn new(
+        web: PathBuf,
+        local: bool,
+        addr: SocketAddr,
+        site: Option<&super::mcp::Site>,
+    ) -> Result<(Arc<Self>, mpsc::Receiver<install::Restart>)> {
         let exe = std::fs::canonicalize(std::env::current_exe()?)?;
         let (restart, receive) = mpsc::channel(1);
         Ok((
             Arc::new(Self {
                 app: Installation { web, exe },
                 local,
+                manager: managed::Manager::configured(addr, site)?,
                 cache: Mutex::new(None),
                 restart,
             }),
@@ -43,7 +52,11 @@ impl Updates {
         peer: SocketAddr,
         user: &Principal,
         headers: &HeaderMap,
+        write: bool,
     ) -> Result<bool> {
+        if let Some(manager) = &self.manager {
+            return Ok(manager.allows(peer, user, headers, write));
+        }
         if !self.local
             || !peer.ip().is_loopback()
             || !headers
@@ -69,7 +82,7 @@ impl Updates {
             .bind(&user.home).fetch_one(&db.auth).await?;
         Ok(first)
     }
-    fn describe(&self, release: Option<&Verified>, can_install: bool) -> Result<Json<Value>> {
+    async fn describe(&self, release: Option<&Verified>, can_install: bool) -> Result<Json<Value>> {
         let current = manifest::installed(&self.app.web);
         let mut data = json!({"version":current,"engine":crate::VERSION,"installable":can_install,
             "platform":std::env::consts::OS,"available":false});
@@ -82,6 +95,24 @@ impl Updates {
             data["available"] = json!(newer);
             data["installable"] = json!(can_install && (!core || r.native().is_ok()));
         }
+        if let Some(manager) = &self.manager {
+            data["managed"] = json!(true);
+            data["administrator"] = json!(can_install);
+            if can_install {
+                match manager.status().await {
+                    Ok(progress) => {
+                        if progress.phase.active() {
+                            data["installable"] = json!(false);
+                        }
+                        data["progress"] = json!(progress);
+                    }
+                    Err(_) => {
+                        data["installable"] = json!(false);
+                        data["unreachable"] = json!(true);
+                    }
+                }
+            }
+        }
         Ok(Json(data))
     }
 }
@@ -92,9 +123,11 @@ pub(super) async fn status(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> Api<Json<Value>> {
-    let allowed = ctl.allowed(&db, peer, &user, &headers).await?;
+    let allowed = ctl.allowed(&db, peer, &user, &headers, false).await?;
     let release = ctl.cache.try_lock().ok();
-    let mut data = ctl.describe(release.as_deref().and_then(Option::as_ref), allowed)?;
+    let mut data = ctl
+        .describe(release.as_deref().and_then(Option::as_ref), allowed)
+        .await?;
     data["busy"] = json!(release.is_none());
     Ok(data)
 }
@@ -112,11 +145,16 @@ pub(super) async fn perform(
     headers: HeaderMap,
     Json(action): Json<Action>,
 ) -> Api<Json<Value>> {
-    let allowed = ctl.allowed(&db, peer, &user, &headers).await?;
+    let allowed = ctl.allowed(&db, peer, &user, &headers, true).await?;
     if matches!(action, Action::Install { .. }) && !allowed {
         return Err(Failure(
             StatusCode::FORBIDDEN,
-            "仅本机便携版的首个账号可在个人工作区安装更新".into(),
+            if ctl.manager.is_some() {
+                "请管理员从本站的个人工作区升级"
+            } else {
+                "仅本机便携版的首个账号可在个人工作区安装更新"
+            }
+            .into(),
         ));
     }
     let mut cache = ctl
@@ -130,7 +168,7 @@ pub(super) async fn perform(
         if !(0..30).contains(&age) {
             *cache = Some(manifest::latest().await?);
         }
-        return Ok(ctl.describe(cache.as_ref(), allowed)?);
+        return Ok(ctl.describe(cache.as_ref(), allowed).await?);
     }
     let Action::Install { version: requested } = action else {
         unreachable!()
@@ -145,6 +183,18 @@ pub(super) async fn perform(
             )
         })?;
     validate_target(release, &manifest::installed(&ctl.app.web))?;
+    if let Some(manager) = &ctl.manager {
+        release.info.native()?;
+        install::idle(&db).await?;
+        let progress = manager.install(release).await?;
+        eprintln!(
+            "管理员发起站点升级 {} 至 v{}，操作编号 {}",
+            user.home, requested, progress.id
+        );
+        return Ok(Json(
+            json!({"version":requested,"restart":true,"managed":true,"progress":progress}),
+        ));
+    }
     let core = release.info.engine != crate::VERSION;
     let restart = ctl.app.install(&db, release, core).await?;
     if let Some(job) = restart {

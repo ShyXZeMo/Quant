@@ -93,7 +93,8 @@ pub async fn serve(
     if worker {
         workers.push(tokio::spawn(jobs::worker(db.clone())));
     }
-    let (updates, mut restarts) = super::update::Updates::new(web.clone(), desktop)?;
+    let (updates, mut restarts) =
+        super::update::Updates::new(web.clone(), desktop, addr, site.as_ref())?;
     let (stop, stop_rx) = tokio::sync::oneshot::channel::<()>();
     let app = configured_router(db, web, upgrade, site).layer(axum::Extension(updates));
     let server = axum::serve(

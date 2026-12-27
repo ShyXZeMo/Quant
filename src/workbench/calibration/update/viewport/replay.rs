@@ -40,7 +40,7 @@ async fn price(src: &Source, cache: &Cache, job: &Job, dir: &Path) -> Result<Ens
         tokio::try_join!(
             feed::chart_range(cache, asset, 300, from, at),
             feed::chart_range(cache, peer, 300, from, at),
-            feed::chart_spot(asset, from, at)
+            feed::chart_spot(cache, asset, from, at)
         )
     };
     let mut from = at - train::LOOKBACK;
@@ -193,46 +193,53 @@ pub(super) async fn step(
     // five-minute calibration update. Late ticks never advance this copy.
     let day_end = (start / DAY + 1) * DAY;
     let mut end = job.end.min(day_end);
-    let (batch, evidence) = if start % 300 == 0 && (end % 300 == 0 || start < end / 300 * 300) {
-        end = end / 300 * 300;
-        repair::collect(&cache, &src, &mut state, end, now, prime).await?
-    } else {
-        end = end.min((start / 300 + 1) * 300);
-        ensure!(
-            end - start <= 300 && end <= now && start % i64::from(width) == 0,
-            "预览收盘不连续"
-        );
-        if prime {
-            feed::Candles::Native
-                .auxiliary(
-                    &src.bundle.index,
-                    &src.program,
-                    &mut state.market,
-                    start,
-                    start,
-                    true,
-                )
-                .await?;
-        }
-        let batch = feed::gather(
-            &src.bundle.index,
-            &src.program,
-            &mut state.market,
-            start,
-            end,
-        )
-        .await?;
-        (
-            batch,
-            vec![Replayed {
+    let archived = job.venue == "gate"
+        && width < 300
+        && start < now - i64::from(width) * 9500
+        && (end + 299) / 300 * 300 <= now;
+    let (batch, evidence) =
+        if archived || start % 300 == 0 && (end % 300 == 0 || start < end / 300 * 300) {
+            if !archived {
+                end = end / 300 * 300;
+            }
+            repair::collect(&cache, &src, &mut state, end, now, prime).await?
+        } else {
+            end = end.min((start / 300 + 1) * 300);
+            ensure!(
+                end - start <= 300 && end <= now && start % i64::from(width) == 0,
+                "预览收盘不连续"
+            );
+            if prime {
+                feed::Candles::Native
+                    .auxiliary(
+                        &src.bundle.index,
+                        &src.program,
+                        &mut state.market,
+                        start,
+                        start,
+                        true,
+                    )
+                    .await?;
+            }
+            let batch = feed::gather(
+                &src.bundle.index,
+                &src.program,
+                &mut state.market,
                 start,
                 end,
-                seconds: width,
-                marks: width,
-                prints: false,
-            }],
-        )
-    };
+            )
+            .await?;
+            (
+                batch,
+                vec![Replayed {
+                    start,
+                    end,
+                    seconds: width,
+                    marks: width,
+                    prints: false,
+                }],
+            )
+        };
     let job = job.clone();
     let dir = dir.to_owned();
     tokio::task::spawn_blocking(move || -> Result<_> {
@@ -251,7 +258,7 @@ pub(super) async fn step(
                 .prime(&pipeline, &state.market.five, start, &mut state.recent)?;
         }
         ensure!(batch.start == start, "预览数据未覆盖起点");
-        state.advance(&src.program, batch, i64::from(last.seconds))?;
+        state.replay(&src.program, batch, &evidence)?;
         ensure!(
             state.cursor.last == last.end && last.end <= job.end,
             "预览补算越过收盘边界"

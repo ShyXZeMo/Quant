@@ -255,6 +255,72 @@
   margin: 8px 0 18px;
   color: var(--second);
 }
+.pref-site,
+.pref-notice,
+.pref-install {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.pref-site {
+  display: inline-flex;
+  gap: 4px;
+  border-radius: 6px;
+  padding: 3px 7px;
+  margin-left: 8px;
+  background: var(--light);
+  color: var(--lime);
+  vertical-align: middle;
+  font-size: 12px;
+}
+.pref-phases {
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  padding: 0;
+  margin: 20px 0 0;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+  text-align: center;
+}
+.pref-phases li::before {
+  content: '';
+  display: block;
+  border-radius: 8px;
+  height: 4px;
+  background: var(--line);
+  margin-bottom: 9px;
+}
+.pref-phases [aria-current],
+.pref-phases .done {
+  color: var(--lime);
+}
+.pref-phases [aria-current]::before {
+  background: linear-gradient(90deg, var(--lime) 50%, var(--line) 50%);
+}
+.pref-phases .done::before {
+  background: var(--lime);
+}
+.pref-install {
+  flex-wrap: wrap;
+  gap: 16px;
+  justify-content: space-between;
+}
+.pref-notice {
+  line-height: 1.5;
+  font-size: 13px;
+  color: var(--second);
+}
+.pref-notice svg {
+  color: var(--lime);
+  flex-shrink: 0;
+}
+@media (max-width: 520px) {
+  .pref-install button {
+    width: 100%;
+  }
+}
 .pref-info {
   margin: 8px 0 18px;
 }

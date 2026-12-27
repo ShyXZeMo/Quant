@@ -331,7 +331,7 @@ function directionInterval(profile,frame,choice){
   if(choice===10&&frame<=900)return 10;
   return choice===300?300:60;
 }
-const sampleLabel=seconds=>({10:"10 秒",60:"1 分钟",300:"5 分钟"})[seconds]||seconds+" 秒";
+const sampleLabel=seconds=>({10:"10 秒",60:"1 分钟",300:"5 分钟",900:"15 分钟",1800:"30 分钟",3600:"1 小时"})[seconds]||seconds+" 秒";
 function recordedWindows(job,from,until){
   const {seconds}=job,width=Math.min(30*86400,seconds*10000);
   const windows=[],left=Math.max(from,job.start);

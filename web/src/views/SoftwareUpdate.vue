@@ -1,23 +1,24 @@
 <script setup lang="ts">
-import { onMounted, ref, computed } from 'vue'
-import { ArrowUpRight, CircleAlert, CircleCheck, Download, RefreshCw } from '@lucide/vue'
-import { api } from '../api'
-import { engineVersion, writable, hasDeskEdits } from '../workspace'
-interface Status {
-  version: string
-  engine: string
-  platform: string
-  installable: boolean
-  busy?: boolean
-  latest?: { version: string; notes: string; checked: number; restart: boolean }
-  available: boolean
-}
-const emit = defineEmits<{ state: [status: Status] }>()
-const software = ref<Status>()
-const pending = ref('')
-const issue = ref('')
-const latest = computed(() => software.value?.latest)
-const available = computed(() => !!software.value?.available)
+import { computed } from 'vue'
+import {
+  ArrowUpRight,
+  CircleAlert,
+  CircleCheck,
+  Download,
+  RefreshCw,
+  Server,
+  ShieldCheck,
+} from '@lucide/vue'
+import { engineVersion, writable } from '../workspace'
+import { useSoftwareUpdate, type Software } from './useSoftwareUpdate'
+const props = defineProps<{ active: boolean }>()
+const emit = defineEmits<{ state: [status: Software] }>()
+const { software, pending, issue, progress, currentStep, latest, available, check, install } =
+  useSoftwareUpdate(
+    () => props.active,
+    (s) => emit('state', s),
+  )
+const labels = ['核验版本', '下载校验', '备份数据', '重启检查']
 const checked = computed(() =>
   latest.value
     ? new Date(latest.value.checked * 1000).toLocaleString('zh-CN', { hour12: false })
@@ -27,78 +28,13 @@ const title = computed(
   () =>
     pending.value ||
     (issue.value
-      ? '未完成更新检查或安装'
+      ? '更新提示'
       : available.value
         ? '有新版本可用'
         : latest.value
           ? '已是最新版本'
           : '检查可用版本'),
 )
-async function check(refresh = false) {
-  if (pending.value) return
-  pending.value = refresh ? '正在连接 GitHub' : '正在读取版本'
-  issue.value = ''
-  try {
-    const status = await api<Status>(
-      '/software',
-      refresh ? 'POST' : 'GET',
-      refresh ? { action: 'check' } : undefined,
-    )
-    software.value = status
-    emit('state', status)
-    if (status.busy) issue.value = '另一次检查或安装正在进行，请稍后再试。'
-  } catch (e) {
-    issue.value = e instanceof Error ? e.message : '读取版本失败'
-  } finally {
-    pending.value = ''
-  }
-}
-async function install() {
-  const target = latest.value
-  if (!target || !available.value || pending.value || !software.value?.installable) return
-  if (hasDeskEdits()) {
-    issue.value = '请先保存工作台中未提交的修改。'
-    return
-  }
-  const hint = target.restart ? '服务将短暂重启。' : '网页将自动刷新。'
-  if (
-    !window.confirm(
-      '安装 QuantXZeMo v' + target.version + '？更新前会校验文件、检查空闲状态并备份数据。' + hint,
-    )
-  )
-    return
-  pending.value = '正在下载、校验并备份'
-  issue.value = ''
-  try {
-    const result = await api<{ version: string; restart: boolean }>('/software', 'POST', {
-      action: 'install',
-      version: target.version,
-    })
-    if (result.restart) {
-      pending.value = '服务重启中'
-      let ready = false
-      for (let attempt = 0; attempt < 65; attempt++) {
-        await new Promise((resolve) => setTimeout(resolve, 1000))
-        try {
-          const now = await api<Status>('/software')
-          if (now.version === result.version) {
-            ready = true
-            break
-          }
-        } catch {
-          /* Server is switching the listener. */
-        }
-      }
-      if (!ready) throw new Error('尚未确认新版本启动，请检查本机服务状态后刷新。')
-    }
-    location.reload()
-  } catch (e) {
-    issue.value = e instanceof Error ? e.message : '安装失败'
-  } finally {
-    pending.value = ''
-  }
-}
-onMounted(() => check())
 </script>
 <template>
   <div class="pref-main">
@@ -106,7 +42,7 @@ onMounted(() => check())
       <div class="pref-heading">
         <div>
           <h2>软件更新</h2>
-          <p>从 GitHub 获取稳定版本。</p>
+          <p>{{ software?.managed ? '管理本站的稳定版本。' : '从 GitHub 获取稳定版本。' }}</p>
         </div>
         <a
           class="pref-github"
@@ -122,6 +58,10 @@ onMounted(() => check())
         <img src="/quantxzemo.png" width="46" height="46" alt="" />
         <div>
           <b>QuantXZeMo</b>
+          <span v-if="software?.managed" class="pref-site">
+            <Server :size="12" />
+            服务器
+          </span>
           <small>当前版本 v{{ software?.version || engineVersion }}</small>
         </div>
         <button class="secondary" v-if="writable" @click="check(true)" :disabled="!!pending">
@@ -137,21 +77,40 @@ onMounted(() => check())
         <div>
           <b>{{ title }}</b>
           <p v-if="issue">{{ issue }}</p>
+          <small v-else-if="currentStep >= 0">
+            正在升级至 v{{ progress?.version }} · 关闭网页后仍会继续
+          </small>
           <small v-else-if="!pending">{{ checked }}</small>
         </div>
       </div>
-      <div class="pref-release" v-if="latest && available">
+      <ol v-if="currentStep >= 0" class="pref-phases" aria-label="服务器升级进度">
+        <li
+          v-for="(label, i) of labels"
+          :key="label"
+          :class="{ done: i < currentStep }"
+          :aria-current="i === currentStep ? 'step' : undefined"
+        >
+          {{ label }}
+        </li>
+      </ol>
+      <div class="pref-release" v-if="latest && available && currentStep < 0">
         <h3>v{{ latest.version }} · {{ latest.restart ? '程序与网页更新' : '网页更新' }}</h3>
         <p>{{ latest.notes }}</p>
-        <button
-          class="primary"
-          @click="install"
-          :disabled="!!pending"
-          v-if="writable && software?.installable"
-        >
-          <Download :size="16" />
-          {{ latest.restart ? '备份并重启更新' : '备份并更新网页' }}
-        </button>
+        <div class="pref-install" v-if="writable && software?.installable">
+          <div v-if="software.managed" class="pref-notice">
+            <ShieldCheck :size="18" />
+            <div>
+              <b>自动备份，短暂重启全站</b>
+              <small>有未完成的任务时会取消升级。</small>
+            </div>
+          </div>
+          <button class="primary" @click="install" :disabled="!!pending">
+            <Download :size="16" />
+            {{
+              software.managed ? '一键升级服务器' : latest.restart ? '备份并重启更新' : '备份并更新网页'
+            }}
+          </button>
+        </div>
       </div>
     </section>
     <section class="pref-block">
@@ -178,7 +137,14 @@ onMounted(() => check())
           <dd>ShyXZeMo / Quant</dd>
         </div>
       </dl>
-      <p v-if="software?.installable && writable">
+      <p v-if="software?.managed">
+        {{
+          software.administrator
+            ? '升级前会校验发行签名和站点任务，切换后自动检查服务是否正常。'
+            : '只有管理员可以在自己的工作区升级本站。'
+        }}
+      </p>
+      <p v-else-if="software?.installable && writable">
         安装前自动检查运行、对账和回测任务。工作台空闲后才会备份并切换。
       </p>
       <p v-else-if="software">仅本机便携版的首个账号可在个人工作区安装更新。托管部署请由管理员更新。</p>
