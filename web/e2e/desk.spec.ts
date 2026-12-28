@@ -2203,12 +2203,15 @@ test('最新窗口独立预览，分片进度和全程权益随任务切换，�
           preview: {
             latest: view(end - 7 * 86400, end, 10.85),
             running: phase ? view(start, start + 10 * 86400, 9.42) : null,
-            activity:
-              phase || !stage
-                ? null
-                : stage === 1
-                  ? { label: '准备指标与参照行情', done: 0, total: 0 }
-                  : { label: '准备历史价格模型', done: 2, total: 5 },
+            loading_from: !phase && stage === 3 ? end - 30 * 86400 : null,
+            activity: phase
+              ? null
+              : [
+                  null,
+                  { label: '准备指标与参照行情', done: 0, total: 0 },
+                  { label: '准备历史价格模型', done: 2, total: 5 },
+                  { label: '读取 K 线', done: 60480, total: 259200 },
+                ][stage],
             transfer:
               phase || stage
                 ? null
@@ -2237,6 +2240,13 @@ test('最新窗口独立预览，分片进度和全程权益随任务切换，�
   await card.scrollIntoViewIfNeeded()
   expect(await card.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
   await shot(page, 'preview-mobile')
+  stage = 3
+  await expect(page.locator('.bt-background')).toContainText('预览 · 读取 K 线')
+  await expect(page.locator('.bt-background')).toContainText('最近 30 天')
+  await expect(page.locator('.bt-background progress')).toHaveAttribute('max', '259200')
+  await expect(page.locator('.bt-background progress')).toHaveAttribute('value', '60480')
+  await expect(card).toContainText('最近 7 天 · 独立预览')
+  await fits(page)
   stage = 1
   await expect(page.locator('.bt-background')).toContainText('准备指标与参照行情')
   await expect(page.locator('.bt-background progress')).not.toHaveAttribute('value', /.+/)

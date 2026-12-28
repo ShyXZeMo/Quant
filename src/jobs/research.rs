@@ -21,13 +21,15 @@ pub(crate) struct Preparation(
 tokio::task_local! {static DOWNLOAD: Preparation;}
 
 impl Preparation {
-    pub(super) fn temporary(db: &Store, access: &Access) -> Result<Self> {
+    pub(super) fn temporary(&self, db: &Store, access: &Access) -> Result<Self> {
         let root = db.workspace(&access.workspace).join("cache");
         std::fs::create_dir_all(&root)?;
         let temp = tempfile::Builder::new()
             .prefix(".preview-")
             .tempdir_in(root)?;
-        Ok(Self(Default::default(), Some(std::sync::Arc::new(temp))))
+        // A tail reports into the same view. Its counts and stages must
+        // stay in preview.activity, never in the official market totals.
+        Ok(Self(self.0.clone(), Some(std::sync::Arc::new(temp))))
     }
     pub(crate) fn scratch(&self) -> Option<&std::path::Path> {
         self.1.as_ref().map(|dir| dir.path())
@@ -59,6 +61,12 @@ impl Preparation {
         });
     }
     pub(crate) fn phase(&self, phase: &str) {
+        if self.scratch().is_some() {
+            if phase == "writing" {
+                self.activity("校验撮合数据", 0, 0);
+            }
+            return;
+        }
         let mut p = self.0.lock().unwrap();
         p.phase = Some(phase.into());
         if phase == "writing"
@@ -82,12 +90,16 @@ impl Preparation {
         let mut p = self.0.lock().unwrap();
         if let Some(activity) = p.preview.as_mut().and_then(|v| v.activity.as_mut()) {
             activity.done = (activity.done + reused + fetched).min(activity.total);
-        } else {
+        } else if self.scratch().is_none() {
             p.reused += reused;
             p.fetched += fetched;
         }
     }
     pub(crate) fn add(&self, reused: u64, fetched: u64) {
+        if self.scratch().is_some() {
+            self.scanned(reused, fetched);
+            return;
+        }
         let mut p = self.0.lock().unwrap();
         p.reused += reused;
         p.fetched += fetched;
@@ -451,6 +463,7 @@ pub(super) async fn materialize(
     // lease loop small even on workers with a default Windows stack.
     let mut prepare = Box::pin(DOWNLOAD.scope(progress.clone(), prepare));
     let mut timer = tokio::time::interval(Duration::from_secs(1));
+    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let (job, stage, sha, total, tape_hash) = loop {
         tokio::select! {
             result=&mut prepare=>break result?,

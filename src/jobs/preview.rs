@@ -53,10 +53,15 @@ impl Display {
             ));
         }
         if let Some(work) = &self.activity {
-            return Some(if work.total > 0 {
-                format!("{} · {} / {}", work.label, work.done, work.total)
+            let prefix = if self.loading_from.is_some() {
+                "预览 · "
             } else {
-                work.label.clone()
+                ""
+            };
+            return Some(if work.total > 0 {
+                format!("{prefix}{} · {} / {}", work.label, work.done, work.total)
+            } else {
+                format!("{prefix}{}", work.label)
             });
         }
         self.loading_from.map(|_| {
@@ -192,12 +197,20 @@ fn windows(from: i64, until: i64, step: u32) -> Vec<i64> {
         .collect()
 }
 
-async fn tail(db: &Store, access: &Access, run: &Research, start: i64) -> Result<Snapshot> {
+async fn tail(
+    db: &Store,
+    access: &Access,
+    run: &Research,
+    start: i64,
+    parent: &Preparation,
+) -> Result<Snapshot> {
     let mut recent = run.clone();
     recent.from = start;
     recent.start = input_stamp(start)?;
     calibration::resize(db, &access.workspace, &mut recent)?;
-    let tracker = Preparation::temporary(db, access)?;
+    let tracker = parent.temporary(db, access)?;
+    let bars = (recent.until - start) as u64 / u64::from(recent.sample_seconds);
+    tracker.activity("读取 K 线", 0, bars);
     let job = if calibration::selected(&recent.profile) {
         calibration::prepare(db, &access.workspace, &recent, &tracker).await?
     } else {
@@ -206,18 +219,23 @@ async fn tail(db: &Store, access: &Access, run: &Research, start: i64) -> Result
     };
     db.check_basis(access, &job).await?;
     let root = tracker.scratch().context("预览目录不可用")?.to_owned();
+    tracker.activity("模拟撮合", 0, bars);
     let stop = Arc::new(());
     let alive = Arc::downgrade(&stop);
     let result = tokio::task::spawn_blocking(move || {
-        let _cleanup = tracker;
         let mut view = Snapshot::new(&job);
         let s = backtest::run_observed(
             &job,
             &root.join("inputs"),
             &root.join("report"),
             None,
-            |_, _| {
+            |done, _| {
                 ensure!(alive.strong_count() > 0, "预览已取消");
+                tracker.change(|v| {
+                    if let Some(work) = &mut v.activity {
+                        work.done = done.min(work.total);
+                    }
+                });
                 Ok(())
             },
             &mut |p, s| view.observe(p, s),
@@ -267,20 +285,21 @@ pub(super) async fn prepare(
         p.change(|v| v.loading_from = Some(start));
         // Each source enforces its own per-page timeouts. A healthy
         // transfer can take longer than two minutes on an older month.
-        let Ok(latest) = Box::pin(tail(db, access, run, start)).await else {
+        let Ok(latest) = Box::pin(tail(db, access, run, start, p)).await else {
             break;
         };
         p.change(|v| {
             v.latest = Some(latest);
+            v.activity = None;
             v.loaded_from = Some(start)
         });
-        ensure!(
-            super::research::heartbeat(db, lease, p.snapshot()).await?,
-            "回测预览已取消"
-        );
+        // The lease loop flushes this snapshot. Never start a writer
+        // here: the same task can suspend us mid-transaction to renew
+        // the lease and would then wait for its own SQLite write lock.
     }
     p.change(|v| {
         v.loading_from = None;
+        v.activity = None;
         v.transfer = None;
     });
     Ok(())

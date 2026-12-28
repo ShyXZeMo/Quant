@@ -63,7 +63,7 @@ const ResearchProgress=(()=>{
   function title(job){
     const view=job.market?.preview;
     if(view?.transfer)return view.transfer.received===view.transfer.total?"校验 Gate 月档":"下载 Gate 月档";
-    if(view?.activity&&job.market.phase)return view.activity.label;
+    if(view?.activity&&job.market.phase)return (view.loading_from?"预览 · ":"")+view.activity.label;
     if(view?.loading_from)return view.latest?"扩展回测预览":"回测最近时段";
     return "";
   }
@@ -75,7 +75,9 @@ const ResearchProgress=(()=>{
         mib(transfer.received)+" / "+mib(transfer.total)+" MiB";
     }
     if(activity&&job.market.phase){
-      if(activity.total>0)return "已完成 "+number(activity.done,0)+" / "+number(activity.total,0);
+      const range=loading_from?"最近 "+duration(utcSeconds(job.end)-loading_from)+" · ":"";
+      if(activity.total>0)return range+"已完成 "+number(activity.done,0)+" / "+number(activity.total,0);
+      if(loading_from)return "预览区间 "+span(loading_from,utcSeconds(job.end));
       return "主行情已就绪 · "+span(utcSeconds(job.start),utcSeconds(job.end));
     }
     if(loading_from)return "预览区间 "+span(loading_from,utcSeconds(job.end));

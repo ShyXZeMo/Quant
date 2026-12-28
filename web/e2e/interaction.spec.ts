@@ -46,6 +46,25 @@ test('运行图表连续移动只刷新悬浮数据，离开时清理光标', as
   }).toPass({ timeout: 10000 })
   await expect(tip.locator('time')).toHaveAttribute('datetime', /T/)
   await expect(tip.locator('[data-field="close"]')).toHaveText(/^[\d,]+\.\d{2}$/)
+  // A refresh can land between a pointermove and its animation frame.
+  // Do not send a second movement to rescue the first one.
+  await surface.dispatchEvent('pointerleave', { pointerType: 'mouse' })
+  await expect(tip).toBeHidden()
+  await surface.evaluate((element) => {
+    const box = element.getBoundingClientRect()
+    element.dispatchEvent(
+      new PointerEvent('pointermove', {
+        pointerType: 'mouse',
+        clientX: box.left + box.width * 0.46,
+        clientY: box.top + box.height * 0.54,
+      }),
+    )
+    // Reapply the current grid setting to force a synchronous chart paint.
+    const grid = document.querySelector('.tc-settings-dialog input[aria-label="网格线"]')
+    if (!grid) throw new Error('缺少图表网格设置')
+    grid.dispatchEvent(new Event('change'))
+  })
+  await expect(tip).toBeVisible()
   const profile = await surface.evaluate(async (element) => {
     const canvas = element as HTMLCanvasElement
     const frame = () => new Promise<number>((r) => requestAnimationFrame(r))

@@ -2969,7 +2969,10 @@ function createGateCandleChart(mountPoints=null) {
     const bands=options.boll?bandsFor(first,stop):[];
     if(inspectionPoint&&!inspectionPoint.pinned)selection=barAtPoint(inspectionPoint);
     const chosen=selection===null?-1:lowerBound(selection)-first;
-    if(chosen<0||chosen>=visible.length||visible[chosen].ts!==selection||selection<start)clearInspection();
+    // A redraw can precede the first queued hover frame. Only cancel
+    // inspection when a previously selected candle or point became invalid.
+    if((selection!==null||inspectionPoint!==null)&&
+       (chosen<0||chosen>=visible.length||visible[chosen].ts!==selection||selection<start))clearInspection();
     const selected=selection===null?visible.length-1:chosen;
     const markerRows=extra?visible.slice(lowerBound(start)-first):visible;
     indicatorLayers.request(bars,first,stop,interval,feedRevision,symbol,mountPoints?QuantDesk.venue():rt.exchange||QuantDesk.venue());

@@ -108,7 +108,7 @@
 
 - `loading_from` 为正在试算的最近窗口的起点，`loaded_from` 为已加载区间的起点。两者的终点都是任务所选的结束时间。
 - `transfer` 包含当前 Gate 合约 `symbol`、UTC 月份 `month`（YYYYMM）、已接收字节数 `received` 和总字节数 `total`。相等时正在校验或缓存，尚未代表整个任务完成。
-- `activity` 表示准备主行情之外的数据或计算信号的进度。`label` 是当前阶段，`done` 和 `total` 只在该阶段内计数。`total=0` 时只展示阶段，不计算百分比。下载月档期间优先显示 `transfer`。
+- `activity` 表示当前窗口读取行情、准备辅助数据、计算信号或预览撮合的进度。有 `loading_from` 时，计数仅属于预览窗口，不计入全程回测的主行情根数。`label` 是当前阶段，`done` 和 `total` 只在该阶段内计数。`total=0` 时只展示阶段，不计算百分比。下载月档期间优先显示 `transfer`。
 - `latest` 是最近窗口的独立结果。进入正式计算后优先展示 `running`，它从原定起点累计至当前已计算的时刻。二者都含 `start`、`end`、`capital`、`equity`、`max_drawdown_pct`、平仓数 `trades`、盈利笔数 `wins`、成交数 `fills`、是否含补源 `replaced` 和至多 160 个 `[时间, 权益]` 点组成的 `curve`。最终统计以 `done` 时返回的报告为准。
 
 **后台自动回测** 首次按请求区间生成或匹配一份普通回测。后续固定 `start`，只追加从 `cursor` 到下一个可用收盘的行情。`initial_end` 为初次请求的终点，`cursor` 和 `next_at` 为 UTC 秒，`cursor` 在首轮完成前为空。`last_count` 是最近一次续算根数，`added` 是首轮之后累计新增根数，不包含预热。`enabled` 表示允许续算，`ready` 表示首份报告可用。`phase` 可为首轮任务阶段、`following`、`updating`、`retry`、`paused`、`failed` 或 `cancelled`。重试期间可读取 `error` 和 `failures`。

@@ -83,7 +83,50 @@ async fn temporary_tail_is_recoverable_but_never_an_executable_report() -> Resul
     let lease = db.claim().await?.unwrap();
     let tracker = Preparation::default();
     tracker.phase("checking");
+    {
+        let window = tracker.temporary(&db, &access)?;
+        tracker.change(|v| v.loading_from = Some(run.until - DAY));
+        window.phase("loading");
+        window.activity("读取 K 线", 0, 1440);
+        window.add(720, 36);
+        window.loaded(run.until - 756 * 60);
+        let state = tracker.snapshot();
+        assert_eq!(state.phase.as_deref(), Some("checking"));
+        assert_eq!((state.reused, state.fetched), (0, 0));
+        let view = state.preview.unwrap();
+        assert!(view.loaded_from.is_none());
+        assert_eq!(
+            view.message().as_deref(),
+            Some("预览 · 读取 K 线 · 756 / 1440")
+        );
+        window.activity("计算策略信号", 0, 1440);
+        window.scanned(1, 15);
+        assert_eq!(
+            tracker.snapshot().preview.unwrap().activity.unwrap().done,
+            16
+        );
+    }
+    // A writer may already be in the middle of a renewal. The tail
+    // computation must finish without opening a second write transaction.
+    let renewal = db.app.begin_with("BEGIN IMMEDIATE").await?;
     prepare(&db, &access, &lease, &run, &tracker).await?;
+    renewal.rollback().await?;
+    let state = tracker.snapshot();
+    assert_eq!((state.reused, state.fetched), (0, 0));
+    let preview = state.preview.unwrap();
+    assert!(
+        preview.latest.is_some() && preview.activity.is_none() && preview.loading_from.is_none()
+    );
+    assert!(
+        db.job(&access, &id)
+            .await?
+            .unwrap()
+            .market
+            .unwrap()
+            .preview
+            .is_none()
+    );
+    assert!(super::super::research::heartbeat(&db, &lease, tracker.snapshot()).await?);
     let reopened = Store::open(dir.path()).await?;
     let view = reopened.job(&access, &id).await?.unwrap();
     let mut snapshot = view.market.unwrap().preview.context("缺少独立预览")?;
