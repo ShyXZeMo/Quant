@@ -91,6 +91,12 @@ pub(super) fn visit(
     let mut stream =
         BufReader::with_capacity(128 * 1024, MultiGzDecoder::new(input).take(EXPANDED + 1));
     let mut line = String::with_capacity(80);
+    // Gate can replay a burst of trades interleaved with new IDs, with
+    // slightly later export timestamps. Keep the first time in file order.
+    // Bound memory even on a multi-million-row month. A slot collision
+    // never matches another ID and cannot mask a sequence discontinuity.
+    const RECENT_IDS: u64 = 16_384;
+    let mut recent: Vec<Option<Trade>> = vec![None; RECENT_IDS as usize];
     let mut last_time = start as f64;
     let mut last_id = 0u64;
     loop {
@@ -105,25 +111,45 @@ pub(super) fn visit(
         let id = field()?.parse::<u64>()?;
         let price = field()?.parse::<f64>()?;
         let size = field()?.parse::<f64>()?;
-        // Gate's earlier exports are newest first with padded columns.
-        // Detect order once by ID, including multiple prints at one time.
-        let reversed = last_id != 0 && *descending.get_or_insert(id < last_id);
         ensure!(
             at >= start as f64
                 && at < end as f64
                 && id > 0
-                && (last_id == 0
-                    || if reversed {
-                        id < last_id && at <= last_time
-                    } else {
-                        id > last_id && at >= last_time
-                    })
                 && (1e-12..=1e12).contains(&price)
                 && size.is_finite()
                 && size != 0.
                 && cols.next().is_none(),
-            "Gate 成交时间、编号、价格或成交量异常"
+            "Gate 成交记录异常，编号 {id}"
         );
+        let slot = &mut recent[(id % RECENT_IDS) as usize];
+        if let Some(previous) = *slot
+            && previous.id == id
+        {
+            ensure!(
+                previous.price == price && previous.size == size && (previous.at - at).abs() <= 1.,
+                "Gate 成交编号 {id} 重复且价格、带方向数量或时间冲突"
+            );
+            continue;
+        }
+        // Some older exports are newest first. Determine order only
+        // after a second distinct ID, including same-time executions.
+        let reversed = last_id != 0 && *descending.get_or_insert(id < last_id);
+        ensure!(
+            last_id == 0
+                || if reversed {
+                    id < last_id && at <= last_time
+                } else {
+                    id > last_id && at >= last_time
+                },
+            "Gate 成交时间或编号乱序，编号 {last_id} → {id}"
+        );
+        let trade = Trade {
+            at,
+            id,
+            price,
+            size,
+        };
+        *slot = Some(trade);
         let edge = Edge {
             at: at as i64,
             id,
@@ -134,16 +160,7 @@ pub(super) fn visit(
         let contiguous = last_id == 0 || last_id.abs_diff(id) == 1;
         last_id = id;
         last_time = at;
-        consume(
-            Trade {
-                at,
-                id,
-                price,
-                size,
-            },
-            reversed,
-            contiguous,
-        )?;
+        consume(trade, reversed, contiguous)?;
     }
     ensure!(stream.into_inner().limit() > 0, "Gate 成交月档展开超过限制");
     let mut edges = [head.context("缺少首笔成交")?, tail.context("缺少末笔成交")?];

@@ -177,6 +177,60 @@ async fn gate_december_official_month() -> Result<()> {
 }
 
 #[test]
+fn repeated_prints_across_a_second_keep_first_time_and_do_not_hide_gaps() -> Result<()> {
+    // A replay in the March 2026 ETH monthly file crosses a second
+    // boundary. New IDs advance while older ones are still repeated.
+    let raw = zip(concat!(
+        "7199.999780,507,2050.97,200\n",
+        "7199.999780,507,2050.97,200\n",
+        "7200.000103,508,2050.96,-18.8\n",
+        "7200.000277,509,2050.97,1065.1\n",
+        "7200.000514,507,2050.97,200\n",
+        "7200.000720,508,2050.96,-18.8\n",
+        "7200.000952,510,2050.96,-15\n",
+        "7200.000970,509,2050.97,1065.1\n",
+    ))?;
+    let mut prints = Vec::new();
+    let edges = rollup::visit(&raw[..], 3600, 10800, |trade, reversed, contiguous| {
+        assert!(!reversed && contiguous);
+        prints.push((trade.id, trade.at, trade.size));
+        Ok(())
+    })?;
+    assert_eq!((edges[0].id, edges[1].id), (507, 510));
+    assert_eq!(prints.len(), 4);
+    assert_eq!(prints[0], (507, 7199.999780, 200.));
+    assert_eq!(prints[1], (508, 7200.000103, -18.8));
+    let hours = fold(&raw[..], 3600, 10800, 1, 1.)?.blocks;
+    let old = unpack(&hours[&3600], 3600, 1)?;
+    let new = unpack(&hours[&7200], 7200, 1)?;
+    assert_eq!((old.len(), new.len()), (1, 1));
+    assert_eq!(old[0].0.volume, 200.);
+    assert_eq!(new[0].1, 7200.000103);
+    assert!((new[0].0.volume - 1098.9).abs() < 1e-8);
+    let gap = zip("7199.9,1,20,2\n7200.1,3,18,-2\n7200.2,1,20,2\n")?;
+    let hours = fold(&gap[..], 3600, 10800, 1, 1.)?.blocks;
+    assert!(unpack(&hours[&3600], 3600, 1)?.is_empty());
+    assert!(unpack(&hours[&7200], 7200, 1)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn repeated_id_conflicts_and_out_of_order_unique_records_fail_closed() -> Result<()> {
+    for tail in [
+        "7190.2,7,19,-5", // different price
+        "7190.2,7,20,5",  // opposite side
+        "7190.2,7,20,-6", // different quantity
+        "7191.1,7,20,-5", // cannot match an arbitrarily late ID
+        "7190.2,8,20,-5", // out-of-order unique ID
+        "7190.2,0,20,-5",
+    ] {
+        let raw = zip(&format!("7190,7,20,-5\n7190.1,9,20,-5\n{tail}"))?;
+        assert!(fold(&raw[..], 3600, 10800, 10, 1.).is_err(), "{tail}");
+    }
+    Ok(())
+}
+
+#[test]
 fn newest_first_legacy_trades_preserve_opening_times_and_price_order() -> Result<()> {
     let asc = "7179.1,7,101,-10\n7189.4,8,82,30\n7220.01,9,92.2,-4\n7220.01,10,93,2\n";
     let desc = "7220.01, 10, 93, 2\n7220.01, 9, 92.2, -4\n7189.4, 8, 82, 30\n7179.1, 7, 101, -10\n";
