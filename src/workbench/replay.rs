@@ -544,7 +544,7 @@ impl Research {
         Ok(first.max(earliest))
     }
 
-    pub(super) fn uses_public_history(&self) -> bool {
+    pub(crate) fn uses_public_history(&self) -> bool {
         self.source == "public"
             || (self.source.starts_with("derived-") && self.signal_source.is_some())
     }
@@ -563,17 +563,20 @@ impl Research {
         // The same exchange may be a frozen local archive or a public feed.
         // Preserve historical keys for requests that predate both overrides.
         let requested = self.playback.map(|p| p.requested_seconds);
+        // Gate shifts its retention boundaries as the task runs. The
+        // automatically chosen mark schedule belongs to the frozen tape,
+        // not the user's request. Otherwise identical fixed windows stop
+        // matching every hour, even while their first run is still active.
+        let marks = self.playback.and_then(|p| p.marks).filter(|_| {
+            !(self.exchange == "gate"
+                && self.uses_public_history()
+                && self.source.starts_with("derived-"))
+        });
         let key = if self.signal_source.is_some()
             || self.runtime.is_some()
             || requested.is_some_and(|s| s != self.sample_seconds)
         {
-            fingerprint(&(
-                base,
-                self.signal_source,
-                self.runtime,
-                requested,
-                self.playback.and_then(|p| p.marks),
-            ))
+            fingerprint(&(base, self.signal_source, self.runtime, requested, marks))
         } else {
             fingerprint(&base)
         }?;
@@ -754,7 +757,9 @@ impl Research {
             );
         }
         let basis = self.research_basis(db, a, &plan).await?;
-        if let Some((instrument, data)) = self.prepared_market(db, a, &source, &plan).await? {
+        if progress.scratch().is_none()
+            && let Some((instrument, data)) = self.prepared_market(db, a, &source, &plan).await?
+        {
             progress.add(
                 ((self.until - self.from) / i64::from(self.sample_seconds)) as u64,
                 0,
@@ -965,6 +970,36 @@ pub(crate) fn check_range(rows: &[Bar], step: u32, start: i64, end: i64) -> Resu
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn rolling_mark_retention_cannot_duplicate_an_identical_gate_request() -> Result<()> {
+        use crate::market::policy::{MarkClock, Playback};
+        let mut run: Research = serde_json::from_value(json!({
+            "signal_version":"immutable-graph","exchange":"gate",
+            "profile":{"projection":{"context":{"venue":"gate"}}},"revision":7,
+            "symbol":"ETH_USDT","start":"","end":"","from":1766854800,"until":1798390800,
+            "sample_seconds":60,"source":"derived-copy","research_settings":{},"rolling_snapshot":false
+        }))?;
+        run.signal_source = Some(SignalSource::Gate);
+        let mut play = Playback::bars(None, 60, 60, run.until - run.from);
+        play.marks = Some(MarkClock {
+            older: [None, Some(1781319600), Some(1789869600), Some(1795568400)],
+            five_until: Some(1797850800),
+            minute_until: None,
+        });
+        run.playback = Some(play);
+        let request = run.key()?;
+        let frozen = fingerprint(&run)?;
+        run.playback.as_mut().unwrap().marks.as_mut().unwrap().older[3] = Some(1795572000);
+        assert_eq!(run.key()?, request);
+        assert_ne!(fingerprint(&run)?, frozen);
+        run.sample_seconds = 10;
+        assert_ne!(run.key()?, request);
+        run.sample_seconds = 60;
+        run.from += 60;
+        assert_ne!(run.key()?, request);
+        Ok(())
+    }
 
     #[test]
     fn new_signal_runs_follow_accounts_without_rewriting_frozen_sources() -> Result<()> {

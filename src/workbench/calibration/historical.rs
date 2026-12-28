@@ -54,6 +54,7 @@ pub(super) fn mark_clock(
 /// Close timestamps belong to the original mark feed. Never assign
 /// a five-minute close to an earlier ten-second execution window.
 pub(super) async fn history_marks(
+    cache: &Cache,
     inst: &Instrument,
     base: u32,
     start: i64,
@@ -77,14 +78,17 @@ pub(super) async fn history_marks(
             to <= end && from < until && (rows.is_empty() || from == at),
             "历史标记价分段错位"
         );
-        let chunk = historical_page(|| feed::marks(inst, interval, from, until))
-            .await
-            .with_context(|| {
-                format!(
-                    "{} {} 的 {} 秒历史标记价未覆盖所选区间",
-                    inst.exchange, inst.symbol, interval
-                )
-            })?;
+        let chunk = if inst.exchange == "gate" {
+            cache.gate_marks(inst, interval, from, until).await
+        } else {
+            historical_page(|| feed::marks(inst, interval, from, until)).await
+        }
+        .with_context(|| {
+            format!(
+                "{} {} 的 {} 秒历史标记价未覆盖所选区间",
+                inst.exchange, inst.symbol, interval
+            )
+        })?;
         rows.extend(chunk);
         at = to;
     }
@@ -360,7 +364,12 @@ pub(super) async fn download(
         c.plan.strategy.period_secs,
     ))?;
     let key = crate::workbench::history::public_key(key, &inst.exchange, step, start, end)?;
-    let folder = local.join("cache").join("public").join(key);
+    let folder = p
+        .scratch()
+        .unwrap_or(local)
+        .join("cache")
+        .join("public")
+        .join(key);
     let width = i64::from(step);
     let count = ((end - start) / width) as u64;
     if folder.try_exists()? {
@@ -393,12 +402,14 @@ pub(super) async fn download(
         async {
             // Prime the shared cache before requesting overlapping indicator inputs.
             let digest = history.primary(&path, &index, base, from, p).await?;
+            p.activity("准备指标与参照行情", 0, 0);
             feed::Candles::Research(&history)
                 .auxiliary(&index, c, &mut aux, start, end, true)
                 .await?;
+            p.activity("核对标记价与资金费", 0, 0);
             Ok::<_, anyhow::Error>(digest)
         },
-        history_marks(&inst, base, start, end, clock),
+        history_marks(cache, &inst, base, start, end, clock),
         historical_page(|| Box::pin(funding::history(&inst, start, end))),
     )?;
     index.replacements.clear();
@@ -413,7 +424,10 @@ pub(super) async fn download(
         fs::create_dir_all(out.path.join("price"))?;
         let mut earlier = Vec::new();
         let root = local.join("cache");
-        for cut in history_model::cuts(start, until, original.index.start) {
+        let cuts: Vec<_> = history_model::cuts(start, until, original.index.start).collect();
+        let count = cuts.len() as u64;
+        for cut in cuts {
+            p.activity("准备历史价格模型", earlier.len() as u64, count);
             let model = history_model::get(
                 &root,
                 cache,
@@ -436,6 +450,7 @@ pub(super) async fn download(
         out.index.models = earlier;
     }
     out.index.replacements = history.finish()?;
+    p.activity("校验历史数据", 0, 0);
     fs::write(
         stage.path().join("market.json"),
         serde_json::to_vec(&out.index)?,

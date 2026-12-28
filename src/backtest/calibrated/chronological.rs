@@ -218,6 +218,7 @@ impl Replay<'_> {
         &mut self,
         mut changes: VecDeque<Edge>,
         progress: &mut impl FnMut(u64) -> Result<()>,
+        observe: &mut crate::backtest::Observe<'_>,
     ) -> Result<()> {
         let start = self.account.primary.start;
         let mut now = start as f64;
@@ -283,7 +284,8 @@ impl Replay<'_> {
             }
             ensure!(at >= now, "精细撮合时钟倒退");
             now = at;
-            if now >= next_progress {
+            let reporting = now >= next_progress;
+            if reporting {
                 progress(((now as i64 - start) / self.tape.step) as u64)?;
                 next_progress = now + 3600.;
             }
@@ -395,7 +397,11 @@ impl Replay<'_> {
                 )?;
             }
             self.immediate()?;
-            if self.account.stats().maintenance_calls > 0 {
+            let stats = self.account.stats();
+            if reporting || self.account.primary.sequence > sequence {
+                observe(&self.account.point(&self.d, now), &stats);
+            }
+            if stats.maintenance_calls > 0 {
                 break;
             }
         }
@@ -410,6 +416,7 @@ pub(super) fn run(
     mut tape: Tape,
     rows: Vec<Instruction>,
     mut progress: impl FnMut(u64) -> Result<()>,
+    observe: &mut crate::backtest::Observe<'_>,
 ) -> Result<Summary> {
     let start = job.data.trade_from.unwrap();
     let until = job.strategy.calibrated.as_ref().unwrap().until as f64;
@@ -445,13 +452,14 @@ pub(super) fn run(
         print: 0,
         until,
     };
-    s.play(events(rows, start), &mut progress)?;
+    s.play(events(rows, start), &mut progress, observe)?;
     s.account.quote(s.tape.bars.known(until)?[1]);
     let end_mark = s.tape.marks.known(until)?[1];
     let steps = s.account.marked(&s.d, until, end_mark)?;
     s.record(steps)?;
     s.immediate()?;
     let point = s.account.point(&s.d, until);
+    observe(&point, &s.account.stats());
     s.journal.totals(&s.account)?;
     s.journal.finish(
         report,

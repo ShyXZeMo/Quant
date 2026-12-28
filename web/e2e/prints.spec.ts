@@ -63,21 +63,32 @@ test('订单逐笔取自各自的报告平台，切换时清空旧窗口并区�
         req.headers()['x-quant-tape'],
       ].join('/'),
     )
-    await route.fulfill({
-      json: {
-        exchange,
-        ts,
-        symbol: 'ETH_USDT',
-        radius: exchange === 'gate' ? 120 : 8,
-        unit: exchange === 'gate' || exchange === 'okx' ? '张' : 'ETH',
-        aggregated: exchange === 'binance',
-        complete: exchange !== 'bitget',
-        rows: [
-          [ts * 1000 - 12, 100, -2, '9999'],
-          [ts * 1000 + 135, 101, 1, '10000'],
-        ],
-      },
-    })
+    const data = {
+      exchange,
+      ts,
+      symbol: 'ETH_USDT',
+      radius: exchange === 'gate' ? 120 : 8,
+      unit: exchange === 'gate' || exchange === 'okx' ? '张' : 'ETH',
+      aggregated: exchange === 'binance',
+      complete: exchange !== 'bitget',
+      rows: [
+        [ts * 1000 - 12, 100, -2, '9999'],
+        [ts * 1000 + 135, 101, 1, '10000'],
+      ],
+    }
+    if (exchange === 'gate') {
+      expect(req.headers().accept).toContain('application/x-ndjson')
+      const frames = [
+        { pending: true },
+        { pending: true, month: '202401', received: 2012, total: 4024 },
+        { ...data, archived: true },
+      ]
+      return route.fulfill({
+        contentType: 'application/x-ndjson',
+        body: frames.map((f) => JSON.stringify(f) + '\n').join(''),
+      })
+    }
+    await route.fulfill({ json: data })
   })
   await page.goto(base + '/research/#draft')
   await page.waitForFunction(() => state.revision != null && !!state.orders)
@@ -118,7 +129,9 @@ test('订单逐笔取自各自的报告平台，切换时清空旧窗口并区�
     await link.click()
     await expect(page.locator('#print-order')).toContainText(platform + ' · ETH_USDT')
     await expect(page.locator('#print-note')).toContainText('数量单位 ' + unit)
-    await expect(page.locator('#print-title')).toHaveText(venue === 'binance' ? '聚合成交' : '逐笔成交')
+    await expect(page.locator('#print-title')).toHaveText(
+      venue === 'gate' ? '逐笔成交 · 官方月档' : venue === 'binance' ? '聚合成交' : '逐笔成交',
+    )
     await expect(page.locator('#print-caption')).toContainText(
       venue === 'gate' ? '各 2 分钟' : '各 8 秒',
     )

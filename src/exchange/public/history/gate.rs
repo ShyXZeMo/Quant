@@ -12,6 +12,12 @@ use std::time::Duration;
 
 const PAGE: usize = 1000;
 
+// Gate checks the *from* timestamp, including the overlap used for
+// confirmation. Leave room for clock skew, queued requests and pagination.
+pub(crate) fn archive_only(from: i64, now: i64) -> bool {
+    from <= now - 180 * 86_400 + 300
+}
+
 struct Backward<'a> {
     inst: &'a Instrument,
     step: i64,
@@ -191,10 +197,9 @@ pub(crate) async fn confirm_volume(
 
 async fn read(inst: &Instrument, step: u32, from: i64, until: i64) -> Result<Backward<'_>> {
     let mut window = Backward::new(inst, step, from, until)?;
-    ensure!(
-        until <= chrono::Utc::now().timestamp(),
-        "历史成交窗口未收盘"
-    );
+    let now = chrono::Utc::now().timestamp();
+    ensure!(!archive_only(from, now), "该成交区间应使用 Gate 官方归档");
+    ensure!(until <= now, "历史成交窗口未收盘");
     let client = collector::client()?;
     for _ in 0..3000 {
         // One chart repair at a time, separately paced from quote reads.
@@ -210,6 +215,16 @@ async fn read(inst: &Instrument, step: u32, from: i64, until: i64) -> Result<Bac
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retention_includes_confirmation_overlap_and_a_clock_margin() {
+        let t = 1_766_856_630;
+        let now = t + 180 * 86400;
+        assert!(archive_only(t, now));
+        assert!(archive_only(t + 300, now));
+        assert!(!archive_only(t + 301, now));
+        assert!(archive_only(t + 301 - 60, now));
+    }
     use serde_json::json;
     #[test]
     fn repeated_second_pages_keep_first_and_last_without_future_prices() -> Result<()> {

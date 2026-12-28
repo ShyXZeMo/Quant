@@ -2160,6 +2160,103 @@ test('补齐账本区分旧聚合成交、已核验逐笔和秒线，分钟线�
   expect(errors).toEqual([])
 })
 
+test('最新窗口独立预览，分片进度和全程权益随任务切换，取消后清空', async ({ page }) => {
+  const errors = await register(page)
+  const end = Date.parse('2025-12-28T00:00:00Z') / 1000
+  const start = end - 86400 * 31
+  let phase = 0
+  let stage = 0
+  const view = (a: number, b: number, amount: number) => ({
+    start: a,
+    end: b,
+    capital: 10,
+    equity: amount,
+    trades: 8,
+    wins: 5,
+    fills: 19,
+    max_drawdown_pct: 3.82,
+    replaced: true,
+    curve: [10, 10.16, 9.98, 10.07, 10.28, 10.2, 10.52, 10.61, 10.45, 10.73, 10.56, amount].map(
+      (n, i) => [a + ((b - a) * i) / 11, n],
+    ),
+  })
+  await page.route('**/api/desk/job?id=980fedcabcd012345678901234567890', (route) =>
+    route.fulfill({
+      json: {
+        id: '980fedcabcd012345678901234567890',
+        status: phase === 2 ? 'cancelled' : 'running',
+        created_at: Math.floor(Date.now() / 1000) - 45,
+        start: '2025-11-27T00:00',
+        end: '2025-12-28T00:00',
+        symbol: 'ETH_USDT',
+        exchange: 'gate',
+        source: 'public',
+        profile: { id: 'A3-1', name: 'A3-1' },
+        total_bars: 267840,
+        completed_bars: phase ? 86400 : 0,
+        progress: '86,400 / 267,840 根',
+        playback: { estimated: true },
+        market: {
+          phase: phase ? null : 'loading',
+          reused: 8640,
+          fetched: 51840,
+          preview: {
+            latest: view(end - 7 * 86400, end, 10.85),
+            running: phase ? view(start, start + 10 * 86400, 9.42) : null,
+            activity:
+              phase || !stage
+                ? null
+                : stage === 1
+                  ? { label: '准备指标与参照行情', done: 0, total: 0 }
+                  : { label: '准备历史价格模型', done: 2, total: 5 },
+            transfer:
+              phase || stage
+                ? null
+                : { symbol: 'ETH_USDT', month: '202512', received: 115343360, total: 241641442 },
+          },
+        },
+      },
+    }),
+  )
+  await page.goto(base + '/research/#job=980fedcabcd012345678901234567890')
+  const card = page.locator('.bt-projection')
+  await expect(card).toContainText('最近 7 天 · 独立预览')
+  await expect(card).toContainText('2025-12-28 08:00')
+  await expect(card).toContainText('含跨平台补源')
+  await expect(card).toContainText('K 线估算')
+  await expect(card.locator('svg')).toBeVisible()
+  await expect(card.locator('.bt-balance')).toContainText('+8.5%')
+  await expect(page.locator('.bt-background')).toContainText('下载 Gate 月档')
+  await expect(page.locator('.bt-background progress')).toHaveAttribute('value', '115343360')
+  await expect(page.locator('#report-tabs')).toBeHidden()
+  await expect(page.locator('#ir-date')).toHaveValue('2025-12-28')
+  await fits(page)
+  await shot(page, 'preview-tail')
+  await page.setViewportSize({ width: 390, height: 844 })
+  await fits(page)
+  await card.scrollIntoViewIfNeeded()
+  expect(await card.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+  await shot(page, 'preview-mobile')
+  stage = 1
+  await expect(page.locator('.bt-background')).toContainText('准备指标与参照行情')
+  await expect(page.locator('.bt-background progress')).not.toHaveAttribute('value', /.+/)
+  stage = 2
+  await expect(page.locator('.bt-background')).toContainText('准备历史价格模型')
+  await expect(page.locator('.bt-background progress')).toHaveAttribute('value', '2')
+  await expect(page.locator('.bt-background progress')).toHaveAttribute('max', '5')
+  await expect(card).toContainText('最近 7 天 · 独立预览')
+  phase = 1
+  await expect(card).toContainText('全程回测进行中')
+  await expect(card.locator('.bt-balance')).toContainText('-5.8%')
+  await expect(page.locator('.bt-recent')).toContainText('+8.5%')
+  await page.reload()
+  await expect(card).toContainText('全程回测进行中')
+  phase = 2
+  await expect(page.locator('#status')).toHaveText('已取消')
+  await expect(card).toHaveCount(0)
+  expect(errors).toEqual([])
+})
+
 test('收盘倒推与后台准备，离开页面继续计算，重开报告保持历史时间', async ({ page }) => {
   const errors = await register(page)
   const at = Date.parse('2026-12-20T10:12:43Z')

@@ -1,10 +1,10 @@
 //! Gap repair is opt-in at research ingestion. Live clocks, order routing,
 //! and native quotes never call this module. Each candle is either an intact
 //! source bar or a complete aggregation from one venue, never interpolated.
-use super::{archive, date, next_month, quotes};
+use super::{archive, cache::Cache, date, next_month, quotes};
 use crate::{
     domain::{Bar, Instrument},
-    exchange::venue::Venue,
+    exchange::{public::history::gate::archive_only, venue::Venue},
     market::archive::{Aggregation, Replacement},
     workbench::{contracts, replay::check_range, tape},
 };
@@ -157,7 +157,7 @@ impl Window {
         Ok(rows)
     }
 
-    async fn gate(self, inst: &Instrument, now: i64) -> Result<Vec<Bar>> {
+    async fn gate(self, cache: &Cache, inst: &Instrument, now: i64) -> Result<Vec<Bar>> {
         let step = self.step;
         let rest_since = (now / i64::from(step) - 9900) * i64::from(step);
         let mut rows = self
@@ -171,6 +171,7 @@ impl Window {
             }
         }
         self.merge(&mut rows, recent, None)?;
+        self.recover_month(cache, inst, now, &mut rows).await?;
         if step == 10 && rows.len() as i64 != (self.end - self.start) / 10 {
             // Prefer real same-market prints before cross-market estimates.
             // Failure leaves the original gap for the regular fallback policy.
@@ -183,11 +184,33 @@ impl Window {
         }
         if matches!(step, 10 | 60) {
             self.recover_prints(&mut rows, now, |at| async move {
-                super::cache::verified_prints(inst, step, at, at + 300).await
+                super::cache::verified_prints(cache, inst, step, at, at + 300).await
             })
             .await?;
         }
         Ok(rows)
+    }
+
+    // Verify a complete monthly gzip once, even for many disjoint gaps.
+    // Do not turn each old close into a request to the 180-day REST API.
+    async fn recover_month(
+        self,
+        cache: &Cache,
+        inst: &Instrument,
+        now: i64,
+        rows: &mut Vec<Bar>,
+    ) -> Result<()> {
+        let mut old = self
+            .gaps(rows)?
+            .into_iter()
+            .filter(|gap| archive_only(gap.start / 300 * 300 - 60, now));
+        if let Some(first) = old.next() {
+            let end = old.next_back().map_or(first.end, |last| last.end);
+            let prints = cache.gate_trades(inst, self.step, first.start, end).await;
+            let bars = available(prints.map(|v| v.into_iter().map(|(bar, _)| bar).collect()))?;
+            self.merge(rows, bars, None)?;
+        }
+        Ok(())
     }
 
     // A missing edge has no pair of neighbouring bars for short_gaps.
@@ -205,7 +228,7 @@ impl Window {
                 continue;
             }
             for at in (gap.start / 300 * 300..gap.end).step_by(300) {
-                if at + 300 <= now && groups.len() < 2 {
+                if at + 300 <= now && groups.len() < 2 && !archive_only(at - 60, now) {
                     groups.insert(at);
                 }
             }
@@ -259,10 +282,10 @@ impl Window {
         ((now - 120).div_euclid(step) * step).clamp(self.start, self.end)
     }
 
-    async fn native(self, inst: &Instrument, now: i64) -> Result<Vec<Bar>> {
+    async fn native(self, cache: &Cache, inst: &Instrument, now: i64) -> Result<Vec<Bar>> {
         let Self { start, end, step } = self;
         match inst.exchange.as_str() {
-            "gate" => self.gate(inst, now).await,
+            "gate" => self.gate(cache, inst, now).await,
             "bitget" if step >= 60 && end > now - 120 => {
                 let mut cursor = self.archived_until(now);
                 let mut rows = quotes::replay(inst, step, start, cursor).await?;
@@ -459,6 +482,26 @@ pub(super) async fn spot_bars(
     Ok((bars, changes))
 }
 
+/// For cached cross-venue spans, check the same official monthly sources
+/// as a new request. The caller promotes only previously substituted bars.
+pub(super) async fn published_gate(
+    cache: &Cache,
+    inst: &Instrument,
+    step: u32,
+    start: i64,
+    end: i64,
+    spot: bool,
+) -> Result<Vec<Bar>> {
+    let mut rows = available(super::gate_file(inst, step, start, end, true, spot).await)?;
+    let now = Utc::now().timestamp();
+    if !spot && archive_only(start / 300 * 300 - 60, now) {
+        Window { start, end, step }
+            .recover_month(cache, inst, now, &mut rows)
+            .await?;
+    }
+    Ok(rows)
+}
+
 pub(crate) async fn research_bars(
     cache: &super::cache::Cache,
     inst: &Instrument,
@@ -490,7 +533,7 @@ pub(crate) async fn research_bars(
             step,
         };
         let native = part
-            .native(inst, now)
+            .native(cache, inst, now)
             .await
             .with_context(|| format!("{} {} 公开历史读取失败", inst.exchange, inst.symbol))?;
         let (data, segments) = repair(inst, part, native, |venue, window| async move {
@@ -498,7 +541,7 @@ pub(crate) async fn research_bars(
                 return aggregate::missing(cache, inst, window).await;
             }
             let provider = contracts::instrument(venue, &inst.symbol).await?;
-            window.native(&provider, now).await
+            window.native(cache, &provider, now).await
         })
         .await?;
         rows.extend(data);

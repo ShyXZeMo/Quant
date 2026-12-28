@@ -77,6 +77,7 @@ fn reconcile(rows: &[(Bar, f64)], candles: &[Bar], step: u32, tick: f64) -> Resu
 // The chart keeps the first-trade timestamps in its own cache. Research
 // may request the same validation without publishing to that cache.
 pub(in crate::workbench::history) async fn verified_prints(
+    cache: &Cache,
     inst: &Instrument,
     step: u32,
     at: i64,
@@ -90,6 +91,14 @@ pub(in crate::workbench::history) async fn verified_prints(
             && to - at <= HOUR,
         "逐笔核验窗口无效"
     );
+    if gate::archive_only(at - 60, chrono::Utc::now().timestamp()) {
+        // The exchange's monthly candles can omit a busy interval across
+        // every timeframe. For older prints validate the complete trade
+        // archive itself, including IDs and CRC, not a coarser candle.
+        let rows = cache.gate_trades(inst, step, at, to).await?;
+        validate(&rows, step, at, to)?;
+        return Ok(rows);
+    }
     let reference = history::range(inst, 300, at - 300, to).await?;
     check_range(&reference, 300, at - 300, to)?;
     let previous = reference.first().context("缺少首笔前收盘")?.close;
@@ -211,7 +220,13 @@ impl Cache {
             if !data.is_empty() {
                 break;
             }
-            let rows = verified_prints(inst, step, at, to).await?;
+            let rows = verified_prints(self, inst, step, at, to).await?;
+            // Old prints already have a dedicated monthly cache. Publishing
+            // an entire group as chart observations would later let a chart
+            // repair overwrite intact candles in a historical replay.
+            if gate::archive_only(at - 60, chrono::Utc::now().timestamp()) {
+                return Ok(rows);
+            }
             sqlx::query("INSERT OR REPLACE INTO candle_chunks(feed,slot,data) VALUES(?,?,?)")
                 .bind(&key)
                 .bind(at)
@@ -276,7 +291,17 @@ impl Cache {
             out.extend(raw[at..left].iter().map(|b| (*b, None)));
             let block = self.chart_prints(inst, step, t, t + 300).await?;
             ensure!(block.len() == 300 / step as usize, "补算逐笔窗口不完整");
-            out.extend(block.into_iter().map(|(b, first)| (b, Some(first))));
+            if gate::archive_only(t - 60, chrono::Utc::now().timestamp()) {
+                // Keep every existing native candle exactly as published.
+                for (bar, first) in block {
+                    out.push(match raw.binary_search_by_key(&bar.ts, |r| r.ts) {
+                        Ok(i) => (raw[i], None),
+                        Err(_) => (bar, Some(first)),
+                    });
+                }
+            } else {
+                out.extend(block.into_iter().map(|(b, first)| (b, Some(first))));
+            }
             at = raw.partition_point(|b| b.ts <= t + 300);
         }
         out.extend(raw[at..].iter().map(|b| (*b, None)));

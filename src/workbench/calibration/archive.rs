@@ -159,7 +159,7 @@ pub(super) fn build(
         } else {
             c.profile.execution_modules.calibrated = stamp.source.clone();
         }
-        p.add(stamp.progress.samples, 0);
+        p.scanned(stamp.progress.samples, 0);
         return Ok(stamp);
     }
     let market = data.read(c)?;
@@ -178,7 +178,7 @@ pub(super) fn build(
         &mut state,
         &mut ledger,
         &mut |n| {
-            p.add(0, n);
+            p.scanned(0, n);
             Ok(())
         },
     )?;
@@ -210,7 +210,11 @@ pub(crate) async fn prepare(
     progress: &Preparation,
 ) -> Result<Job> {
     let local = home::root(db, ws)?;
-    let root = super::super::calibrated::root(db, ws);
+    let root = progress
+        .scratch()
+        .map(|p| p.join("inputs"))
+        .unwrap_or_else(|| super::super::calibrated::root(db, ws));
+    let signal_cache = progress.scratch().unwrap_or(&local).join("cache");
     let run = run.clone();
     let progress = progress.clone();
     let mut c = compile(&run.profile)?;
@@ -246,12 +250,15 @@ pub(crate) async fn prepare(
         )?;
         // A public download has already counted each requested sample.
         // Do not double the UI count when replaying the same observations.
-        let replay = if run.signal_source.is_some() {
-            Preparation::default()
-        } else {
-            progress
-        };
-        let _stamp = build(&data, &mut c, &local.join("cache"), &root, &replay)?;
+        if run.signal_source.is_some() {
+            progress.activity(
+                "计算策略信号",
+                0,
+                ((run.until - run.from) / i64::from(run.sample_seconds)) as u64,
+            );
+        }
+        let _stamp = build(&data, &mut c, &signal_cache, &root, &progress)?;
+        progress.phase("writing");
         super::super::calibrated::overrides(&mut c.profile, &run.research_settings)?;
         let dynamic = runtime.evaluation.intrabar()
             || runtime.matching == crate::market::policy::Matching::Bars

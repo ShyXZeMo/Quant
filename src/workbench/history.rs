@@ -78,7 +78,15 @@ pub(super) fn public_key(
     let now = Utc::now().timestamp();
     let boundary = published_boundary(from, until, now)?;
     if venue == "gate" && boundary > from {
-        return crate::domain::fingerprint(&("gate-month-v1", boundary, key));
+        // An old completed tape can still contain a cross-venue price which
+        // the monthly trades now cover. Recheck only affected public ranges.
+        let policy =
+            if crate::exchange::public::history::gate::archive_only(from / 300 * 300 - 60, now) {
+                "gate-month-trades-v2"
+            } else {
+                "gate-month-v1"
+            };
+        return crate::domain::fingerprint(&(policy, boundary, key));
     }
     if step < 60 {
         return crate::domain::fingerprint(&("individual-trades-v1", key));

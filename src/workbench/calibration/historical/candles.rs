@@ -12,7 +12,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use std::{
     fs::File,
-    io::{BufWriter, Write},
+    io::{BufWriter, Seek, SeekFrom, Write},
     path::Path,
     sync::Mutex,
 };
@@ -96,22 +96,24 @@ impl<'a> History<'a> {
         let step = index.interval;
         let factor = u64::from(step / base);
         let mut writer = BufWriter::new(File::create_new(path)?);
-        let mut at = from;
+        let mut end = index.until;
         let block = if base < 60 { 86400 } else { 7 * 86400 };
         // The chart cache is keyed by the public feed's volume units.
         // Its decisions, model state and ordered matching never enter a tape.
         let recorded = (self.main.exchange == "gate" && base == 10)
             .then(|| super::feed::contract(&self.main.symbol, "gate", self.main.contract_size))
             .transpose()?;
-        while at < index.until {
-            // Cache complete days as soon as they are available. A retry
-            // then has to fetch only the still-missing data.
-            let bound = if at < index.start {
-                index.start
-            } else {
-                index.until
-            };
-            let end = ((at / block + 1) * block).min(bound);
+        // Read the newest block first. Fixed-size records let us write
+        // directly at their final offset without reversing signal time,
+        // duplicating the tape or holding the whole history in memory.
+        let width = i64::from(step);
+        const ROW_SIZE: u64 = 7 * 8;
+        while end > from {
+            let floor = if end > index.start { index.start } else { from };
+            let begin = ((end - 1) / block * block).max(floor);
+            let mut at = begin;
+            let offset = |ts: i64| ((ts - from) / width) as u64 * ROW_SIZE;
+            writer.seek(SeekFrom::Start(offset(begin)))?;
             let cached = match recorded.as_ref() {
                 Some(inst) => self.cache.verified_aggregates(inst, at, end).await?,
                 None => vec![],
@@ -156,6 +158,14 @@ impl<'a> History<'a> {
                     }
                 }
             }
+            ensure!(
+                at == end && writer.stream_position()? == offset(end),
+                "历史行情分段长度不匹配"
+            );
+            if begin >= index.start {
+                progress.loaded(begin);
+            }
+            end = begin;
         }
         writer.flush()?;
         drop(writer);

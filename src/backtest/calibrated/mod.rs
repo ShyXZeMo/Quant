@@ -122,7 +122,17 @@ pub fn run(
     job: &Job,
     dir: &Path,
     output: &Path,
+    progress: impl FnMut(u64, u64) -> Result<()>,
+) -> Result<Summary> {
+    run_observed(job, dir, output, progress, &mut |_, _| {})
+}
+
+pub(super) fn run_observed(
+    job: &Job,
+    dir: &Path,
+    output: &Path,
     mut progress: impl FnMut(u64, u64) -> Result<()>,
+    observe: &mut super::Observe<'_>,
 ) -> Result<Summary> {
     let total = validate(job)?;
     let start = job.data.trade_from.unwrap();
@@ -140,7 +150,8 @@ pub fn run(
     let stage = Staging::new(output)?;
     let report = stage.path();
     if cfg.hedge || bound.runtime.is_some() {
-        let summary = chronological::run(job, report, d, tape, rows, |n| progress(n, total))?;
+        let summary =
+            chronological::run(job, report, d, tape, rows, |n| progress(n, total), observe)?;
         progress(total, total)?;
         stage.publish(output)?;
         return Ok(summary);

@@ -137,10 +137,8 @@ window.ResearchToolbar=(()=>{
       if(!symbol||!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start>=end)return;
       const exchange=job.exchange||researchExchange();
       if(showLatest(symbol,exchange))return;
-      const here=chart?.exchange===exchange&&chart.symbol===symbol?chart.until-1:NaN;
-      const ts=here>=start&&here<end?here:start;
       engine.setPeriod({symbol,start,end,exchange});
-      engine.open({symbol,exchange,ts,interval:chart?.interval||"5m",startPeriod:true,browse:true});
+      engine.open({symbol,exchange,ts:end-1,until:end,interval:chart?.interval||"5m",startPeriod:true,browse:true});
     }
     function render(job,entering=false){
       if(restoreJob===job.id&&job.profile&&!job.atr_study&&!job.signal_replay){

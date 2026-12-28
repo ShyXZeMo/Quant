@@ -4,6 +4,11 @@
 
 [下载稳定版](https://github.com/ShyXZeMo/Quant/releases/latest) · [工作台](docs/workbench.md) · [安装与备份](docs/operations.md) · [软件更新](docs/updates.md) · [MCP 服务](docs/mcp-setup.md)
 
+## 0.4.1 · Gate 长区间回测与进度预览
+
+- Gate 超过 180 天的成交从[官方历史归档](https://www.gate.com/zh/developer/historical_quotes)分片读取。保留原有 K 线，有缺口时才下载成交月档。中断可续传，验证通过的小时分段可复用。
+- [回测研究](docs/workbench.md#最新行情与后台回测)从所选结束时间向前加载。较长的公开行情回测先显示最近时段的独立预览，再更新全程权益、回撤、胜率和成交数。正式报告从所选起点按时间顺序计算。
+
 ## 0.4.0 · QXS 策略语言与共享因子库
 
 - [QXS 1 语言手册与示例](docs/qxs.md) 介绍策略源码、参数约束、函数、状态、多周期条件、仓位与退出。工作台和命令行使用同一 Rust 编译器。
@@ -161,7 +166,7 @@ cargo run --locked -- --data ./local/data web
 
 - 在 Windows 的开发环境运行 `powershell -File tools/build-windows.ps1`，或在 Linux 运行 `sh tools/build-linux.sh`。
 - 已构建时可执行 `python tools/notices.py` 和 `python tools/package.py windows` 或 `python tools/package.py linux`。运行 `python tools/package.py source` 可单独打包源码。打包工具只拷贝发布清单的资源。
-- 验证解压后的安装包可用 `python tools/smoke.py dist/QuantXZeMo-Windows-x64-v0.4.0`，Linux 换成对应目录。
+- 验证解压后的安装包可用 `python tools/smoke.py dist/QuantXZeMo-Windows-x64-v0.4.1`，Linux 换成对应目录。
 - [代码分层与扩展](docs/architecture.md) 说明从哪里添加函数、行情或新执行能力。依赖信息和随附声明见 `THIRD_PARTY_NOTICES.txt`。
 
 ### 兼容范围

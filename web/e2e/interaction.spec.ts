@@ -30,11 +30,20 @@ test('运行图表连续移动只刷新悬浮数据，离开时清理光标', as
   const surface = page.locator('#terminal-chart-candles')
   await expect(surface).toHaveAttribute('aria-label', /成交量/)
   await page.evaluate(() => document.fonts.ready)
-  // The accessible label can precede the first inspectable candle on a slow runner.
-  // Start profiling only once the real pointer has produced a populated tooltip.
-  await surface.hover()
+  // The first layout can still be replaced by the workspace's initial view.
+  // Hovering the same pixel twice does not dispatch a second pointermove.
   const tip = page.locator('#tc-candle-tip')
-  await expect(tip).toBeVisible()
+  let offset = 1
+  await expect(async () => {
+    const box = await surface.boundingBox()
+    if (!box) throw new Error('等待 K 线图表布局完成')
+    offset = -offset
+    await surface.hover({
+      position: { x: box.width / 2 + offset, y: box.height / 2 },
+      timeout: 1500,
+    })
+    await expect(tip).toBeVisible({ timeout: 1000 })
+  }).toPass({ timeout: 10000 })
   await expect(tip.locator('time')).toHaveAttribute('datetime', /T/)
   await expect(tip.locator('[data-field="close"]')).toHaveText(/^[\d,]+\.\d{2}$/)
   const profile = await surface.evaluate(async (element) => {

@@ -65,7 +65,7 @@
 | GET /terminal/candles、/terminal/overview | symbol、exchange、interval，按 before、after 等请求图表窗口 |
 | GET /terminal/live | symbol、exchange、interval，返回同源认证的 SSE 盘中行情。仅 public 与 sample 可用，归档不订阅 |
 | GET /terminal/prices | 传入 `exchange` 获取对应平台的 USDT 永续价格快照。合约目录与快照使用同一公开行情源。交易前另行读取交易精度和限制 |
-| GET /terminal/prints | 传入报告的 `exchange`、`symbol` 和成交时刻 `ts`（秒）。仅公开源查同平台市场成交。每行含毫秒、价格、有符号数量（正买负卖）和成交编号字符串。`unit` 标明单位，`aggregated` 区分聚合成交。前后各 `radius` 秒，至多各 120 秒。密集时缩短窗口，`complete` 仅针对实际返回的窗口。不会用于撮合、对账或填补策略输入 |
+| GET /terminal/prints | 传入报告的 `exchange`、`symbol` 和成交时刻 `ts`（秒）。仅公开源查同平台市场成交。每行含毫秒、价格、有符号数量（正买负卖）和成交编号字符串。`unit` 标明单位，`aggregated` 区分聚合成交。前后各 `radius` 秒，至多各 120 秒。密集时缩短窗口，`complete` 仅针对实际返回的窗口。不会用于撮合、对账或填补策略输入。为 Gate 的早期逐笔数据设置 `Accept: application/x-ndjson, application/json`。常规请求返回 JSON。需要访问官方月档时，流中先发送 `pending: true` 的下载或校验进度，最后一行返回 `archived: true` 的结果。中断后可重新发起相同请求 |
 | POST /terminal/signals、/terminal/preview | 传 profile、symbol、exchange 等参数，计算图表信号或仓位预览，不向账户写入成交 |
 | GET /events、POST /events/refresh | 读取事件与资讯、刷新公开资讯 |
 | POST /event-study | 使用历史事件因子做分时间段研究 |
@@ -103,6 +103,13 @@
 策略顶层 `margin_mode` 支持 `isolated` 或 `crossed`，与旧字段 `bitget_margin_mode` 互斥。旧配置未指定统一模式时保留原行为。杠杆取最终账户参数。停止和失败不回滚已生效的更改。
 
 **回测任务** 接受 UTC 日期、分钟或秒，需与所选采样周期对齐。成功后先返回任务编号，轮询 `GET /api/desk/job/status?id=...` 即可，不必保持提交连接。工作区中未完成的同一请求会返回同一编号。`market.phase` 在准备期间为 `waiting`、`checking`、`loading` 或 `writing`，提交完整输入快照后为空。`market.reused` 与 `market.fetched` 分别为复用和新增的主行情根数。计算阶段用 `completed_bars`、`total_bars` 读取进度。旧记录可能没有 `market`。
+
+任务运行时，`market.preview` 可包含以下只读数据。时间戳均为 UTC 秒。进度仅在当前任务租约内有效，取消、重试或结束后应清除界面上的预览。
+
+- `loading_from` 为正在试算的最近窗口的起点，`loaded_from` 为已加载区间的起点。两者的终点都是任务所选的结束时间。
+- `transfer` 包含当前 Gate 合约 `symbol`、UTC 月份 `month`（YYYYMM）、已接收字节数 `received` 和总字节数 `total`。相等时正在校验或缓存，尚未代表整个任务完成。
+- `activity` 表示准备主行情之外的数据或计算信号的进度。`label` 是当前阶段，`done` 和 `total` 只在该阶段内计数。`total=0` 时只展示阶段，不计算百分比。下载月档期间优先显示 `transfer`。
+- `latest` 是最近窗口的独立结果。进入正式计算后优先展示 `running`，它从原定起点累计至当前已计算的时刻。二者都含 `start`、`end`、`capital`、`equity`、`max_drawdown_pct`、平仓数 `trades`、盈利笔数 `wins`、成交数 `fills`、是否含补源 `replaced` 和至多 160 个 `[时间, 权益]` 点组成的 `curve`。最终统计以 `done` 时返回的报告为准。
 
 **后台自动回测** 首次按请求区间生成或匹配一份普通回测。后续固定 `start`，只追加从 `cursor` 到下一个可用收盘的行情。`initial_end` 为初次请求的终点，`cursor` 和 `next_at` 为 UTC 秒，`cursor` 在首轮完成前为空。`last_count` 是最近一次续算根数，`added` 是首轮之后累计新增根数，不包含预热。`enabled` 表示允许续算，`ready` 表示首份报告可用。`phase` 可为首轮任务阶段、`following`、`updating`、`retry`、`paused`、`failed` 或 `cancelled`。重试期间可读取 `error` 和 `failures`。
 

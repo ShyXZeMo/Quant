@@ -1,0 +1,177 @@
+use super::*;
+use crate::workbench::{
+    catalog::Catalog,
+    replay::{Request, parse},
+};
+use serde_json::json;
+
+const DAY: i64 = 86400;
+
+#[test]
+fn market_progress_does_not_count_a_signal_scan_twice() {
+    let p = Preparation::default();
+    p.phase("loading");
+    p.add(13, 87);
+    p.activity("准备指标与参照行情", 0, 0);
+    assert_eq!(
+        p.snapshot().preview.unwrap().message().as_deref(),
+        Some("准备指标与参照行情")
+    );
+    p.activity("计算策略信号", 0, 100);
+    p.scanned(4, 18);
+    let status = p.snapshot();
+    assert_eq!((status.reused, status.fetched), (13, 87));
+    assert_eq!(
+        status.preview.unwrap().message().as_deref(),
+        Some("计算策略信号 · 22 / 100")
+    );
+    p.phase("writing");
+    assert!(p.snapshot().preview.unwrap().message().is_none());
+    let original = Preparation::default();
+    original.scanned(3, 12);
+    let status = original.snapshot();
+    assert_eq!((status.reused, status.fetched), (3, 12));
+}
+
+#[test]
+fn tails_end_at_the_selected_close_and_work_is_bounded() {
+    assert!(windows(0, 12 * 3600, 10).is_empty());
+    assert_eq!(windows(0, DAY, 10), [18 * 3600]);
+    assert_eq!(windows(0, 7 * DAY, 10), [6 * DAY]);
+    let end = 1_766_880_030;
+    assert_eq!(
+        windows(end - 365 * DAY, end, 10),
+        [end - DAY, end - 7 * DAY, end - 30 * DAY]
+    );
+    for width in [1, 5, 10, 30, 60, 300] {
+        for length in [1, 2, 3, 7, 30, 100, 366, 3650] {
+            let tails = windows(0, length * DAY, width);
+            assert!(tails.windows(2).all(|p| p[1] < p[0]));
+            assert!(tails.iter().all(|&at| at > 0 && at % i64::from(width) == 0));
+            let overhead: i64 = tails.iter().map(|at| length * DAY - at).sum();
+            assert!(overhead * 3 <= length * DAY * 2);
+        }
+    }
+}
+
+#[tokio::test]
+async fn temporary_tail_is_recoverable_but_never_an_executable_report() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = Store::open(dir.path()).await?;
+    let access = Access {
+        workspace: "tail-test".into(),
+        role: "editor".into(),
+    };
+    let other = Access {
+        workspace: "other-test".into(),
+        role: "editor".into(),
+    };
+    sqlx::query("INSERT INTO workspaces(id) VALUES(?),(?)")
+        .bind(&access.workspace)
+        .bind(&other.workspace)
+        .execute(&db.app)
+        .await?;
+    let revision = Catalog::load(&db, &access, None).await?.revision;
+    let request: Request = serde_json::from_value(json!({
+        "strategy_id":"A3-1","revision":revision,"symbol":"ETH_USDT","sample_seconds":60,
+        "start":"2025-12-21T00:00","end":"2025-12-28T00:00",
+        "research_settings":{"initial_usdt":37.25}
+    }))?;
+    let run =
+        Research::resolve(&db, &access, &Source::Sample, request, parse("2026-01-01")?).await?;
+    let id = db.reserve_research(&access, &run, false).await?;
+    let lease = db.claim().await?.unwrap();
+    let tracker = Preparation::default();
+    tracker.phase("checking");
+    prepare(&db, &access, &lease, &run, &tracker).await?;
+    let reopened = Store::open(dir.path()).await?;
+    let view = reopened.job(&access, &id).await?.unwrap();
+    let mut snapshot = view.market.unwrap().preview.context("缺少独立预览")?;
+    let shown = snapshot.latest.as_ref().unwrap();
+    assert_eq!(
+        (shown.start, shown.end, shown.capital),
+        (run.until - DAY, run.until, 37.25)
+    );
+    assert!(shown.curve.len() >= 2 && shown.curve.len() <= 160);
+    assert_eq!(shown.curve[0], (shown.start, shown.capital));
+    assert_eq!(*shown.curve.last().unwrap(), (run.until, shown.equity));
+    assert!(view.summary.is_none() && reopened.report_path(&access, &id).await?.is_none());
+    assert!(reopened.job(&other, &id).await?.is_none());
+    assert!(!lease.path(&db).exists() && !db.workspace(&access.workspace).join("inputs").exists());
+    assert_eq!(
+        std::fs::read_dir(db.workspace(&access.workspace).join("cache"))?.count(),
+        0
+    );
+    snapshot.running = snapshot.latest.clone();
+    for i in 1..10000 {
+        let curve = snapshot.running.as_mut().unwrap();
+        curve.point(
+            run.until + i,
+            if i == 151 {
+                999.
+            } else if i == 170 {
+                -100.
+            } else {
+                10.
+            },
+        );
+        assert!(curve.curve.len() <= 160);
+    }
+    let points = &snapshot.running.as_ref().unwrap().curve;
+    assert!(
+        points.contains(&(run.until + 151, 999.)) && points.contains(&(run.until + 170, -100.))
+    );
+    assert!(points.windows(2).all(|p| p[0].0 < p[1].0));
+    publish(&db, &lease, &snapshot).await?;
+    let current = db
+        .job(&access, &id)
+        .await?
+        .unwrap()
+        .market
+        .unwrap()
+        .preview
+        .unwrap();
+    assert!(current.running.is_some() && current.latest.is_some());
+    sqlx::query("UPDATE jobs SET lease_until=unixepoch()-1 WHERE id=?")
+        .bind(&id)
+        .execute(&db.app)
+        .await?;
+    let next = db.claim().await?.unwrap();
+    assert_ne!(next.attempt, lease.attempt);
+    publish(&db, &lease, &snapshot).await?;
+    assert!(
+        db.job(&access, &id)
+            .await?
+            .unwrap()
+            .market
+            .unwrap()
+            .preview
+            .is_none()
+    );
+    publish(&db, &next, &snapshot).await?;
+    assert!(db.cancel(&access, &id).await?);
+    publish(&db, &next, &snapshot).await?;
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM desk_replay_progress")
+        .fetch_one(&db.app)
+        .await?;
+    assert_eq!(left, 0);
+
+    // The final result has exactly the same tape and balances as a
+    // direct chronological run with no previews or intermediate state.
+    let submitted = db.reserve_research(&access, &run, false).await?;
+    assert!(crate::jobs::once(&db).await?);
+    let final_job = db.job_snapshot(&access, &submitted).await?;
+    let official = db.job(&access, &submitted).await?.unwrap();
+    let archive = db.archive_root(&access.workspace, final_job.data.archive.as_deref())?;
+    let control = backtest::run(
+        &final_job,
+        &archive,
+        &dir.path().join("control"),
+        None,
+        |_, _| Ok(()),
+    )?;
+    assert_eq!(official.summary.as_ref(), Some(&control));
+    assert_eq!((control.start, control.end), (run.from, run.until));
+    assert!(official.market.unwrap().preview.is_none());
+    Ok(())
+}

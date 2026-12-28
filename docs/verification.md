@@ -143,3 +143,17 @@ cargo test --locked --release --lib external_candle_replay -- --ignored --nocapt
 ```
 
 常规离线测试 `independent_clocks_share_calibration_but_not_future_prices` 会验证不同评估频率和撮合方式的组合，并检查缺失补源记录的任务无法生成报告。`overlapping_research_inputs_report_each_substituted_close_once` 检查同一时段不会重复计数。
+
+## Gate 长区间回测
+
+常规测试覆盖分片中断续传、版本冲突、倒序成交、编号跳号、标记价分页、任务租约、预览隔离与整段回测一致性。浏览器测试包含手机和桌面布局、取消任务、重开预览与订单逐笔流。
+
+有网络时，可单独运行以下命令核对 Gate 原始公开档案。它会下载数百 MiB 数据，不需要账户或 API 凭据。仅在对应月份已经超出公开成交接口的 180 天范围后运行。
+
+```sh
+cargo test --locked --lib history::cache::gate::tests -- --ignored --nocapture
+```
+
+- 2025 年 12 月 ETH_USDT 10 秒归档有 267,641 行。与整月成交流核对后应获得 267,840 行。逐根核对原档，验证 198 根确实没有成交的空窗，以及一根实际有交易的缺失 K 线。
+- 核对 2019 年 12 月与 2020 年 1 月之间的编号缺口，以及 2020 年 7 月与 8 月连续编号覆盖的无成交窗口。
+- 校验一次下载后的逐笔查询能直接读到选中时点前后两笔真实交易，不能用补齐的 K 线虚构逐笔成交。

@@ -94,13 +94,44 @@ window.ResearchPrints=(()=>{
       panel.hidden=true;
       parent.classList.remove("viewing-prints");
     }
+    // A Gate archive can take several minutes. Only the last frame
+    // contains verified prints. Stop the read when the order changes.
+    async function read(response,controller,renew){
+      if(!response.headers.get("content-type")?.startsWith("application/x-ndjson"))return response.json();
+      const reader=response.body.getReader(),decoder=new TextDecoder();
+      let buffer="";
+      while(request===controller){
+        const part=await reader.read();
+        if(request!==controller)return;
+        if(part.done)break;
+        renew();
+        buffer+=decoder.decode(part.value,{stream:true});
+        if(buffer.length>2*1024*1024)throw Error("逐笔数据超限");
+        const lines=buffer.split("\n");buffer=lines.pop();
+        for(const line of lines){
+          if(!line.trim())continue;
+          const data=JSON.parse(line);
+          if(!data.pending)return data;
+          const mib=n=>(n/1048576).toFixed(1);
+          message.textContent=!data.total?"等待 Gate 官方成交月档…":
+            (data.received===data.total?"校验":"下载")+" Gate "+data.month+" 月档 · "+
+            mib(data.received)+" / "+mib(data.total)+" MiB";
+        }
+      }
+      throw Error("逐笔归档未完整返回");
+    }
     async function open(order){
       close();
       const {symbol,fill,exchange}=order,ts=Math.floor(fill.ts);
       const platform=QuantDesk.platform(exchange);
       context={...order,offset:order.offset??28800,platform,radius:120};
       const controller=request=new AbortController();
-      const timeout=setTimeout(()=>controller.abort(),22000);
+      let timeout;
+      const renew=()=>{
+        clearTimeout(timeout);
+        timeout=setTimeout(()=>controller.abort(),22000);
+      };
+      renew();
       panel.hidden=false;
       parent.classList.add("viewing-prints");
       orderTitle();
@@ -113,9 +144,10 @@ window.ResearchPrints=(()=>{
       try{
         const query=new URLSearchParams({exchange,symbol,ts:String(ts)});
         const response=await QuantDesk.request("/api/terminal/prints?"+query,{
-          signal:controller.signal,cache:"no-store",credentials:"omit"
+          signal:controller.signal,cache:"no-store",credentials:"omit",
+          headers:{Accept:"application/x-ndjson, application/json"}
         });
-        const data=await response.json();
+        const data=await read(response,controller,renew);
         if(request!==controller)return;
         if(!response.ok||data.exchange!==exchange||data.symbol!==symbol||data.ts!==ts||!Array.isArray(data.rows)){
           throw new Error("Invalid print window");
@@ -124,7 +156,7 @@ window.ResearchPrints=(()=>{
         if(!Number.isInteger(radius)||radius<1||radius>120)throw new Error("Invalid print radius");
         context.radius=radius;
         context.aggregated=data.aggregated??(exchange==="binance");
-        $("print-title").textContent=context.aggregated?"聚合成交":"逐笔成交";
+        $("print-title").textContent=data.archived?"逐笔成交 · 官方月档":context.aggregated?"聚合成交":"逐笔成交";
         const unit=data.unit||(exchange==="gate"||exchange==="okx"?"张":symbol.split("_")[0]);
         $("print-note").textContent=[platform+(context.aggregated?" 聚合成交":" 市场逐笔"),"数量单位 "+unit,"方向为主动买卖，模拟成交仅作时间对照。"].join(" · ");
         message.textContent=data.message||(!data.rows.length?"该时段没有可用的公开成交。":
@@ -132,6 +164,7 @@ window.ResearchPrints=(()=>{
         reset(data.rows);
       }catch{
         if(request===controller)message.textContent="逐笔行情暂不可用，请返回订单后重试。";
+        controller.abort();
       }finally{
         clearTimeout(timeout);
         if(request===controller)request=null;

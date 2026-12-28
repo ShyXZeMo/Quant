@@ -1134,7 +1134,10 @@ window.GateIntraday=(()=>{
       if(browse){
         ahead?.request.abort();ahead=null;
         span=Math.min(span,Math.ceil(feed.expected*1.04));
-        left=panLeft(Math.max(0,count-1)+.5-span/2);
+        // A terminal candle has no future bars to its right. Use the
+        // live chart's small price margin instead of a half-empty view.
+        if(atEnd())follow();
+        else left=panLeft(Math.max(0,count-1)+.5-span/2);
       }else follow();
       if(sameWindow){
         // Moving the cursor in this buffer changes neither indicators nor fills.

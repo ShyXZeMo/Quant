@@ -109,6 +109,7 @@ pub(super) fn mark_bounds(start: i64, end: i64, first: u32, last: u32) -> (i64, 
 }
 
 async fn chart_marks(
+    cache: &Cache,
     inst: &Instrument,
     seconds: u32,
     start: i64,
@@ -118,14 +119,16 @@ async fn chart_marks(
 ) -> Result<Vec<Bar>> {
     if let Some(step) = old_mark_step(&inst.exchange, start, now) {
         let (first, last) = mark_bounds(start, end, step, step);
-        let rows = feed::marks(inst, step, first - i64::from(step), last).await?;
+        let rows = cache
+            .gate_marks(inst, step, first - i64::from(step), last)
+            .await?;
         for span in evidence {
             span.marks = step;
         }
         return Ok(rows);
     }
     let clock = historical::mark_clock(&inst.exchange, seconds, start, end, now);
-    historical::history_marks(inst, seconds, start, end, clock).await
+    historical::history_marks(cache, inst, seconds, start, end, clock).await
 }
 
 pub(super) async fn collect(
@@ -158,7 +161,15 @@ pub(super) async fn collect(
     // Keep the prefix until any partial starting minute has been aggregated.
     // The price and indicator loaders independently stop at their last close.
     let (marks, funding, ()) = tokio::try_join!(
-        chart_marks(&inst, input.seconds, start, end, now, &mut input.evidence),
+        chart_marks(
+            cache,
+            &inst,
+            input.seconds,
+            start,
+            end,
+            now,
+            &mut input.evidence
+        ),
         Box::pin(historical::funding::history(&inst, start, end)),
         feed::Candles::Chart {
             cache,

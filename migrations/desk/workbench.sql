@@ -28,6 +28,20 @@ CREATE TABLE IF NOT EXISTS desk_market_jobs(
     fetched INTEGER NOT NULL DEFAULT 0 CHECK(fetched>=0)
 ) WITHOUT ROWID;
 
+-- A bounded, lease-scoped projection only. No preview is a report, an
+-- input for sizing or a checkpoint. Old attempts cannot be redisplayed.
+CREATE TABLE IF NOT EXISTS desk_replay_progress(
+    job_id TEXT PRIMARY KEY REFERENCES desk_runs(job_id) ON DELETE CASCADE,
+    attempt TEXT NOT NULL,
+    payload TEXT NOT NULL CHECK(json_valid(payload) AND length(payload)<=32768)
+) WITHOUT ROWID;
+CREATE TRIGGER IF NOT EXISTS desk_clear_replay_progress
+AFTER UPDATE OF status,attempt ON jobs
+WHEN NEW.status<>'running' OR OLD.attempt IS NOT NEW.attempt
+BEGIN
+    DELETE FROM desk_replay_progress WHERE job_id=NEW.id;
+END;
+
 -- These are trading destinations, separate from the people who sign in.
 -- Secrets never enter this database. The opaque reference resolves only in
 -- the original data directory and operating-system identity.

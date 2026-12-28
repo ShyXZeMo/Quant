@@ -1,14 +1,26 @@
-//! Resolve short missing Gate candles from a bounded, unsigned trade page.
+//! Resolve short missing Gate candles from official archives or recent prints.
 //! An empty response alone is never proof of an interval without trades.
 use super::quotes;
 use crate::{
     domain::{Bar, Instrument},
     exchange::{
-        public::history::{Page, Window},
+        public::history::{Page, Window, gate},
         venue::Venue,
     },
 };
 use anyhow::{Result, ensure};
+
+pub(super) fn empty(ts: i64, price: f64) -> Bar {
+    Bar {
+        ts,
+        open: price,
+        high: price,
+        low: price,
+        close: price,
+        liquidity_lots: Some(0),
+        ..Default::default()
+    }
+}
 
 fn recover(page: Page, left: Bar, right: Bar, size: f64) -> Option<Vec<Bar>> {
     let start = left.ts;
@@ -33,15 +45,7 @@ fn recover(page: Page, left: Bar, right: Bar, size: f64) -> Option<Vec<Bar>> {
     let mut first = lo;
     let mut prior = left.close;
     for ts in (start + 10..=end).step_by(10) {
-        let mut b = Bar {
-            ts,
-            open: prior,
-            high: prior,
-            low: prior,
-            close: prior,
-            liquidity_lots: Some(0),
-            ..Default::default()
-        };
+        let mut b = empty(ts, prior);
         while first < hi && rows[first].0 < ts * 1000 {
             let (_, price, amount, _) = rows[first];
             if b.liquidity_lots.is_some() {
@@ -71,7 +75,10 @@ pub(in crate::workbench) async fn short_gaps(inst: &Instrument, rows: &mut Vec<B
     let mut failures = 0;
     for pair in rows.windows(2) {
         let span = pair[1].ts - pair[0].ts;
-        if !(20..=230).contains(&span) || span % 10 != 0 {
+        if !(20..=230).contains(&span)
+            || span % 10 != 0
+            || gate::archive_only(pair[0].ts - 10, chrono::Utc::now().timestamp())
+        {
             continue;
         }
         let radius = (span + 10) / 2;

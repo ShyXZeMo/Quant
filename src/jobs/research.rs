@@ -1,6 +1,6 @@
 //! A research request enters the ordinary durable queue before downloading
 //! prices. Its lease covers both phases. A stale attempt cannot publish a job.
-use super::{Lease, MarketProgress};
+use super::{Lease, MarketProgress, preview};
 use crate::{
     backtest,
     config::Job,
@@ -14,10 +14,78 @@ use std::{sync::Mutex, time::Duration};
 use uuid::Uuid;
 
 #[derive(Clone, Default)]
-pub(crate) struct Preparation(std::sync::Arc<Mutex<MarketProgress>>);
+pub(crate) struct Preparation(
+    std::sync::Arc<Mutex<MarketProgress>>,
+    Option<std::sync::Arc<tempfile::TempDir>>,
+);
+tokio::task_local! {static DOWNLOAD: Preparation;}
+
 impl Preparation {
+    pub(super) fn temporary(db: &Store, access: &Access) -> Result<Self> {
+        let root = db.workspace(&access.workspace).join("cache");
+        std::fs::create_dir_all(&root)?;
+        let temp = tempfile::Builder::new()
+            .prefix(".preview-")
+            .tempdir_in(root)?;
+        Ok(Self(Default::default(), Some(std::sync::Arc::new(temp))))
+    }
+    pub(crate) fn scratch(&self) -> Option<&std::path::Path> {
+        self.1.as_ref().map(|dir| dir.path())
+    }
+    pub(super) fn change(&self, update: impl FnOnce(&mut preview::Display)) {
+        update(
+            self.0
+                .lock()
+                .unwrap()
+                .preview
+                .get_or_insert_with(Default::default),
+        )
+    }
+    pub(crate) fn loaded(&self, start: i64) {
+        if self.scratch().is_none() {
+            self.change(|v| v.loaded_from = Some(start.min(v.loaded_from.unwrap_or(start))));
+        }
+    }
+    pub(crate) fn transfer(symbol: &str, month: &str, received: u64, total: u64) {
+        let _ = DOWNLOAD.try_with(|p| {
+            p.change(|v| {
+                v.transfer = (total > 0).then(|| preview::Transfer {
+                    symbol: symbol.to_owned(),
+                    month: month.to_owned(),
+                    received,
+                    total,
+                });
+            })
+        });
+    }
     pub(crate) fn phase(&self, phase: &str) {
-        self.0.lock().unwrap().phase = Some(phase.into());
+        let mut p = self.0.lock().unwrap();
+        p.phase = Some(phase.into());
+        if phase == "writing"
+            && let Some(view) = p.preview.as_mut()
+        {
+            view.activity = None;
+        }
+    }
+    pub(crate) fn activity(&self, label: &'static str, done: u64, total: u64) {
+        self.change(|v| {
+            v.activity = Some(preview::Activity {
+                label: label.into(),
+                done,
+                total,
+            })
+        });
+    }
+    // Calibration scans the same observations counted during the public
+    // download. Report its own progress without changing the market totals.
+    pub(crate) fn scanned(&self, reused: u64, fetched: u64) {
+        let mut p = self.0.lock().unwrap();
+        if let Some(activity) = p.preview.as_mut().and_then(|v| v.activity.as_mut()) {
+            activity.done = (activity.done + reused + fetched).min(activity.total);
+        } else {
+            p.reused += reused;
+            p.fetched += fetched;
+        }
     }
     pub(crate) fn add(&self, reused: u64, fetched: u64) {
         let mut p = self.0.lock().unwrap();
@@ -259,7 +327,7 @@ async fn reserve(
     Ok((id, created))
 }
 
-async fn heartbeat(db: &Store, lease: &Lease, p: MarketProgress) -> Result<bool> {
+pub(super) async fn heartbeat(db: &Store, lease: &Lease, p: MarketProgress) -> Result<bool> {
     let _guard = db.write_guard()?;
     let mut tx = db.app.begin_with("BEGIN IMMEDIATE").await?;
     let renewed = sqlx::query(
@@ -275,11 +343,18 @@ async fn heartbeat(db: &Store, lease: &Lease, p: MarketProgress) -> Result<bool>
     }
     sqlx::query("UPDATE desk_market_jobs SET phase=?,reused=?,fetched=? WHERE job_id=? AND phase IS NOT NULL")
         .bind(p.phase).bind(p.reused as i64).bind(p.fetched as i64).bind(&lease.id).execute(&mut *tx).await?;
+    if let Some(view) = p.preview {
+        preview::save(&mut tx, lease, &view).await?;
+    }
     tx.commit().await?;
     Ok(true)
 }
 
-pub(super) async fn materialize(db: &Store, lease: &Lease) -> Result<Option<Job>> {
+pub(super) async fn materialize(
+    db: &Store,
+    lease: &Lease,
+    progress: Preparation,
+) -> Result<Option<Job>> {
     let raw:Option<String>=sqlx::query_scalar("SELECT d.metadata FROM desk_market_jobs m
         JOIN desk_runs d ON d.job_id=m.job_id WHERE d.workspace=? AND m.job_id=? AND m.phase IS NOT NULL")
         .bind(&lease.workspace).bind(&lease.id).fetch_optional(&db.app).await?;
@@ -293,9 +368,9 @@ pub(super) async fn materialize(db: &Store, lease: &Lease) -> Result<Option<Job>
         workspace: lease.workspace.clone(),
         role: "editor".into(),
     };
-    let progress = Preparation::default();
     progress.phase("checking");
     let prepare = async {
+        Box::pin(preview::prepare(db, &access, lease, &run, &progress)).await?;
         let (job, tape_hash) = if run.trade_archive().is_some() {
             let basis = run.research_basis(db, &access, &run.compile()?.0).await?;
             let (store, ws, snapshot, tracker) = (
@@ -374,7 +449,7 @@ pub(super) async fn materialize(db: &Store, lease: &Lease) -> Result<Option<Job>
     };
     // The queued task owns the whole preparation pipeline. Keep the
     // lease loop small even on workers with a default Windows stack.
-    let mut prepare = Box::pin(prepare);
+    let mut prepare = Box::pin(DOWNLOAD.scope(progress.clone(), prepare));
     let mut timer = tokio::time::interval(Duration::from_secs(1));
     let (job, stage, sha, total, tape_hash) = loop {
         tokio::select! {
@@ -396,6 +471,9 @@ pub(super) async fn materialize(db: &Store, lease: &Lease) -> Result<Option<Job>
         .bind(total as i64).bind(&sha).bind(&lease.id).bind(&lease.workspace).bind(&lease.attempt)
         .bind(&lease.snapshot_sha256).execute(&mut *tx).await?;
     ensure!(changed.rows_affected() == 1, "行情准备已撤销或租约失效");
+    if let Some(view) = &p.preview {
+        preview::save(&mut tx, lease, view).await?;
+    }
     sqlx::query("UPDATE desk_market_jobs SET phase=NULL,reused=?,fetched=? WHERE job_id=?")
         .bind(p.reused as i64)
         .bind(p.fetched as i64)

@@ -80,7 +80,22 @@ pub fn run(
     archives: &Path,
     output: &Path,
     resume: Option<&Path>,
+    progress: impl FnMut(u64, u64) -> Result<()>,
+) -> Result<Summary> {
+    run_observed(job, archives, output, resume, progress, &mut |_, _| {})
+}
+
+// A read-only projection of state after settlement. It cannot feed data,
+// make decisions, change clocks, or publish a partial checkpoint.
+pub(crate) type Observe<'a> = dyn FnMut(&crate::engine::Equity, &crate::engine::Stats) + 'a;
+
+pub(crate) fn run_observed(
+    job: &Job,
+    archives: &Path,
+    output: &Path,
+    resume: Option<&Path>,
     mut progress: impl FnMut(u64, u64) -> Result<()>,
+    observe: &mut Observe<'_>,
 ) -> Result<Summary> {
     if job.data.ordered.is_some() {
         ensure!(resume.is_none(), "固定逐笔归档使用自己的回放区间");
@@ -89,11 +104,12 @@ pub fn run(
     if job.strategy.calibrated.is_some() {
         ensure!(resume.is_none(), "固定校准归档不支持增量续算");
         calibrated::validate(job)?;
-        return calibrated::run(
+        return calibrated::run_observed(
             job,
             &archives.join(job.data.archive.as_ref().unwrap()),
             output,
             progress,
+            observe,
         );
     }
     let plan = job.compile()?;
@@ -135,6 +151,9 @@ pub fn run(
         }
         let step = replay_step(&mut engine, job, &plan, bar)?;
         settlements.observe(bar.visible(), &engine.account.stats);
+        if n.is_multiple_of(128) || n == total || !step.fills.is_empty() {
+            observe(&step.point, &engine.account.stats);
+        }
         details.push(n, step)?;
     }
     ensure!(engine.samples == total, "输入条数与清单不符");

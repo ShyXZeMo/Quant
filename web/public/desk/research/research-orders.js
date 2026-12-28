@@ -490,13 +490,10 @@ const researchOrders=(()=>{
           if(!extending)engine.latest({symbol,exchange:period.exchange,interval:chart?.interval||"5m"});
           return;
         }
-        // Land on the first execution for immediate inspection. Home still
-        // refers to the actual beginning, including any quiet days before it.
-        const first=rows.find(row=>row.ts>=period.start&&row.ts<period.end);
-        const entry=first?target(first,symbol,chart,period):
-          {symbol,exchange:period.exchange,interval:chart?.interval||"5m",ts:period.start};
-        if(first)pending={index:first.index,entry,fromList:false};
-        engine.open({...entry,startPeriod:true,browse:true});
+        // Open at the most recent closed edge. The order list can still
+        // jump to any earlier execution, and Home retains the full range.
+        engine.open({symbol,exchange:period.exchange,interval:chart?.interval||"5m",
+          ts:period.end-1,until:period.end,startPeriod:true,browse:true});
         return;
       }
       if(!align||!rows.length||chart?.status==="closed")return;

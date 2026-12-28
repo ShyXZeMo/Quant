@@ -284,11 +284,27 @@ pub(super) async fn prints(
     Extension(a): Extension<Access>,
     h: HeaderMap,
     Query(q): Query<Request>,
-) -> Api<Json<Value>> {
+) -> Api<axum::response::Response> {
+    use axum::response::IntoResponse;
     let tape = source(&db, &a, &h)?;
     let ts = q.ts.context("缺少逐笔时间")?;
     let venue = tape.venue(q.exchange.as_deref())?;
     let symbol = q.symbol(&tape);
+    if matches!(tape, Source::Public)
+        && venue == "gate"
+        && crate::exchange::public::history::gate::archive_only(ts.saturating_sub(120), now())
+        && h.get("accept")
+            .and_then(|s| s.to_str().ok())
+            .is_some_and(|s| s.split(',').any(|v| v.trim() == "application/x-ndjson"))
+    {
+        crate::exchange::public::history::Window::new(
+            crate::exchange::venue::Venue::Gate,
+            symbol,
+            ts,
+            120,
+        )?;
+        return Ok(archived_prints(db, a, symbol.to_owned(), ts));
+    }
     let data = if matches!(tape, Source::Public) {
         tokio::time::timeout(
             std::time::Duration::from_secs(18),
@@ -306,7 +322,51 @@ pub(super) async fn prints(
     } else {
         json!({"symbol":symbol,"exchange":venue,"ts":ts,"rows":[],"complete":false,"message":"该行情源只有 K 线，未记录交易所逐笔成交。"})
     };
-    Ok(Json(data))
+    Ok(Json(data).into_response())
+}
+
+// Only the inspector opts into a long read. An ordinary JSON request
+// stays bounded. Disconnecting drops the transfer future and the next
+// request can resume the verified byte prefix.
+fn archived_prints(db: Store, access: Access, symbol: String, ts: i64) -> axum::response::Response {
+    use axum::{body::Body, response::IntoResponse};
+    let (progress, updates) = tokio::sync::watch::channel(json!({"pending":true}));
+    let work = Box::pin(async move {
+        let result =
+            quotes::archived_prints(&db, &access, &symbol, ts, |month, received, total| {
+                progress.send_replace(
+                    json!({"pending":true,"month":month,"received":received,"total":total}),
+                );
+            })
+            .await;
+        result.unwrap_or_else(|_| {
+            json!({"exchange":"gate","archived":true,"symbol":symbol,"ts":ts,
+            "rows":[],"complete":false,"message":"Gate 官方成交月档暂时无法完整核验，请稍后重试。"})
+        })
+    });
+    let stream = futures_util::stream::unfold(
+        (Some(work), updates),
+        |(work, updates)| async move {
+            let mut work = work?;
+            let (line, next) = tokio::select! {
+                result=&mut work=>(result,None),
+                _=tokio::time::sleep(std::time::Duration::from_secs(1))=>(updates.borrow().clone(),Some(work)),
+            };
+            Some((
+                Ok::<_, std::convert::Infallible>(format!("{line}\n")),
+                (next, updates),
+            ))
+        },
+    );
+    (
+        [
+            ("content-type", "application/x-ndjson"),
+            ("x-accel-buffering", "no"),
+            ("cache-control", "no-store"),
+        ],
+        Body::from_stream(stream),
+    )
+        .into_response()
 }
 
 async fn market(tape: &Source, q: &Request) -> Result<Value> {

@@ -1,5 +1,6 @@
 //! Durable dispatch; CPU-bound work runs on a blocking pool outside HTTP handlers.
 mod history;
+mod preview;
 mod queue;
 mod research;
 mod submit;
@@ -51,7 +52,8 @@ impl Store {
 }
 
 async fn execute(store: &Store, lease: &Lease) -> Result<Summary> {
-    let job = match research::materialize(store, lease).await? {
+    let report = Preparation::default();
+    let job = match research::materialize(store, lease, report.clone()).await? {
         Some(job) => job,
         None => load_snapshot(lease.path(store), lease.snapshot_sha256.clone()).await?,
     };
@@ -78,6 +80,7 @@ async fn execute(store: &Store, lease: &Lease) -> Result<Summary> {
 
     let export = crate::workbench::follow::export::get(store, lease).await?;
     let progress = Arc::new(AtomicU64::new(0));
+    let monitor = report.clone();
     let running = Arc::new(AtomicBool::new(true));
     let (keep, done) = (running.clone(), progress.clone());
     let mut engine = tokio::task::spawn_blocking(move || {
@@ -89,7 +92,27 @@ async fn execute(store: &Store, lease: &Lease) -> Result<Summary> {
         if let Some(pinned) = export {
             pinned.publish(&job, &output, tick)
         } else {
-            backtest::run(&job, &root, &output, prior.as_deref(), |n, _| tick(n))
+            let mut view = preview::Snapshot::new(&job);
+            let mut last = None;
+            backtest::run_observed(
+                &job,
+                &root,
+                &output,
+                prior.as_deref(),
+                |n, _| tick(n),
+                &mut |point, stats| {
+                    if job.data.trade_from.is_none_or(|start| point.ts <= start) {
+                        return;
+                    }
+                    view.observe(point, stats);
+                    if last.is_none_or(|at: std::time::Instant| {
+                        at.elapsed() >= Duration::from_millis(400)
+                    }) {
+                        monitor.change(|v| v.running = Some(view.clone()));
+                        last = Some(std::time::Instant::now());
+                    }
+                },
+            )
         }
     });
     let mut timer = interval(Duration::from_secs(1));
@@ -98,7 +121,13 @@ async fn execute(store: &Store, lease: &Lease) -> Result<Summary> {
             result=&mut engine=>return result?,
             _=timer.tick()=>{
                 match store.renew(lease,progress.load(Ordering::Relaxed)).await {
-                    Ok(true)=>{},
+                    Ok(true)=>{
+                        if let Some(view)=report.snapshot().preview
+                            && let Err(e)=preview::publish(store,lease,&view).await
+                        {
+                            eprintln!("暂时无法更新回测预览 {e}");
+                        }
+                    },
                     Ok(false)=>{
                         running.store(false,Ordering::Release);
                         let _=engine.await;

@@ -14,6 +14,8 @@ pub struct MarketProgress {
     pub phase: Option<String>,
     pub reused: u64,
     pub fetched: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) preview: Option<super::preview::Display>,
 }
 
 #[derive(Debug, FromRow, Serialize, Deserialize)]
@@ -56,7 +58,9 @@ impl Lease {
 }
 
 const FIELDS: &str = "id,name,status,source_revision,batch,parameters,created,started,finished,done,total,error,summary,
-    (SELECT json_object('phase',m.phase,'reused',m.reused,'fetched',m.fetched)
+    (SELECT json_object('phase',m.phase,'reused',m.reused,'fetched',m.fetched,
+      'preview',json((SELECT payload FROM desk_replay_progress p WHERE p.job_id=m.job_id
+          AND p.attempt=jobs.attempt AND jobs.status='running' AND jobs.lease_until>unixepoch())))
       FROM desk_market_jobs m WHERE m.job_id=jobs.id) AS market";
 
 impl Store {

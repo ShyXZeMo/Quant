@@ -19,6 +19,7 @@ use std::{
 };
 
 mod archives;
+pub(crate) mod gate_parts;
 mod throttle;
 pub(crate) use archives::{archive_length, gate_archive};
 pub(crate) use throttle::Throttled;

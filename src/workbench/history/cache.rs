@@ -3,7 +3,9 @@
 //! verified Parquet snapshot before the engine can see any prices.
 pub(super) mod daily;
 mod deals;
+mod gate;
 pub(in crate::workbench) mod interest;
+mod marks;
 mod observations;
 pub(super) use observations::verified_prints;
 mod published;
@@ -32,7 +34,7 @@ enum Series {
 // Bound the rewrite on each close to at most 360 bars, even on the 10 s feed.
 const HOUR: i64 = 3600;
 #[derive(Clone)]
-pub(crate) struct Cache(SqlitePool);
+pub(crate) struct Cache(SqlitePool, std::path::PathBuf);
 
 #[derive(Default, Clone, Serialize, Deserialize)]
 struct Block {
@@ -217,7 +219,7 @@ impl Cache {
         )
         .execute(&db)
         .await?;
-        Ok(Self(db))
+        Ok(Self(db, path.with_file_name("gate-months")))
     }
 
     // Basis strategies need two synchronized hourly spot closes. These are
@@ -480,7 +482,7 @@ impl Cache {
                 spot,
                 start..end,
                 chrono::Utc::now().timestamp(),
-                |from, to| super::gate_file(inst, step, from, to, true, spot),
+                |from, to| super::research::published_gate(self, inst, step, from, to, spot),
             )
             .await?;
             self.save(&key, inst, step, &native, &[]).await?;

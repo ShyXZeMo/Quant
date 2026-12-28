@@ -15,6 +15,8 @@ function showReport(tab){
   }
 }
 function jobPhase(job){
+  const preview=ResearchProgress.title(job);
+  if(preview)return preview;
   if(job.profile?.projection){
     if(job.market?.phase==="loading"){
       const {reused,fetched}=job.market;
@@ -29,23 +31,6 @@ function jobPhase(job){
 function marketSummary(job){
   const {reused=0,fetched=0}=job.market||{};
   return "复用 "+number(reused,0)+" 根 · "+(job.source==="sample"?"生成 ":"新增 ")+number(fetched,0)+" 根";
-}
-function progressPanel(job){
-  const section=node("section",undefined,"bt-background"),phase=job.market?.phase;
-  const waiting=phase==="waiting"||phase==="checking",total=job.total_bars;
-  const count=phase?job.market.reused+job.market.fetched:job.completed_bars;
-  const title=node("header"),bar=node("progress"),detail=node("div");
-  const elapsed=Math.max(0,Math.floor(Date.now()/1000-job.created_at));
-  title.append(node("strong",jobPhase(job)),node("span",job.symbol+" · "+Math.floor(elapsed/60)+" 分 "+elapsed%60+" 秒"));
-  bar.setAttribute("aria-label",jobPhase(job));
-  if(!waiting&&total>0&&Number.isFinite(count)){
-    bar.max=total;bar.value=Math.min(total,count);
-  }
-  detail.append(node("span",phase?(waiting?"等待后台处理":marketSummary(job)):job.progress));
-  const link=node("a","回测记录 ↗","text-link");
-  link.href="#records";detail.append(link);
-  section.append(title,bar,detail,node("small","任务已保存，关闭页面后仍会继续。"));
-  return section;
 }
 function renderJob(job){
   const entering=state.job?.id!==job.id;
@@ -80,7 +65,7 @@ function renderJob(job){
     }
   }
   else if(active(job)){
-    $("result").replaceChildren(progressPanel(job));
+    $("result").replaceChildren(ResearchProgress.render(job));
   }else{
     $("result").replaceChildren(node("p",displayNote(job.error||titles[job.status]||"报告暂不可用。"),"form-note"));
     if(calibrated(job.profile))$("result").prepend(node("h3",job.profile.name+" · "+job.symbol));
@@ -189,7 +174,7 @@ async function poll(id,selection){
     if([400,401,403,404].includes(error.status)){$("status").textContent="无法读取";$("result").textContent=error.message;return;}
     $("status").textContent="读取报告失败 · "+error.message+"，正在重试";
   }
-  if(selection===state.selection)state.timer=setTimeout(()=>poll(id,selection),2000);
+  if(selection===state.selection)state.timer=setTimeout(()=>poll(id,selection),document.hidden?5000:1000);
 }
 function view(id,job=null,automatic=false){
   if(!automatic)state.toolbar?.openJob(id);

@@ -33,7 +33,11 @@ impl Source {
             progress,
             cache,
         } = input;
-        let root = db.workspace(&access.workspace).join("inputs");
+        let root = progress
+            .scratch()
+            .map(|dir| dir.to_owned())
+            .unwrap_or_else(|| db.workspace(&access.workspace))
+            .join("inputs");
         let store = db.clone();
         let instrument = inst.clone();
         let archive = if let Source::File {
@@ -64,6 +68,23 @@ impl Source {
         let mut writer =
             spawn_blocking(move || archive::Writer::new(&root, &instrument, step)).await??;
         let mut cursor = start;
+        // Parquet must be written in increasing time order. Stage the newer
+        // months in the existing, resumable hour cache before writing the
+        // oldest part. Never count or attribute the cached second read twice.
+        let first_end = if let (Source::Public, Some(cache)) = (&self, cache) {
+            let first_end = history::next_month(start)?.min(end);
+            let mut at = end;
+            while at > first_end {
+                let from = history::month_start(at - 1)?.max(first_end);
+                let (data, hits) = cache.bars(inst, step, from, at, &mut vec![]).await?;
+                progress.add(hits, data.len() as u64 - hits);
+                progress.loaded(from);
+                at = from;
+            }
+            first_end
+        } else {
+            end
+        };
         let mut replacements: Vec<_> = archive
             .iter()
             .flat_map(|m| m.replacements.iter())
@@ -112,7 +133,12 @@ impl Source {
                 Ok(writer)
             })
             .await??;
-            progress.add(reused, count - reused);
+            if cursor < first_end {
+                progress.add(reused, count - reused);
+                if matches!(self, Source::Public) {
+                    progress.loaded(cursor);
+                }
+            }
             cursor = until;
         }
         spawn_blocking(move || {

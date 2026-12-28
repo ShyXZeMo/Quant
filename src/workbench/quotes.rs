@@ -473,6 +473,19 @@ async fn pages(feed: Feed, interval: u32, start: i64, end: i64, mode: Read) -> R
     Ok(output)
 }
 
+pub(crate) async fn archived_prints(
+    db: &crate::storage::Store,
+    access: &crate::workspace::Access,
+    symbol: &str,
+    ts: i64,
+    progress: impl FnMut(&str, u64, u64) + Send,
+) -> Result<Value> {
+    super::history::cache::Cache::open(db, access)
+        .await?
+        .gate_details(symbol, ts, progress)
+        .await
+}
+
 /// The exchange may cap a dense page at its oldest or newest trades.
 /// Recenter on the selected execution instead of presenting an unrelated
 /// end of a truncated page as the full four-minute interval.
@@ -486,6 +499,14 @@ pub async fn prints(exchange: &str, symbol: &str, ts: i64) -> Result<Value> {
         _ => symbol.strip_suffix("_USDT").context("逐笔合约无效")?,
     };
     let mut radius = 120;
+    ensure!(
+        venue != Venue::Gate
+            || !crate::exchange::public::history::gate::archive_only(
+                ts.saturating_sub(radius),
+                now
+            ),
+        "超过 Gate 逐笔查询时限，请使用历史归档"
+    );
     let mut wider = None;
     let (radius, page) = loop {
         let query = Window::new(venue, symbol, ts, radius)?;

@@ -37,7 +37,13 @@ fn view(row: JobRow, meta: &Research) -> Value {
     };
     let active = matches!(status, "queued" | "running");
     let phase = row.market.as_ref().and_then(|p| p.phase.as_deref());
-    let progress = if active && phase.is_some() {
+    let detail = row
+        .market
+        .as_ref()
+        .and_then(|p| p.preview.as_ref()?.message());
+    let progress = if active && let Some(message) = detail {
+        message
+    } else if active && phase.is_some() {
         match phase {
             Some("waiting") => "等待准备行情".into(),
             Some("checking") => "核对已有行情".into(),
