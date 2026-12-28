@@ -187,6 +187,7 @@ function renderDeleteControl(){
   txt("profile-delete-reason",reason);$("profile-delete-reason").hidden=!reason;
 }
 function formControls(){
+  window.QuantDaily?.sync();
   if(QuantCalibration.is(state.draft))return QuantCalibration.sync();
   renderSizingControls();
   refreshPerformance();

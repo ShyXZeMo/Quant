@@ -1,4 +1,4 @@
-import { expect, test, type FileChooser, type Page } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { resolve, join } from 'node:path'
@@ -64,7 +64,7 @@ export async function connect(page: Page) {
       return get.call(this, key) ?? (key.startsWith('qx.tape.') ? 'sample' : null)
     }
   })
-  await page.goto(base + '/#tools/templates')
+  await page.goto(base + '/#strategies')
   const form = page.locator('#workspace-user-form')
   await page
     .locator('#workspace-user-form:visible,#workspace-user-open:visible')
@@ -77,15 +77,48 @@ export async function connect(page: Page) {
     await page.locator('#workspace-user-submit').click()
   }
   await expect(page.locator('#workspace-user-dialog')).toBeHidden()
-  await expect(page.locator('qx-utilities .tool-tabs')).toBeVisible()
+  await expect(page.locator('#profile-list [data-profile-id]').first()).toBeAttached()
   expect(page.url()).not.toContain('access=')
 }
-// The template and batch views each own a hidden JSON input. Follow the
-// visible button so a hash transition cannot upload to the outgoing view.
-export async function importJobSnapshot(page: Page, file: Parameters<FileChooser['setFiles']>[0]) {
-  const button = page.locator('qx-utilities').getByRole('button', { name: '导入任务快照', exact: true })
-  const [picker] = await Promise.all([page.waitForEvent('filechooser'), button.click()])
-  await picker.setFiles(file)
+export async function sampleReport(page: Page) {
+  const catalog = await (await page.request.get(base + '/api/desk/profiles')).json()
+  const body = {
+    revision: catalog.revision,
+    strategy_id: 'A3-1',
+    exchange: 'gate',
+    symbol: 'ETH_USDT',
+    start: '2026-12-15T14:58',
+    end: '2026-12-22T14:58',
+    sample_seconds: 10,
+  }
+  const r = await page.request.post(base + '/api/desk/backtest', {
+    headers: { ...headers, 'X-Quant-Tape': 'sample' },
+    data: body,
+  })
+  expect(r.ok(), await r.text()).toBeTruthy()
+  const { id } = await r.json()
+  await expect
+    .poll(
+      async () => (await (await page.request.get(base + '/api/desk/job/status?id=' + id)).json()).status,
+      { timeout: 30000 },
+    )
+    .toBe('done')
+  return id as string
+}
+export async function submitJob(page: Page, job: unknown) {
+  const result = await page.request.post(base + '/api/jobs', { headers, data: { job } })
+  expect(result.ok(), await result.text()).toBeTruthy()
+  const { id } = await result.json()
+  await expect
+    .poll(async () => (await (await page.request.get(base + '/api/jobs/' + id)).json()).status, {
+      timeout: 30000,
+    })
+    .toBe('completed')
+  return id as string
+}
+export function marketCache(workspace: string) {
+  if (!/^[A-Za-z0-9_-]+$/.test(workspace)) throw Error('Invalid workspace')
+  return join(root, 'workspaces', workspace, 'cache', 'market-v1.sqlite3')
 }
 export async function shot(page: Page, name: string) {
   if (process.env.QX_SHOTS) {

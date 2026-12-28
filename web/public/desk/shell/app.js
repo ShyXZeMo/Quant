@@ -37,7 +37,7 @@ const rules = {breakout:"区间突破", pullback:"趋势回调", off:"暂停开�
 const biases = {bullish:"偏多", bearish:"偏空", risk:"风险", neutral:"中性"};
 const reasons = {insufficient_net_edge:"扣除成本后优势不足", probability_filter:"获利概率低于门槛", insufficient_samples:"校准样本不足", missing_history:"历史数据预热", no_volume_breakout:"等待放量突破", trend_filter:"趋势条件未满足", event_blackout:"事件风险暂停", btc_shock:"BTC 异常波动", atr_limit:"波动超出阈值", illiquid_book:"盘口流动性偏低", opposing_flow:"主动成交流反向", breakout:"放量突破", signal_expired:"信号已过期", invalid_market_data:"行情输入异常", no_pullback:"等待回调确认", no_range_reentry:"等待区间回归", profile_disabled:"该状态规则已关闭"};
 Object.assign(reasons,{pullback:"趋势回调确认",no_volume_pullback:"等待回调与成交量确认",direction_disabled:"该方向暂停开仓",no_band_reentry:"等待价格回到区间",mean_reversion:"区间回归",custom:"自定义条件全部满足",custom_direction_conflict:"多空条件同时命中，跳过",custom_conditions_unmet:"自定义条件尚未全部满足",event_bias_conflict:"事件倾向与交易方向冲突"});
-const viewTitles = {overview:"交易总览",run:"交易运行", strategies:"策略工作台", backtest:"回测研究", events:"事件情报", utilities:"账号设置"};
+const viewTitles = {overview:"交易总览",run:"交易运行", strategies:"策略工作台", backtest:"回测研究", events:"事件情报", settings:"账号设置"};
 const state = {csrf:null, readOnly:true, account:null, accountSource:"none", lanClient:false, lanShare:null,
   user:null, userAuth:false, access:{}, gateModes:[], accounts:[], accountId:null, exchange:"gate", accountName:"", authTab:"login",recoveringLegacy:false,returnToResearch:false,
   ownLoginForm:false, runner:null, taskList:null, taskId:null, profiles:null, draft:null, isNew:false, dirty:false,
@@ -140,21 +140,28 @@ function view() {
     if(state.researchPortal){location.replace(state.researchPortal+"/"+location.hash);return;}
     history.replaceState(null,"",location.pathname+location.search+"#backtest");
   }
+  if(location.hash.startsWith("#tools/")){
+    // Old report bookmarks now open the regular backtest history.
+    if(/^#tools\/(jobs|reports)$/.test(location.hash)&&state.researchPortal){
+      location.replace(state.researchPortal+"/#records");return;
+    }
+    const next=location.hash==="#tools/ledger"?"run":"strategies";
+    history.replaceState(null,"",location.pathname+location.search+"#"+next);
+  }
   const target = location.hash.slice(1);
   if(target==="backtest"&&state.researchPortal){location.replace(state.researchPortal+"/");return;}
-  const utility=target==="settings"||target.startsWith("tools/");
-  const chosen=utility?"utilities":target!=="utilities"&&Object.hasOwn(viewTitles,target)?target:"overview";
+  const chosen=Object.hasOwn(viewTitles,target)?target:"overview";
   document.body.classList.toggle("run-workspace",chosen==="run");
   for (const key of Object.keys(viewTitles)) $("view-"+key).hidden = key !== chosen;
   for (const nav of all("[data-view]")) {
     if (nav.dataset.view === chosen) nav.setAttribute("aria-current","page");
     else nav.removeAttribute("aria-current");
   }
-  const title=utility&&target!=="settings"?"研究工具":viewTitles[chosen];
-  $("refresh").title=target.startsWith("tools/")?"刷新工作区":"刷新行情";
+  const title=viewTitles[chosen];
+  $("refresh").title="刷新行情";
   $("refresh").setAttribute("aria-label",$("refresh").title);
-  const panel=$("utility-panel");
-  panel.dataset.workspace=utility&&state.user?QuantDesk.workspace():"";
+  const panel=$("settings-panel");
+  panel.dataset.workspace=chosen==="settings"&&state.user?QuantDesk.workspace():"";
   document.dispatchEvent(new Event("qx:panel"));
   txt("page-title", title);
   document.title = title + " · QuantXZeMo";
@@ -200,6 +207,16 @@ function resolveWorkspaceEntry(){
     else if(!state.profileBusy){
       const item=libraryProfiles(state.profiles).find(p=>p.id===requested[1]);
       if(item&&confirmSwitch())editProfile(item);
+      else if(!item){
+        // A profile created in another tab may not be in our catalog yet.
+        const current=state.draft.id,workspace=QuantDesk.workspace();
+        fetchProfiles().then(()=>{
+          if(location.hash!=="#strategies"||state.profileBusy||workspace!==QuantDesk.workspace()||state.draft?.id!==current)return;
+          const saved=getLibraryProfile(requested[1]);
+          if(saved){if(confirmSwitch())editProfile(saved);}
+          else txt("library-feedback","当前工作区未找到该策略，请核对登录账号。");
+        }).catch(error=>txt("library-feedback",error.message));
+      }
     }
     return null;
   }

@@ -127,6 +127,8 @@
 
 ### 行情与执行设置
 
+币安 BTC、ETH 的单次历史回测在符合[币安日档条件](workbench.md#币安历史回测)时返回 `source: "binance-daily"`。使用 `X-Quant-Tape: public`，向 `POST /api/desk/backtest` 提交 `require_daily: true` 可限定只用日档。这时必须提供已保存的 `strategy_id`、当前 `revision`、固定 UTC 时间 `start` 和 `end`，选择 `exchange: "binance"`，采样为 60 或 300 秒。不支持动态区间、自动回测或从日档报告启动账户。条件不符时直接拒绝，不切换行情源。
+
 直接运行和历史研究都接收 `sample_seconds`（1、5、10、30、60、300）及 `runtime`。以下字段可放在回测或直接运行请求内。
 
 ```json
@@ -165,6 +167,10 @@
 ```
 
 等 `/runner/prepare` 返回的每个 job_id 对应的回测完成，核对逐户参数。调用 `/runner/batch` 时，targets 每项只保留 account_id、revision、该户的 job_id 和 `"follow":false`。返回的 id 是任务编号，generation 是当前启动代次。用这两项定位和停止任务。可直接在[运行页](workbench.md)完成同一流程。
+
+### 单次入场的独立复核
+
+对当前工作区已完成的币安 1 分钟日档报告调用 `GET /api/desk/job/entry-review`，传入 `id`、已保存的轨道因子 `factor`、每次名义额 `notional`、入场与止损的整数滑点跳数 `slip_ticks` 和止盈费率（基点）`target_fee_bps`。响应包含归档标识、费用、价格步长和每次实际入场的模拟结果。最多 4,096 次入场。核算不改变原有报告或配置。详见[逐笔复核](workbench.md#逐笔复核)。
 
 ## 原生任务请求示例
 

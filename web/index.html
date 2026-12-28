@@ -14,6 +14,7 @@
     <script type="module" src="/src/main.ts"></script>
     <script defer src="/desk/session-sync.js"></script>
     <script defer src="/desk/session.js"></script>
+    <script defer src="/desk/entry-review.js"></script>
     <script defer src="/desk/user-menu.js"></script>
     <script defer src="/desk/agent-remote.js"></script>
     <script defer src="/desk/agent.js"></script>
@@ -56,6 +57,7 @@
     <script defer src="/desk/studio/preview.js"></script>
     <script defer src="/desk/studio/script.js"></script>
     <script defer src="/desk/studio/transfer.js"></script>
+    <script defer src="/desk/studio/daily.js"></script>
     <script defer src="/desk/studio/history.js"></script>
     <script defer src="/desk/shell/startup.js"></script>
     <script defer src="/desk/shell/events.js"></script>
@@ -406,6 +408,68 @@
         <button type="button" class="button primary" id="batch-position-accept">修改并启动</button>
       </div>
     </dialog>
+    <dialog
+      id="remove-strategy"
+      aria-labelledby="remove-strategy-title"
+      aria-describedby="remove-strategy-detail"
+    >
+      <h2 id="remove-strategy-title">从策略库删除策略？</h2>
+      <p id="remove-strategy-detail"></p>
+      <p>删除后，已有的回测记录仍会保留。</p>
+      <div class="mode-actions">
+        <button type="button" class="button" id="remove-strategy-cancel" autofocus>取消</button>
+        <button type="button" class="button" id="remove-strategy-accept">确认删除策略</button>
+      </div>
+    </dialog>
+    <dialog id="daily-dialog" aria-labelledby="daily-title">
+      <form id="daily-form">
+        <div class="dialog-head">
+          <h2 id="daily-title">币安历史回测</h2>
+          <button class="text-link" id="daily-close" type="button">关闭</button>
+        </div>
+        <p id="daily-strategy"></p>
+        <div class="daily-fields">
+          <label>
+            开始时间（北京时间）
+            <input type="datetime-local" id="daily-start" required />
+          </label>
+          <label>
+            结束时间（北京时间）
+            <input type="datetime-local" id="daily-end" required />
+          </label>
+          <label>
+            期初权益（USDT）
+            <input
+              type="number"
+              min="0.00000001"
+              max="1000000000000"
+              step="any"
+              id="daily-capital"
+              required
+            />
+          </label>
+          <label>
+            采样周期
+            <select id="daily-sample">
+              <option value="300">5 分钟</option>
+              <option value="60">1 分钟</option>
+            </select>
+          </label>
+        </div>
+        <p class="form-note" id="daily-source"></p>
+        <p class="form-note" id="daily-costs"></p>
+        <p class="form-note">
+          仅回测已保存版本，按收盘判断，使用下一根 K
+          线开盘价模拟成交。未计历史资金费和数据发布延迟。不会开启自动跟踪或交易。
+        </p>
+        <div class="qx-actions">
+          <button id="daily-submit" class="button primary" type="submit">开始回测</button>
+          <button id="daily-review" class="button secondary" type="button" hidden>逐笔复核</button>
+          <a id="daily-report" class="text-link" hidden>查看任务和报告 ↗</a>
+        </div>
+        <p class="form-note" id="daily-status" role="status" aria-live="polite"></p>
+      </form>
+    </dialog>
     <dialog id="qx-sources" aria-labelledby="qx-sources-title">
       <div class="dialog-head">
         <h2 id="qx-sources-title">行情与工作区</h2>
@@ -423,14 +487,51 @@
       <p id="qx-source-info" class="form-note" role="status"></p>
       <div class="qx-actions">
         <button type="button" class="button primary" id="qx-source-confirm">切换行情</button>
-        <a class="button secondary" href="#tools/market">导入行情</a>
+        <button
+          type="button"
+          class="button secondary"
+          id="qx-import-toggle"
+          aria-expanded="false"
+          aria-controls="qx-import"
+        >
+          导入行情
+        </button>
       </div>
-      <div class="qx-actions qx-tools">
-        <a class="text-link" href="#tools/jobs">批量回测</a>
-        <a class="text-link" href="#tools/reports">报告与开仓依据</a>
-        <a class="text-link" href="#tools/ledger">模拟账本</a>
-        <a class="text-link" href="#tools/templates">任务模板</a>
-      </div>
+      <form id="qx-import" class="qx-import" hidden>
+        <label>
+          交易所
+          <input name="exchange" value="custom" required maxlength="32" />
+        </label>
+        <label>
+          合约
+          <input name="symbol" value="BTC_USDT" required maxlength="40" />
+        </label>
+        <label>
+          周期（秒）
+          <input name="interval_secs" type="number" min="1" step="1" value="300" required />
+        </label>
+        <label>
+          价格步长
+          <input name="tick_size" type="number" min="0.000000000001" step="any" value="0.1" required />
+        </label>
+        <label>
+          数量步长
+          <input name="lot_size" type="number" min="0.000000000001" step="any" value="0.001" required />
+        </label>
+        <label>
+          合约面值
+          <input name="contract_size" type="number" min="0.000000000001" step="any" value="1" required />
+        </label>
+        <label class="qx-file">
+          K 线文件（CSV 或 JSON，最多 12 MB）
+          <input type="file" name="file" accept=".csv,.json" required />
+        </label>
+        <small>
+          使用 UTC 收盘时间，单位为秒。字段为 ts, open, high, low, close, volume。请核对合约规格。
+        </small>
+        <button class="button secondary" type="submit">写入私有归档</button>
+        <span role="status" id="qx-import-status"></span>
+      </form>
       <details class="wallet-details" id="qx-history">
         <summary>整库版本 · 策略与指标</summary>
         <label>
@@ -1264,6 +1365,9 @@
                       <span id="edit-state">等待读取</span>
                       <span class="compare-divider" aria-hidden="true">·</span>
                       对比
+                    </button>
+                    <button type="button" class="button secondary" id="daily-open" hidden>
+                      币安历史回测
                     </button>
                     <button type="submit" class="button primary" id="save-profile">保存版本</button>
                   </div>
@@ -2796,8 +2900,8 @@
           <button type="button" class="text-link" id="event-more" hidden>载入更多</button>
         </div>
       </section>
-      <section id="view-utilities" class="view" hidden aria-labelledby="page-title">
-        <div id="utility-panel"></div>
+      <section id="view-settings" class="view" hidden aria-labelledby="page-title">
+        <div id="settings-panel"></div>
       </section>
       <footer>
         <span class="footer-brand">QuantXZeMo</span>

@@ -81,15 +81,33 @@ pub(super) async fn candles(ctx: &Context<'_>, q: Candles) -> Result<Value> {
     );
     let start = (end - i64::from(count) * width).max((first + width - 1) / width * width);
     ensure!(start < end, "此时段没有已收盘的 K 线");
-    let instrument = tape.instrument(&exchange, &q.symbol).await?;
-    let rows = tape.bars(&instrument, step, step, start, end).await?;
+    let (rows, source) = if matches!(tape, Source::Public)
+        && exchange == "binance"
+        && let Some(rows) = crate::workbench::binance_daily::chart(
+            ctx.db,
+            ctx.access(),
+            &q.symbol,
+            step,
+            start,
+            end,
+        )
+        .await?
+    {
+        (rows, "binance-daily")
+    } else {
+        let instrument = tape.instrument(&exchange, &q.symbol).await?;
+        (
+            tape.bars(&instrument, step, step, start, end).await?,
+            q.source.as_str(),
+        )
+    };
     let bars: Vec<_> = rows
         .iter()
         .map(|b| json!([b.ts, b.open, b.high, b.low, b.close, b.volume]))
         .collect();
     let expected = (end - start) / width;
     Ok(
-        json!({"exchange":exchange,"symbol":q.symbol,"seconds":step,"source":q.source,
+        json!({"exchange":exchange,"symbol":q.symbol,"seconds":step,"source":source,
         "start_ts":start,"end_ts":end,"requested":count,"returned":bars.len(),
         "complete":expected==i64::from(count) && rows.len() as i64==expected &&
             rows.iter().enumerate().all(|(i,b)|b.ts==start+(i as i64+1)*width),

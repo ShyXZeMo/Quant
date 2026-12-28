@@ -126,8 +126,13 @@ const researchOrders=(()=>{
         return (descending?-1:1)*(x.ts-y.ts||x.index-y.index);
       });
       const locations=new Map();
-      trades.forEach((group,i)=>group.forEach(row=>locations.set(row.index,i)));
-      book={source,trades,locations};
+      let opens=0,adds=0;
+      trades.forEach((group,i)=>group.forEach(row=>{
+        locations.set(row.index,i);
+        if(row.fill.action==="open")opens++;
+        else if(row.fill.action==="add")adds++;
+      }));
+      book={source,trades,locations,opens,adds};
       return book;
     }
 
@@ -371,9 +376,10 @@ const researchOrders=(()=>{
       if(!job)return;
       const zone=offset()?"UTC+8":"UTC";
       const ready=matches()&&chart.status==="ready";
-      const {trades,locations}=ledger(ready);
+      const {trades,locations,opens,adds}=ledger(ready);
       setText("order-window",chart?.browse?"已加载窗口":"已播放窗口");
-      setText("order-context",symbol+" · "+zone+" · "+trades.length+" 笔交易 · "+locations.size+" 笔成交");
+      const entries=adds?" · "+(opens+adds)+" 次入场（首仓 "+opens+"，加仓 "+adds+"）":"";
+      setText("order-context",symbol+" · "+zone+" · "+trades.length+" 笔交易 · "+locations.size+" 笔成交"+entries);
       let message=warning;
       if(!rows.length)message=job.result.order_note||"这份报告没有可标注的成交。";
       else if(!filtered.length)message="此方向没有成交。";
@@ -476,6 +482,11 @@ const researchOrders=(()=>{
       }
       job=report;symbol=report?.result?.symbol||report?.symbol||"";
       fills=report?.result?.order_fills||[];
+      const review=$("order-review");
+      if(review&&globalThis.window?.QuantEntryReview){
+        review.hidden=!window.QuantEntryReview.eligible(job)||!fills.length||!job.result?.indicators?.length;
+        review.onclick=review.hidden?null:()=>window.QuantEntryReview.open(job);
+      }
       rows=intradayStudy.indexFills(fills);
       byIndex=new Map(rows.map(row=>[row.index,row]));
       groups=intradayStudy.groupFills(rows);

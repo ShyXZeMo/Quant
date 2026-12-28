@@ -1,5 +1,6 @@
 //! Project the native Parquet results onto the existing research charts.
 //! Always read the complete fills table, not the short report preview.
+pub(crate) mod entry_review;
 pub(crate) mod pages;
 use super::replay::Research;
 use crate::{
@@ -239,6 +240,7 @@ pub fn detail(dir: &Path, run: &Research) -> Result<Value> {
 // The optional in-memory browser view is rebuildable from the verified seed
 // and journal. A worker with no viewers never builds or polls a chart.
 pub(super) struct Projection {
+    interest_points: usize,
     job: Job,
     trades: Executions,
     curve: Vec<(i64, f64)>,
@@ -256,9 +258,11 @@ impl Projection {
         let (curve, stride) = equity(dir, s.start)?;
         let preview: backtest::Preview = read_json(&dir.join("preview.json"))?;
         job.data.cross = Vec::new();
+        let interest_points = job.data.open_interest.len();
         job.data.open_interest = Vec::new();
         Ok((
             Self {
+                interest_points,
                 job,
                 trades,
                 curve,
@@ -322,6 +326,7 @@ impl Projection {
         let source = match run.source.as_str() {
             "sample" => "离线示例行情",
             "public" => "公开行情",
+            _ if run.binance_daily() => "币安 USD-M 官方日归档",
             _ => "导入归档",
         };
         let mut notes = if let Some(bound) = &job.strategy.calibrated {
@@ -382,6 +387,12 @@ impl Projection {
                 .collect::<Vec<_>>()
                 .join("、");
             notes.push(format!("跨平台补齐了公开行情缺口（{detail}）。价格和成交量可能与原平台不同。实盘仅跟随账户所在平台的新行情。"));
+        }
+        if run.binance_daily() {
+            notes.push(format!("币安 USD-M 官方日归档，校验 SHA-256。历史模拟价格步长 {}、数量步长 {}。以本合约收盘价代替标记价，不计历史资金费。",job.instrument.tick_size,job.instrument.lot_size));
+            if self.interest_points > 0 {
+                notes.push(format!("持仓量来自同合约 metrics 日归档，共 {} 个 5 分钟观测值，按归档时间戳计算，未模拟发布延迟。",self.interest_points));
+            }
         }
         if matches!(run.source.as_str(), "sample" | "public") {
             notes.push("K 线使用收盘价代替标记价，未计历史资金费。".into());

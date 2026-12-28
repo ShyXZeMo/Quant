@@ -99,7 +99,8 @@ const QuantDesk = (() => {
     if(!response.ok)throw Object.assign(new Error(data.error||"请求失败"),{status:response.status});
     return data;
   }
-  const matches=(data,archive)=>data.source===(archive||selected());
+  const matches=(data,archive)=>data.source===(archive||selected())||
+    ((archive||selected())==="public"&&data.source==="binance-daily"&&data.exchange==="binance");
   function uniqueProfiles(list,aliases={},preferred){
     const choices=new Map();
     for(const p of list){

@@ -34,7 +34,7 @@ function editProfile(profile,isNew=false) {
   const changed=profile?.id!==state.draft?.id;
   if(changed){
     $("launch-mode").value="paper";
-    $("history-capital").value="10";
+    $("history-capital").value=String(window.QuantDaily?.needsInterest(profile?.rules)&&profile.rules.replay?.capital_usdt||10);
     refreshHistoryCapital();
     work.side="long";work.risk="size";work.sections.clear();
     for(const id of ["strategy-identity","entry-model","market-model","news-control","work-review"])$(id).open=false;
@@ -344,6 +344,24 @@ function refreshLibrary(){
   if(!state.profiles||state.profileBusy||state.libraryFlight)return;
   state.libraryFlight=fetchProfiles().catch(error=>notice("策略库刷新失败 · "+error.message)).finally(()=>{state.libraryFlight=null;});
 }
+function confirmStrategyRemoval(message){
+  const dialog=$("remove-strategy");
+  if(dialog.open)return false;
+  txt("remove-strategy-detail",message);
+  dialog.returnValue="";
+  $("remove-strategy-cancel").onclick=()=>dialog.close("cancel");
+  $("remove-strategy-accept").onclick=()=>dialog.close("remove");
+  const cancel=()=>{if(dialog.open)dialog.close("cancel");};
+  window.addEventListener("qx:leaving-session",cancel);
+  window.addEventListener("hashchange",cancel);
+  dialog.showModal();
+  return new Promise(resolve=>dialog.addEventListener("close",()=>{
+    window.removeEventListener("qx:leaving-session",cancel);
+    window.removeEventListener("hashchange",cancel);
+    txt("remove-strategy-detail","");
+    resolve(dialog.returnValue==="remove");
+  },{once:true}));
+}
 $("delete-profile").addEventListener("click",async()=>{
   renderDeleteControl();
   if($("delete-profile").disabled)return;
@@ -353,7 +371,15 @@ $("delete-profile").addEventListener("click",async()=>{
   const switching=state.profiles.active?.id===target.id;
   const next=switching&&getStored(state.profiles.next_default);
   const noticeText=next?"\n默认策略将切换为「"+next.name+"」，不会启动交易。":"";
-  if(!window.confirm("从策略库删除「"+target.name+"」？\nID "+target.id+noticeText+discard))return;
+  const workspace=QuantDesk.workspace(),owner=state.user?.id,dirty=!!state.dirty;
+  if(!await confirmStrategyRemoval("「"+target.name+"」\nID "+target.id+" · 策略库 v"+revision+noticeText+discard))return;
+  if(leavingWorkspace||workspace!==QuantDesk.workspace()||owner!==state.user?.id)return;
+  renderDeleteControl();
+  if($("delete-profile").disabled||state.profiles?.revision!==revision||
+     state.draft?.id!==target.id||dirty!==!!state.dirty||!sameProfileVersion(target,getLibraryProfile(target.id))){
+    txt("library-feedback","策略库或当前选择已变化，未删除策略。请重新核对。");
+    return;
+  }
   state.profileBusy=true;formControls();txt("library-feedback","正在删除「"+target.name+"」…");
   let error;
   try{

@@ -135,6 +135,45 @@ async fn private_preparation_must_be_terminal_and_intact_before_backup() -> Resu
 }
 
 #[tokio::test]
+async fn stopped_binance_download_is_not_a_missing_private_archive() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("site");
+    let (db, access) = desk(&root).await?;
+    let mut run = request()?;
+    run.profile = crate::workbench::catalog::Catalog::default()
+        .find("A3-1")
+        .unwrap()
+        .clone();
+    run.signal_source = None;
+    run.exchange = "binance".into();
+    run.source = "binance-daily".into();
+    let failed = db.reserve_research(&access, &run, false).await?;
+    let lease = db.claim().await?.unwrap();
+    assert_eq!(lease.id, failed);
+    assert!(
+        db.finish(&lease, Err(anyhow::anyhow!("missing metrics")))
+            .await?
+    );
+    let cancelled = db.reserve_research(&access, &run, false).await?;
+    assert!(db.cancel(&access, &cancelled).await?);
+    let out = tmp.path().join("snapshot");
+    let guard = lock(&root, true)?;
+    before_update(&root, &out, &guard).await?;
+    drop(guard);
+    verify(&out).await?;
+    let restored = tmp.path().join("restored");
+    restore(&out, &restored).await?;
+    let copy = Store::open(&restored).await?;
+    assert!(copy.claim().await?.is_none());
+    for id in [failed, cancelled] {
+        let before = db.job(&access, &id).await?.unwrap();
+        let after = copy.job(&access, &id).await?.unwrap();
+        assert_eq!(serde_json::to_value(before)?, serde_json::to_value(after)?);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn cancelled_print_request_does_not_exempt_missing_market_archives() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let root = tmp.path().join("data");

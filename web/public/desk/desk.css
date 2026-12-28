@@ -12,6 +12,44 @@ body.auth-required #workspace-user-title::before{content:"QuantXZeMo";display:bl
 #qx-sources{width:min(500px,calc(100% - 24px));max-height:90dvh;overflow:auto}
 #qx-sources>*,#qx-history>*{margin-block:10px}
 #qx-sources select{width:100%;max-width:100%;min-width:0}
+#qx-import:not([hidden]),.daily-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+#qx-import label,.daily-fields label{min-width:0;display:grid;gap:6px;align-content:start}
+#qx-import input,.daily-fields input,.daily-fields select{width:100%;min-width:0;box-sizing:border-box}
+#qx-import :is(.qx-file,small,[role="status"],button){grid-column:1/-1;overflow-wrap:anywhere}
+#qx-import small,#qx-import-status{color:var(--muted);line-height:1.65}
+#daily-dialog{width:min(580px,calc(100% - 24px));max-height:90dvh;overflow:auto;box-sizing:border-box}
+#daily-form{display:grid;gap:14px}
+#daily-form p{line-height:1.65;margin:0;overflow-wrap:anywhere}
+#daily-form #daily-status:empty{display:none}
+#daily-form #daily-status[data-error="true"],#qx-import-status[data-error="true"]{color:var(--red,#ff9886)}
+#daily-form #daily-status[data-done="true"]{color:var(--lime)}
+#daily-open{white-space:nowrap}
+#remove-strategy{max-width:min(450px,calc(100% - 28px));box-sizing:border-box}
+#remove-strategy h2{font-size:18px;margin:0 0 14px}
+#remove-strategy p{font-size:13px;line-height:1.65;color:var(--muted);margin:8px 0}
+#remove-strategy #remove-strategy-detail{white-space:pre-wrap;font-size:14px;overflow-wrap:anywhere;color:var(--ink)}
+#remove-strategy .mode-actions{display:flex;flex-wrap:wrap;gap:10px;justify-content:flex-end;margin-top:18px}
+#remove-strategy-accept{border-color:#9c4b53;background:#54232a;color:#ffddd9}
+#order-review{margin:0 0 6px;padding:0 0 3px;align-self:flex-start;font-size:12px;color:var(--lime)}
+#entry-review{width:min(1140px,calc(100% - 24px));max-width:calc(100% - 24px);max-height:92dvh;overflow:auto;box-sizing:border-box;padding:22px}
+#entry-review header{display:flex;align-items:center;justify-content:space-between;gap:10px}
+#entry-review h2{margin:0;font-size:20px}
+#entry-review p{margin:8px 0;font-size:13px;color:var(--muted);line-height:1.65;overflow-wrap:anywhere}
+#entry-form:not([hidden]){display:grid;grid-template-columns:1.6fr repeat(3,minmax(0,1fr));gap:8px 14px;margin:18px 0 12px}
+#entry-form label{display:grid;gap:6px;min-width:0;align-content:start;font-size:13px}
+#entry-form :is(select,input){width:100%;min-width:0;box-sizing:border-box}
+#entry-form > :is(p,div){grid-column:1/-1}
+#entry-review #entry-state{color:var(--lime);margin-top:14px}
+#entry-review #entry-state[data-error]{color:#ff9886}
+#entry-review .entry-scroll{overflow:auto;max-height:46dvh;border:1px solid var(--border);border-radius:8px}
+#entry-review table{width:max-content;min-width:100%;font:12px/1.45 var(--mono,monospace);border-collapse:separate;border-spacing:0;white-space:nowrap}
+#entry-review :is(td,th){text-align:right;padding:8px 10px;border-bottom:1px solid var(--border)}
+#entry-review th{position:sticky;top:0;background:#19221a;color:var(--muted)}
+#entry-review tr[data-result="止盈"] td:nth-child(9){color:#60d9b1}
+#entry-review tr[data-result="止损"] td:nth-child(9){color:#fb8789}
+@media(max-width:760px){#entry-review{padding:15px}#entry-form:not([hidden]){grid-template-columns:repeat(2,minmax(0,1fr))}#entry-form label{font-size:12px}}
+@media(max-width:375px){#entry-form:not([hidden]){grid-template-columns:minmax(0,1fr)}}
+@media(max-width:560px){#qx-import:not([hidden]),.daily-fields{grid-template-columns:minmax(0,1fr)}}
 #qx-source-open{color:var(--muted);font-size:12px}
 #qx-source-open:hover,.qx-tools a:hover{color:var(--accent)}
 .qx-tools{padding:12px 0;gap:12px;font-size:12px}

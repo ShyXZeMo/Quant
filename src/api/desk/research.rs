@@ -66,7 +66,7 @@ fn view(row: JobRow, meta: &Research) -> Value {
     json!({"id":row.id,"name":row.name,"status":status,"created_at":row.created,"completed_at":row.finished,
         "started_at":row.started,"completed_bars":row.done,"total_bars":row.total,"market":row.market,"progress":progress,"error":row.error,"cancellable":active,"external":false,
         "exchange":meta.exchange,"start":meta.start,"end":meta.end,"symbol":meta.symbol,"profile":meta.profile,"source":meta.source,
-        "public_history":meta.uses_public_history(),
+        "public_history":meta.uses_public_history() || meta.binance_daily(),
         "sample_seconds":meta.sample_seconds,"trade_archive":meta.trade_archive(),"signal_source":meta.signal_source,"runtime":meta.runtime,"playback":meta.playback,"research_settings":meta.research_settings,"rolling_snapshot":meta.rolling_snapshot,
         "result":row.summary.as_ref().map(report::basic)})
 }
@@ -174,6 +174,33 @@ pub(super) async fn markers(
     Ok(Json(result))
 }
 
+pub(super) async fn entry_review(
+    State(db): State<Store>,
+    Extension(a): Extension<Access>,
+    Query(q): Query<report::entry_review::Review>,
+) -> Api<Json<Value>> {
+    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let run = metadata(&db, &a, &q.id).await?;
+    let dir = db
+        .report_path(&a, &q.id)
+        .await?
+        .ok_or_else(Failure::missing)?;
+    let root = db.workspace(&a.workspace).join("inputs");
+    let permit = SLOTS.try_acquire().map_err(|_| {
+        Failure(
+            axum::http::StatusCode::TOO_MANY_REQUESTS,
+            "正在复核其他报告，请稍后重试".into(),
+        )
+    })?;
+    let result = tokio::task::spawn_blocking(move || {
+        let _slot = permit;
+        report::entry_review::calculate(&dir, &root, &run, q)
+    })
+    .await
+    .map_err(anyhow::Error::from)??;
+    Ok(Json(result))
+}
+
 pub(super) async fn status(
     State(db): State<Store>,
     Extension(a): Extension<Access>,
@@ -207,6 +234,9 @@ pub(super) async fn range(
     h: HeaderMap,
     Json(mut input): Json<Request>,
 ) -> Api<Json<Value>> {
+    if input.require_daily {
+        return Err(anyhow::anyhow!("币安日档回测需要明确的起止时间").into());
+    }
     let tape = source(&db, &a, &h)?;
     input.all_history = true;
     let run = Research::resolve(&db, &a, &tape, input, now()).await?;
@@ -223,8 +253,19 @@ pub(super) async fn submit(
 ) -> Api<Json<Value>> {
     let tape = source(&db, &a, &h)?;
     let lookup = input.lookup_only;
+    let daily = input.require_daily;
+    if daily && (input.all_history || input.rolling_snapshot || input.strategy_id.is_none()) {
+        return Err(anyhow::anyhow!("币安日档回测需要已保存的策略和固定起止时间").into());
+    }
     let reuse = input.prefer_existing || input.prefer_recent || lookup || input.rolling_snapshot;
-    let data = Research::resolve(&db, &a, &tape, input, now()).await?;
+    let at = now();
+    let mut data = Research::resolve(&db, &a, &tape, input, at).await?;
+    data.select_daily_history(at)?;
+    if daily && !data.binance_daily() {
+        return Err(anyhow::anyhow!(
+            "当前策略或区间不适用币安历史日档。请选择 BTC 或 ETH 的收盘策略、1 或 5 分钟采样及已结束的 UTC 日。"
+        ).into());
+    }
     if reuse && let Some(id) = data.matching(&db, &a).await? {
         let mut report = load(&db, &a, &id).await?;
         report["reused_report"] = json!(report["status"] == "done");

@@ -1,5 +1,5 @@
 // Load the panel only when it is opened in the authenticated desk.
-const host = document.getElementById('utility-panel')!
+const host = document.getElementById('settings-panel')!
 let generation = 0
 async function mountPanel() {
   const request = ++generation
@@ -8,13 +8,13 @@ async function mountPanel() {
     host.replaceChildren()
     return
   }
-  if (host.querySelector('qx-utilities')) return
+  if (host.querySelector('qx-settings')) return
   host.textContent = '正在加载…'
   try {
     const { registerPanel } = await import('./panel')
     if (request !== generation) return
     registerPanel()
-    const pane = document.createElement('qx-utilities')
+    const pane = document.createElement('qx-settings')
     pane.setAttribute('workspace', workspace)
     host.replaceChildren(pane)
   } catch {

@@ -10,8 +10,8 @@ const bookmarks = new Map([
   ['indicators', '/#strategies'],
   ['backtest', '/research/'],
   ['events', '/#events'],
-  ['market', '/#tools/market'],
-  ['jobs', '/#tools/jobs'],
-  ['reports', '/#tools/reports'],
+  ['market', '/#strategies'],
+  ['jobs', '/research/#records'],
+  ['reports', '/research/#records'],
 ])
 location.replace(bookmarks.get(location.hash.slice(1)) ?? '/#overview')

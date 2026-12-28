@@ -35,6 +35,9 @@ pub struct Settings {
 pub struct Request {
     /// Explicit opt-in when replaying the immutable bootstrap tape.
     pub workspace_snapshot: bool,
+    /// The desk's historical-only form must never fall back to a live API,
+    /// a different tape, or an automatically advancing range.
+    pub require_daily: bool,
     pub trade_archive: Option<String>,
     pub exchange: Option<String>,
     pub signal_source: Option<SignalSource>,

@@ -396,7 +396,9 @@ pub(super) async fn materialize(
     progress.phase("checking");
     let prepare = async {
         Box::pin(preview::prepare(db, &access, lease, &run, &progress)).await?;
-        let (job, tape_hash) = if run.trade_archive().is_some() {
+        let (job, tape_hash) = if run.binance_daily() {
+            (run.prepare_daily(db, &access, &progress).await?, None)
+        } else if run.trade_archive().is_some() {
             let basis = run.research_basis(db, &access, &run.compile()?.0).await?;
             let (store, ws, snapshot, tracker) = (
                 db.clone(),

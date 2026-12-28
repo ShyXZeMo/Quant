@@ -208,7 +208,10 @@ pub(super) async fn submit(ctx: &Context<'_>, q: Batch) -> Result<Value> {
             all_history: q.all_history,
             ..Default::default()
         };
-        let run = Research::resolve(ctx.db, ctx.access(), &tape, request, now).await?;
+        let mut run = Research::resolve(ctx.db, ctx.access(), &tape, request, now).await?;
+        if !q.follow {
+            run.select_daily_history(now)?;
+        }
         runs.push(run);
     }
     // A linked contract may have a shorter history. All candidates in the

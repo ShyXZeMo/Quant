@@ -92,7 +92,7 @@ test('账号下拉和设置始终使用原交易台导航，旧网址只做跳�
   await shot(page, 'settings-integrated')
   await header.nth(2).click()
   await expect(page.locator('#profile-list')).toBeVisible()
-  await expect(page.locator('#utility-panel')).toBeHidden()
+  await expect(page.locator('#settings-panel')).toBeHidden()
   await page.locator('#copy-profile').click()
   await page.locator('#p-name').fill('打开设置后保留这个草稿')
   await trigger.click()
@@ -124,7 +124,7 @@ test('账号下拉和设置始终使用原交易台导航，旧网址只做跳�
   expect(errors).toEqual([])
 })
 
-test('退出工作台时同时清空回测、研究工具与后退历史', async ({ page, context }) => {
+test('退出工作台时同时清空回测、账号设置与后退历史', async ({ page, context }) => {
   const errors = await register(page)
   const research = await context.newPage()
   const lab = await context.newPage()

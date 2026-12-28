@@ -56,6 +56,7 @@ pub(super) async fn start(
             "本地固定归档不支持自动回测"
         );
         ensure!(!input.lookup_only, "查询报告不会开启自动回测");
+        ensure!(!input.require_daily, "币安历史日档只用于单次回测");
         input.rolling_snapshot = false;
         Research::resolve(&db, &a, &tape, input, now() - follow::PUBLISH_DELAY).await
     }

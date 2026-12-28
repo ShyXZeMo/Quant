@@ -14,6 +14,7 @@
   <link rel="stylesheet" href="/desk/research/follows.css">
   <script defer src="/desk/session-sync.js"></script>
   <script defer src="/desk/session.js"></script>
+  <script defer src="/desk/entry-review.js"></script>
     <script defer src="/desk/user-menu.js"></script>
   <script defer src="/desk/agent-remote.js"></script>
     <script defer src="/desk/agent.js"></script>
@@ -86,8 +87,19 @@
     <label>行情来源<select id="qx-source"></select></label>
     <label>默认行情平台<select id="qx-source-venue"></select></label>
     <p id="qx-source-info" class="form-note" role="status"></p>
-    <div class="qx-actions"><button type="button" class="button primary" id="qx-source-confirm">切换行情</button><a class="button secondary" href="/#tools/market">导入行情</a></div>
-    <div class="qx-actions qx-tools"><a class="text-link" href="/#tools/jobs">批量回测</a><a class="text-link" href="/#tools/reports">报告与开仓依据</a><a class="text-link" href="/#tools/ledger">模拟账本</a><a class="text-link" href="/#tools/templates">任务模板</a></div>
+    <div class="qx-actions"><button type="button" class="button primary" id="qx-source-confirm">切换行情</button><button type="button" class="button secondary" id="qx-import-toggle" aria-expanded="false" aria-controls="qx-import">导入行情</button></div>
+    <form id="qx-import" class="qx-import" hidden>
+        <label>交易所<input name="exchange" value="custom" required maxlength="32" /></label>
+        <label>合约<input name="symbol" value="BTC_USDT" required maxlength="40" /></label>
+        <label>周期（秒）<input name="interval_secs" type="number" min="1" step="1" value="300" required /></label>
+        <label>价格步长<input name="tick_size" type="number" min="0.000000000001" step="any" value="0.1" required /></label>
+        <label>数量步长<input name="lot_size" type="number" min="0.000000000001" step="any" value="0.001" required /></label>
+        <label>合约面值<input name="contract_size" type="number" min="0.000000000001" step="any" value="1" required /></label>
+        <label class="qx-file">K 线文件（CSV 或 JSON，最多 12 MB）<input type="file" name="file" accept=".csv,.json" required /></label>
+        <small>使用 UTC 收盘时间，单位为秒。字段为 ts, open, high, low, close, volume。请核对合约规格。</small>
+        <button class="button secondary" type="submit">写入私有归档</button>
+        <span role="status" id="qx-import-status"></span>
+      </form>
     <details class="wallet-details" id="qx-history"><summary>策略与指标版本</summary>
       <label>配置快照<select id="qx-revisions"></select></label>
       <div class="qx-actions"><button class="button secondary" id="qx-restore" type="button">恢复此版本</button><span id="qx-revision-note" role="status"></span></div>
@@ -100,7 +112,7 @@
         <button type="button" id="nav-open" aria-label="打开导航" aria-haspopup="dialog" aria-expanded="false" aria-controls="nav-drawer"><span aria-hidden="true">☰</span></button>
         <h1 id="page-title">回测研究</h1>
       </div>
-      <nav class="research-tabs" id="research-tabs" aria-label="研究工具">
+      <nav class="research-tabs" id="research-tabs" aria-label="回测导航">
         <a href="#replay" data-section="replay" aria-controls="view-replay">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5v14M8 5l12 7-12 7Z"/></svg>日内回放
         </a>
@@ -452,6 +464,7 @@
               </span>
             </div>
             <p id="order-context"></p>
+            <button class="text-link" id="order-review" type="button" hidden>逐笔复核</button>
             <p id="order-message" role="status"></p>
             <div id="order-detail" hidden></div>
             <div class="order-row order-labels">

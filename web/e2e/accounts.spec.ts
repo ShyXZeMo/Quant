@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { startWorkspace, base, password, connect, fits, shot } from './harness'
+import { startWorkspace, base, password, connect, fits, shot, sampleReport, headers } from './harness'
 
 startWorkspace()
 
@@ -64,30 +64,25 @@ test('an unavailable event feed does not lose a successful registration', async 
   await expect(page.locator('#workspace-user-dialog')).toBeHidden()
 })
 
-test('retry loads the workspace after a temporary template outage', async ({ page }) => {
+test('account settings load independently of the removed templates page', async ({ page }) => {
   await connect(page)
-  await page.route('**/api/templates', (route) =>
-    route.fulfill({ status: 503, json: { error: '模板暂不可用' } }),
-  )
-  await page.reload()
-  await expect(page.locator('qx-utilities').getByRole('alert')).toContainText('模板暂不可用')
-  await page.unroute('**/api/templates')
-  await page.getByRole('button', { name: '重试', exact: true }).click()
-  await expect(page.locator('qx-utilities .tool-tabs')).toBeVisible()
+  let templates = 0
+  await page.route('**/api/templates', (r) => {
+    templates++
+    return r.abort()
+  })
+  await page.goto(base + '/#settings')
+  await expect(page.locator('qx-settings .pref-active')).toHaveText('当前工作区')
+  await expect(page.locator('qx-settings').getByRole('button', { name: '软件更新' })).toBeVisible()
+  expect(templates).toBe(0)
 })
 
-test('launch a completed job in paper execution and inspect event filters', async ({ page }) => {
+test('a completed research report and event filters remain accessible', async ({ page }) => {
   await connect(page)
-  await page.locator('qx-utilities a[href="#tools/jobs"]').click()
-  await page.locator('qx-utilities').getByLabel('回测模板').selectOption({ index: 2 })
-  await page.locator('qx-utilities').getByRole('button', { name: '提交回测' }).click()
-  await expect(page.locator('.jobs-table')).toContainText('已完成', { timeout: 20000 })
-  await page.locator('qx-utilities a[href="#tools/ledger"]').click()
-  await page.getByRole('button', { name: '启动模拟回放' }).click()
-  await expect(page.locator('qx-utilities .balance')).toHaveText('1,016.3790')
-  await expect(page.locator('qx-utilities .terminal-grid')).toContainText('4 / 0')
-  await expect(page.locator('qx-utilities .terminal-grid .instrument h2')).toHaveText('DEMO / USDT')
-  await shot(page, 'trading')
+  const id = await sampleReport(page)
+  await page.goto(base + '/research/#job=' + id)
+  await expect(page.locator('#status')).toHaveText('已完成')
+  await page.goto(base + '/#strategies')
   await page.getByRole('link', { name: '事件情报' }).click()
   await page.locator('#event-query').fill('no-events-possible-for-this-filter')
   await expect(page.locator('#full-feed')).toContainText('当前筛选下暂无事件')
@@ -102,10 +97,7 @@ test('two browser accounts can grant, switch and revoke read access', async ({ p
     await connect(guest)
     const ownerName = await page.locator('#workspace-user-open > span').first().innerText()
     const guestName = await guest.locator('#workspace-user-open > span').first().innerText()
-    await page.locator('qx-utilities a[href="#tools/jobs"]').click()
-    await page.locator('qx-utilities').getByLabel('回测模板').selectOption({ index: 2 })
-    await page.locator('qx-utilities').getByRole('button', { name: '提交回测' }).click()
-    await expect(page.locator('.jobs-table')).toContainText('已完成', { timeout: 20000 })
+    const id = await sampleReport(page)
     const settings = async (p: typeof page) => {
       await p.locator('#workspace-user-open').click()
       await p.getByRole('button', { name: '账号设置' }).click()
@@ -117,9 +109,12 @@ test('two browser accounts can grant, switch and revoke read access', async ({ p
     await settings(guest)
     await guest.getByRole('button', { name: '进入 ↗', exact: true }).click()
     await expect(guest.locator('#access-notice')).toContainText(ownerName)
-    await guest.goto(base + '/#tools/jobs')
-    await expect(guest.locator('.jobs-table')).toContainText('已完成')
-    await expect(guest.locator('qx-utilities').getByRole('button', { name: '提交回测' })).toHaveCount(0)
+    await guest.goto(base + '/research/#records')
+    await expect(guest.locator('#history')).toContainText('ETH_USDT')
+    const data = await (await guest.request.get(base + '/api/desk/job?id=' + id)).json()
+    expect(data.status).toBe('done')
+    const changed = await guest.request.post(base + '/api/desk/jobs/delete', { headers, data: { id } })
+    expect(changed.ok()).toBe(false)
     page.once('dialog', (d) => d.accept())
     await page.getByRole('button', { name: '撤销', exact: true }).click()
     await expect(page.getByText(guestName, { exact: true })).toHaveCount(0)

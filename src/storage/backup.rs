@@ -213,7 +213,9 @@ async fn pending_markets(
             PendingInput::RequestOnly
         } else if let Some(job) = run.calibrated_job()? {
             PendingInput::Calibrated(job.data.archive.context("校准任务缺少归档标识")?)
-        } else if matches!(source.as_str(), "public" | "sample") {
+        } else if run.binance_daily() || matches!(source.as_str(), "public" | "sample") {
+            // A verified public download has no user-supplied archive ID.
+            // Completed snapshots are still checked by the regular run path.
             PendingInput::RequestOnly
         } else {
             PendingInput::Market(source)

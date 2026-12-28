@@ -194,7 +194,12 @@ impl ServerHandler for Remote {
 }
 
 fn message(e: &anyhow::Error) -> String {
-    if e.is::<sqlx::Error>() || e.is::<std::io::Error>() {
+    if e.downcast_ref::<reqwest::Error>()
+        .and_then(reqwest::Error::status)
+        .is_some_and(|s| s.as_u16() == 451)
+    {
+        "交易所拒绝当前请求（HTTP 451）。未使用其他交易所数据，请检查服务地区的可用性。".into()
+    } else if e.is::<sqlx::Error>() || e.is::<std::io::Error>() {
         "本机存储不可用，请确认工作台版本和数据目录".into()
     } else if e.is::<reqwest::Error>() {
         "交易所连接失败，未取得有效回执。请检查工作台状态。".into()

@@ -129,6 +129,19 @@ impl Cache {
         day: i64,
         step: u32,
     ) -> Result<Vec<Bar>> {
+        Ok(self.binance_page(symbol, day, step).await?.0)
+    }
+
+    pub(in crate::workbench) async fn binance_page(
+        &self,
+        symbol: &str,
+        day: i64,
+        step: u32,
+    ) -> Result<(Vec<Bar>, bool)> {
+        ensure!(
+            day >= 0 && day % DAY == 0 && matches!(step, 60 | 300),
+            "币安日档请求无效"
+        );
         let date = chrono::DateTime::from_timestamp(day, 0).context("日归档日期无效")?;
         let contract = Venue::Binance.contract(symbol)?;
         let period = format!("{}m", step / 60);
@@ -144,14 +157,17 @@ impl Cache {
         if let Some(bytes) = local
             && let Ok(rows) = decode(&name, &bytes, day, step)
         {
-            return Ok(rows);
+            return Ok((rows, true));
         }
         let url = format!(
             "https://data.binance.vision/data/futures/um/daily/klines/{contract}/{period}/{name}.zip"
         );
-        let proof = quotes::fetch(format!("{url}.CHECKSUM"), 3600).await?;
+        let proof =
+            quotes::historical_page(|| quotes::fetch(format!("{url}.CHECKSUM"), 3600)).await?;
         let mut data = checksum(&name, &proof)?.to_vec();
-        data.extend_from_slice(&quotes::fetch(url, 3600).await?);
+        data.extend_from_slice(
+            &quotes::historical_page(|| quotes::fetch(url.clone(), 3600)).await?,
+        );
         let rows = decode(&name, &data, day, step)?;
         sqlx::query("INSERT OR REPLACE INTO candle_chunks(feed,slot,data) VALUES(?,?,?)")
             .bind(&key)
@@ -159,7 +175,7 @@ impl Cache {
             .bind(&data)
             .execute(&self.0)
             .await?;
-        Ok(rows)
+        Ok((rows, false))
     }
 
     pub(in crate::workbench) async fn chart_daily(

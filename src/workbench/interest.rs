@@ -44,7 +44,7 @@ fn decode(raw: &[u8], symbol: &str, lo: i64, hi: i64) -> Result<Vec<OpenInterest
     Ok(rows)
 }
 
-fn check(rows: &[OpenInterest], lo: i64, hi: i64, now: i64) -> Result<()> {
+pub(super) fn check(rows: &[OpenInterest], lo: i64, hi: i64, now: i64) -> Result<()> {
     let mut t = lo;
     for row in rows {
         ensure!(

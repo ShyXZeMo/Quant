@@ -112,6 +112,7 @@ SOURCE = SHARED + (
     "web/src/**/*.ts",
     "web/src/**/*.vue",
     "web/e2e/*.ts",
+    "web/e2e/daily_fixture.py",
 )
 
 

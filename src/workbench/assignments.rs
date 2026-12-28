@@ -155,6 +155,10 @@ pub async fn prepare(db: &Store, a: &Access, input: Prepare) -> Result<Vec<Prepa
         ),
         _ => anyhow::bail!("请选择一项策略或回测依据"),
     };
+    ensure!(
+        !original.binance_daily(),
+        "币安日档报告仅用于历史回测，不能作为启动账户的行情依据"
+    );
     let mut c = db.app.acquire().await?;
     let mut variants = vec![];
     let source = Source::open(db, a, &original.source)?;

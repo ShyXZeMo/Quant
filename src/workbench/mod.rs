@@ -2,6 +2,7 @@
 //! independently validated, immutable strategy snapshot, never editor state.
 pub mod accounts;
 pub mod assignments;
+pub(crate) mod binance_daily;
 pub(crate) mod calibrated;
 pub mod calibration;
 pub mod catalog;

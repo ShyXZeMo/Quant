@@ -164,17 +164,33 @@ pub(super) async fn candles(
         (symbol, venue, "archive", archive.to_owned(), rows)
     } else {
         let tape = tape.context("缺少行情来源")?;
-        let inst = q.instrument(&tape).await?;
-        let rows = tape
-            .bars(&inst, base, step, start, end.min(last).max(start))
-            .await?;
-        (
-            inst.symbol,
-            inst.exchange,
-            tape.network(),
-            tape.key().to_owned(),
-            rows,
-        )
+        let symbol = q.symbol(&tape);
+        let venue = tape.venue(q.exchange.as_deref())?;
+        let to = end.min(last).max(start);
+        if matches!(tape, Source::Public)
+            && venue == "binance"
+            && step.is_multiple_of(base)
+            && let Some(rows) =
+                crate::workbench::binance_daily::chart(&db, &a, symbol, step, start, to).await?
+        {
+            (
+                symbol.to_owned(),
+                venue,
+                "archive",
+                "binance-daily".to_owned(),
+                rows,
+            )
+        } else {
+            let inst = q.instrument(&tape).await?;
+            let rows = tape.bars(&inst, base, step, start, to).await?;
+            (
+                inst.symbol,
+                inst.exchange,
+                tape.network(),
+                tape.key().to_owned(),
+                rows,
+            )
+        }
     };
     let has_more =
         start > first && q.after.is_none_or(|after| start > after) && (private || !rows.is_empty());
