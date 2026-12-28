@@ -196,11 +196,10 @@ async fn verify_references(root: &Path, backup: &Backup) -> Result<()> {
     conn.close().await?;
     for (ws, id, sha, attempt, status) in jobs {
         if let Some(p) = pending.get(&id) {
-            let available = if let Some(digest) = &p.calibrated {
-                has_calibrated(backup, &ws, digest)
-            } else {
-                matches!(p.source.as_str(), "public" | "sample")
-                    || has_archive(backup, &ws, &p.source)
+            let available = match &p.input {
+                super::PendingInput::RequestOnly => true,
+                super::PendingInput::Market(id) => has_archive(backup, &ws, id),
+                super::PendingInput::Calibrated(digest) => has_calibrated(backup, &ws, digest),
             };
             ensure!(
                 p.workspace == ws && available,

@@ -1,6 +1,8 @@
 //! Portable, verifiable backups. Only named data classes enter the snapshot,
 //! never session keys, WAL sidecars, logs, temporary attempts or lock files.
 pub(crate) mod archive;
+#[cfg(test)]
+mod tests;
 mod validate;
 use super::{Staging, database::lock, hash_file, read_json, write_json};
 use crate::{ENGINE_VERSION, workspace::path_id};
@@ -153,8 +155,13 @@ fn copy_synced(src: &Path, dest: &Path) -> Result<()> {
 // in the app database. Require its digest even on cancelled/failed downloads.
 struct Pending {
     workspace: String,
-    source: String,
-    calibrated: Option<String>,
+    input: PendingInput,
+}
+
+enum PendingInput {
+    RequestOnly,
+    Market(String),
+    Calibrated(String),
 }
 
 async fn pending_markets(
@@ -169,14 +176,15 @@ async fn pending_markets(
     if !exists {
         return Ok(pending);
     }
-    let rows: Vec<(String, String, String, String, String, String)> = sqlx::query_as(
-        "SELECT j.id,j.workspace,j.status,j.snapshot_sha256,d.metadata,d.source
+    let rows: Vec<(String, String, String, String, String, String, bool)> = sqlx::query_as(
+        "SELECT j.id,j.workspace,j.status,j.snapshot_sha256,d.metadata,d.source,
+                j.finished IS NOT NULL AND j.lease_until IS NULL AND j.summary IS NULL
          FROM desk_market_jobs m JOIN desk_runs d ON m.job_id=d.job_id
          JOIN jobs j ON j.workspace=d.workspace AND j.id=d.job_id WHERE m.phase IS NOT NULL",
     )
     .fetch_all(&mut *conn)
     .await?;
-    for (id, ws, status, sha, raw, source) in rows {
+    for (id, ws, status, sha, raw, source, settled) in rows {
         let run = crate::workbench::report::decode(&raw)?;
         ensure!(
             status != "completed"
@@ -184,20 +192,37 @@ async fn pending_markets(
                 && run.source == source,
             "行情准备任务输入异常 {id}"
         );
-        // A pending profile still depends on private source files outside the
-        // service root. After preparation its immutable job and calibrated
-        // input bundle are included by the regular snapshot path.
-        ensure!(
-            !crate::workbench::calibration::selected(&run.profile) && run.trade_archive().is_none(),
-            "请等策略组件完成信号准备后再备份。任务 {id}"
-        );
-        let calibrated = run.calibrated_job()?.and_then(|job| job.data.archive);
+        let projected = crate::workbench::calibration::selected(&run.profile);
+        let input = if projected || run.trade_archive().is_some() {
+            // phase records where preparation stopped. Failed/cancelled rows
+            // cannot resume on restore; an explicit retry gets a new job ID.
+            // Only resumable requests still need the external private files.
+            ensure!(
+                matches!(status.as_str(), "failed" | "cancelled"),
+                "请等策略组件完成信号准备后再备份。任务 {id}"
+            );
+            ensure!(
+                settled
+                    && !crate::workbench::calibrated::selected(&run.profile)
+                    && (!projected
+                        || source.strip_prefix("derived-").is_some_and(|hash| {
+                            hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+                        })),
+                "策略组件准备记录异常，无法备份。任务 {id}"
+            );
+            PendingInput::RequestOnly
+        } else if let Some(job) = run.calibrated_job()? {
+            PendingInput::Calibrated(job.data.archive.context("校准任务缺少归档标识")?)
+        } else if matches!(source.as_str(), "public" | "sample") {
+            PendingInput::RequestOnly
+        } else {
+            PendingInput::Market(source)
+        };
         pending.insert(
             id,
             Pending {
                 workspace: ws,
-                source,
-                calibrated,
+                input,
             },
         );
     }

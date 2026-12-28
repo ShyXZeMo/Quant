@@ -4,6 +4,11 @@
 
 [下载稳定版](https://github.com/ShyXZeMo/Quant/releases/latest) · [工作台](docs/workbench.md) · [安装与备份](docs/operations.md) · [软件更新](docs/updates.md) · [MCP 服务](docs/mcp-setup.md)
 
+## 0.4.2 · 回测记录与升级备份
+
+- 修复信号准备阶段已失败或已取消的回测一直阻止备份的问题。校验通过后，保留原任务、最后进度和错误。恢复时不会重跑这些任务。
+- 排队中或运行中的私有数据准备任务仍会阻止备份。若升级由旧版备份程序拦截，请参阅[旧版升级说明](docs/updates.md#备份提示等待策略组件完成信号准备)。
+
 ## 0.4.1 · Gate 长区间回测与进度预览
 
 - Gate 超过 180 天的成交从[官方历史归档](https://www.gate.com/zh/developer/historical_quotes)分片读取。保留原有 K 线，有缺口时才下载成交月档。中断可续传，验证通过的小时分段可复用。
@@ -166,7 +171,7 @@ cargo run --locked -- --data ./local/data web
 
 - 在 Windows 的开发环境运行 `powershell -File tools/build-windows.ps1`，或在 Linux 运行 `sh tools/build-linux.sh`。
 - 已构建时可执行 `python tools/notices.py` 和 `python tools/package.py windows` 或 `python tools/package.py linux`。运行 `python tools/package.py source` 可单独打包源码。打包工具只拷贝发布清单的资源。
-- 验证解压后的安装包可用 `python tools/smoke.py dist/QuantXZeMo-Windows-x64-v0.4.1`，Linux 换成对应目录。
+- 验证解压后的安装包可用 `python tools/smoke.py dist/QuantXZeMo-Windows-x64-v0.4.2`，Linux 换成对应目录。
 - [代码分层与扩展](docs/architecture.md) 说明从哪里添加函数、行情或新执行能力。依赖信息和随附声明见 `THIRD_PARTY_NOTICES.txt`。
 
 ### 兼容范围
