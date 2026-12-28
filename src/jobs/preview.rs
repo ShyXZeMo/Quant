@@ -122,22 +122,19 @@ impl Snapshot {
         } else {
             self.curve.push((time, equity));
         }
-        // Keep extrema as well as endpoints. A long backtest must never
-        // turn a status request into an unbounded equity download.
+        // Previously compacted points cover more time than new points.
+        // Aligned time buckets keep early months visible on every pass.
+        // At most 4 points per bucket plus the worst peak and trough.
         if self.curve.len() > 160 {
-            let mut shorter = vec![self.curve[0]];
-            for group in self.curve[1..self.curve.len() - 1].chunks(4) {
-                let cmp = |x: &&(i64, f64), y: &&(i64, f64)| x.1.total_cmp(&y.1);
-                let a = group.iter().min_by(cmp).unwrap();
-                let b = group.iter().max_by(cmp).unwrap();
-                for p in group {
-                    if p == a || p == b {
-                        shorter.push(*p)
-                    }
-                }
-            }
-            shorter.push((time, equity));
-            self.curve = shorter;
+            let mut seconds = 1;
+            crate::workbench::report::compact_curve(
+                &mut self.curve,
+                self.start,
+                1,
+                self.capital,
+                &mut seconds,
+                32,
+            );
         }
     }
 

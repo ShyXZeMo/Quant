@@ -77,6 +77,48 @@ fn tails_end_at_the_selected_close_and_work_is_bounded() {
     }
 }
 
+#[test]
+fn repeated_compaction_keeps_early_months_and_the_deepest_drawdown_visible() {
+    let start = 1_766_854_800;
+    let mut view = Snapshot {
+        start,
+        end: start,
+        capital: 100.,
+        equity: 100.,
+        max_drawdown_pct: 0.,
+        trades: 0,
+        wins: 0,
+        fills: 0,
+        replaced: false,
+        curve: vec![(start, 100.)],
+    };
+    // An early drawdown inside one bucket followed by a year of dense
+    // updates. Keep the peak before the fall, even after a higher peak.
+    for h in 1..=365 * 24 {
+        let value = match h {
+            3 => 110.,
+            4 => 52.,
+            5 => 130.,
+            _ => 100. + (h % 19) as f64,
+        };
+        view.point(start + h * 3600, value);
+        assert!(view.curve.len() <= 160);
+        if h % (30 * 24) == 0 {
+            assert!(view.curve.windows(2).all(|w| {
+                let gap = w[1].0 - w[0].0;
+                gap > 0 && gap <= (view.end - start) / 15
+            }));
+        }
+    }
+    assert_eq!(view.curve[0], (start, 100.));
+    assert!(view.curve.contains(&(start + 3 * 3600, 110.)));
+    assert!(view.curve.contains(&(start + 4 * 3600, 52.)));
+    assert!(view.curve.contains(&(start + 5 * 3600, 130.)));
+    view.point(view.end, 120.);
+    assert_eq!(view.curve.last(), Some(&(start + 365 * DAY, 120.)));
+    assert!(view.curve.windows(2).all(|w| w[0].0 < w[1].0));
+}
+
 #[tokio::test]
 async fn temporary_tail_is_recoverable_but_never_an_executable_report() -> Result<()> {
     let dir = tempfile::tempdir()?;

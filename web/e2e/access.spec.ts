@@ -21,6 +21,9 @@ async function signUp(page: Page, name: string, code: string) {
   await page.locator('#workspace-password').fill(password)
   await page.locator('input[name=invite_code]').fill(code)
   await page.locator('#workspace-user-submit').click()
+  // Registration reloads the page. The old dialog disappears before the
+  // new sidebar has been placed in the mobile drawer. Wait for the user.
+  await expect(page.locator('#workspace-user-label')).toHaveText(name)
   await expect(page.locator('#workspace-user-dialog')).toBeHidden()
 }
 

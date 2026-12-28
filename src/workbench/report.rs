@@ -139,10 +139,11 @@ fn equity(dir: &Path, start: i64) -> Result<(Vec<(i64, f64)>, u64)> {
         }
         bucket.push(point);
         if bucket.len() as u64 >= stride {
-            flush(&mut bucket, &mut curve);
+            append_extremes(&bucket, &mut curve);
+            bucket.clear();
         }
     }
-    flush(&mut bucket, &mut curve);
+    append_extremes(&bucket, &mut curve);
     if stride != 1 && deepest.0 > 0. {
         if top.0 > start {
             curve.push(top)
@@ -153,7 +154,7 @@ fn equity(dir: &Path, start: i64) -> Result<(Vec<(i64, f64)>, u64)> {
     }
     Ok((curve, stride))
 }
-fn flush(bucket: &mut Vec<(i64, f64)>, curve: &mut Vec<(i64, f64)>) {
+fn append_extremes(bucket: &[(i64, f64)], curve: &mut Vec<(i64, f64)>) {
     if bucket.is_empty() {
         return;
     }
@@ -165,22 +166,22 @@ fn flush(bucket: &mut Vec<(i64, f64)>, curve: &mut Vec<(i64, f64)>) {
     }) {
         curve.push(*p);
     }
-    bucket.clear();
 }
 
 // A long-running chart grows by one point per sample. Compact on time
 // boundaries that are multiples of the previous bucket width. Preserve the
 // worst peak/trough pair even if both land inside a single new bucket.
-fn compact_curve(
+pub(crate) fn compact_curve(
     curve: &mut Vec<(i64, f64)>,
     start: i64,
     width: i64,
     capital: f64,
     stride: &mut u64,
+    buckets: u64,
 ) {
     let Some(last) = curve.last() else { return };
     let samples = ((last.0 - start) / width) as u64;
-    let target = samples.div_ceil(2500);
+    let target = samples.div_ceil(buckets);
     while *stride < target {
         *stride *= 2;
     }
@@ -198,7 +199,7 @@ fn compact_curve(
                 worst = (loss, peak, p);
             }
         }
-        flush(&mut group.to_vec(), &mut out);
+        append_extremes(group, &mut out);
     }
     if worst.0 > 0. {
         if worst.1.0 > start {
@@ -283,6 +284,7 @@ impl Projection {
                     w,
                     self.job.simulation.capital,
                     &mut self.stride,
+                    2500,
                 );
             }
             for fill in step.fills {
@@ -560,7 +562,7 @@ mod tests {
             };
             curve.push((t * 10, value));
             if curve.len() > 30_000 {
-                super::compact_curve(&mut curve, 0, 10, 100., &mut stride);
+                super::compact_curve(&mut curve, 0, 10, 100., &mut stride, 2500);
                 assert!(curve.contains(&(30, 110.)));
                 assert!(curve.contains(&(40, 52.)));
                 assert_eq!(curve.last().unwrap().0, t * 10);
