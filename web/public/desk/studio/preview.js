@@ -70,7 +70,7 @@ async function fetchRuleFeed(){
         if(older.symbol===symbol&&older.network===QuantDesk.network()&&older.bars?.at(-1)?.ts<bars[0].ts)bars=[...older.bars,...bars];
       }catch(e){if(!active())return;}
     }
-    const res=await read("/api/indicator-series",{indicator_library:m.indicator_library,interval:unit,
+    const res=await read("/api/indicator-series",{indicator_library:m.indicator_library,interval:unit,symbol,exchange,prime:true,
       bars:bars.map(b=>[b.ts,b.open,b.high,b.low,b.close,b.volume]),offset:Math.max(0,bars.length-3)});
     if(!active())return;
     const val=i=>Object.fromEntries(m.indicator_library.map(d=>[d.id,res.series[d.id]?.at(i)??null]));
@@ -97,7 +97,7 @@ async function fetchRuleFeed(){
   if(m?.indicator_library.length){
     const units=new Set([interval]);
     if(factorEdit){
-      units.add("1h");
+      if(ruleTerms(m).some(([,formula])=>/\bhour\./i.test(formula)))units.add("1h");
       for(const clock of Object.keys(ruleClocks(m))){
         const unit=minuteUnits[clock.slice(1)];
         if(unit&&units.size<6)units.add(unit);
@@ -113,30 +113,54 @@ async function fetchRuleFeed(){
 }
 // Read-only expression preview. This parser never invokes JavaScript in user formulas.
 function ruleEvaluate(source,values){
-  const tokens=source.match(/(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?|[a-zA-Z_]\w*(?:\.\w+)?|<=|>=|==|!=|[^\s]/g)||[];
-  let pos=0;
-  const prec={"==":1,"!=":1,">":1,"<":1,">=":1,"<=":1,"+":2,"-":2,"*":3,"/":3};
+  if(typeof source!=="string"||source.length>512)throw Error("公式长度须为 1–512 个字符");
+  const tokens=source.match(/(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?|[a-zA-Z_]\w*(?:\.\w+)?|<=|>=|==|!=|&&|\|\||[^\s]/g)||[];
+  let pos=0,budget=96;
+  const prec={"||":1,"&&":2,"==":3,"!=":3,">":3,"<":3,">=":3,"<=":3,"+":4,"-":4,"*":5,"/":5,"%":5,"^":6};
+  const mod=(a,b)=>((a%b)+b)%b;
+  const fns={
+    MIN:Math.min,MAX:Math.max,ABS:Math.abs,NEG:a=>-a,IF:(a,b,c)=>a?b:c,
+    SQRT:Math.sqrt,LN:Math.log,EXP:Math.exp,FLOOR:Math.floor,CEIL:Math.ceil,
+    SIGN:Math.sign,ROUND:a=>Math.sign(a)*Math.round(Math.abs(a)),POW:Math.pow,MOD:(a,b)=>a%b,
+    TANH:Math.tanh,SOFTSIGN:a=>a/(1+Math.abs(a)),CLAMP:(a,b,c)=>b>c?NaN:Math.max(b,Math.min(c,a)),
+    AND:(a,b)=>+(!!a&&!!b),OR:(a,b)=>+(!!a||!!b),NOT:a=>+!a,ISNA:a=>+!Number.isFinite(a),
+    NZ:(a,b)=>Number.isFinite(a)?a:b,COALESCE:(a,b)=>Number.isFinite(a)?a:b,
+    HOUR:a=>mod(Math.floor(a/3600),24),MINUTE:a=>mod(Math.floor(a/60),60),WEEKDAY:a=>mod(Math.floor(a/86400)+3,7)+1
+  };
   function need(t){if(tokens[pos++]!==t)throw Error("请检查括号或参数");}
-  function parse(min=1){
-    let t=tokens[pos++],v;
-    if(t==="("){v=parse();need(")");}
-    else if(t==="+"||t==="-"){v=parse(4)*(t==="-"?-1:1);}
-    else if(["MIN","MAX","ABS","IF"].includes(t)){
-      need("(");const a=parse();let b,c;
-      if(t!=="ABS"){need(",");b=parse();}
-      if(t==="IF"){need(",");c=parse();}
-      need(")");v=t==="IF"?Number.isFinite(a)?a?b:c:NaN:t==="ABS"?Math.abs(a):t==="MIN"?Math.min(a,b):Math.max(a,b);
+  function parse(min=1,depth=0){
+    if(depth>=24||--budget<0)throw Error("公式层级或长度超限");
+    const t=tokens[pos++],fn=t?.toUpperCase(),next=p=>parse(p,depth+1);
+    let v;
+    if(t==="("){v=next(1);need(")");}
+    else if(["+","-","!"].includes(t)){
+      const n=next(6);
+      v=!Number.isFinite(n)?NaN:t==="!"?+!n:t==="-"?-n:n;
+    }else if(tokens[pos]==="("&&Object.hasOwn(fns,fn)){
+      const args=[];
+      need("(");
+      for(let i=0;i<fns[fn].length;i++){if(i)need(",");args.push(next(1));}
+      need(")");
+      const ok=["ISNA","NZ","COALESCE"].includes(fn)||(fn==="IF"?Number.isFinite(args[0]):args.every(Number.isFinite));
+      v=ok?fns[fn](...args):NaN;
     }else if(numeric(t))v=Number(t);
-    else if(Object.hasOwn(values,t))v=numeric(values[t])?Number(values[t]):NaN;
-    else if(typeof t==="string"&&/^m[0-9]+\.\w+$/i.test(t)&&Number(t.split(".")[0].slice(1))>=1&&Number(t.split(".")[0].slice(1))<=10080&&
-      ruleModel()?.indicator_library.some(d=>d.id.toLowerCase()===t.split(".")[1].toLowerCase()))v=NaN;
-    else throw Error("未知引用 "+(t||"或缺少参数"));
-    while(Object.hasOwn(prec,tokens[pos])&&prec[tokens[pos]]>=min){
-      const op=tokens[pos++],b=parse(prec[op]+1);
-      if(!Number.isFinite(v)||!Number.isFinite(b)){v=NaN;continue;}
-      v=({"+":v+b,"-":v-b,"*":v*b,"/":v/b,"<":+(v<b),">":+(v>b),"<=":+(v<=b),">=":+(v>=b),"==":+(v===b),"!=":+(v!==b)})[op];
+    else{
+      const field=Object.keys(values).find(k=>k.toUpperCase()===fn);
+      if(field!==undefined)v=numeric(values[field])?Number(values[field]):NaN;
+      else if(typeof t==="string"&&/^m[0-9]+\.\w+$/i.test(t)&&Number(t.split(".")[0].slice(1))>=1&&Number(t.split(".")[0].slice(1))<=10080&&
+        ruleModel()?.indicator_library.some(d=>d.id.toLowerCase()===t.split(".")[1].toLowerCase()))v=NaN;
+      else throw Error("未知引用 "+(t||"或缺少参数"));
     }
-    return v;
+    let comparison=false;
+    while(Object.hasOwn(prec,tokens[pos])&&prec[tokens[pos]]>=min){
+      const op=tokens[pos++];
+      if(comparison&&prec[op]===3)throw Error("请将连续比较拆成多个条件");
+      comparison=prec[op]===3;
+      const b=next(prec[op]+(op==="^"?0:1));
+      if(!Number.isFinite(v)||!Number.isFinite(b)){v=NaN;continue;}
+      v=({"+":v+b,"-":v-b,"*":v*b,"/":v/b,"%":v%b,"^":v**b,"&&":+(!!v&&!!b),"||":+(!!v||!!b),"<":+(v<b),">":+(v>b),"<=":+(v<=b),">=":+(v>=b),"==":+(v===b),"!=":+(v!==b)})[op];
+    }
+    return Number.isFinite(v)?v:NaN;
   }
   const value=parse();if(pos!==tokens.length)throw Error("请检查运算符");
   return Number.isFinite(value)?value:null;

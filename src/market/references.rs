@@ -45,6 +45,8 @@ impl ReferenceClock {
 
 #[derive(Default)]
 pub(crate) struct Publications {
+    interest: usize,
+    oi_digest: Sha256,
     events: usize,
     cross: usize,
     linked: Sha256,
@@ -71,6 +73,20 @@ impl Publications {
             self.cross += 1;
         }
         let mut digest = self.digest.clone();
+        while let Some(row) = job
+            .data
+            .open_interest
+            .get(self.interest)
+            .filter(|r| r.visible() <= now)
+        {
+            self.oi_digest.update(b"oi:");
+            self.oi_digest.update(serde_json::to_vec(row)?);
+            self.oi_digest.update([0]);
+            self.interest += 1;
+        }
+        if self.interest > 0 {
+            digest.update(self.oi_digest.clone().finalize());
+        }
         if self.cross > 0 {
             digest.update(self.linked.clone().finalize());
         }

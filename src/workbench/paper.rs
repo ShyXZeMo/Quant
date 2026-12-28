@@ -296,13 +296,18 @@ impl Task {
                         Source::File { .. } => anyhow::bail!("固定归档不能跟随"),
                     }
                 };
-                let (bars, rows) = tokio::try_join!(primary, linked)?;
+                let (bars, rows, interest) = tokio::try_join!(
+                    primary,
+                    linked,
+                    super::interest::next(job, &job.instrument, cursor, end, None)
+                )?;
                 check_range(&bars, step as u32, cursor, end)?;
-                Ok::<_, anyhow::Error>((bars, rows))
+                Ok::<_, anyhow::Error>((bars, rows, interest))
             }
             .await;
             let bars = match input {
-                Ok((bars, rows)) => {
+                Ok((bars, rows, interest)) => {
+                    stream.append_interest(interest)?;
                     stream.set_cross(rows);
                     bars
                 }

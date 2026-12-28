@@ -64,6 +64,7 @@ impl<'a> BatchInputs<'a> {
                     && job.data.archive == prior.data.archive
                     && job.data.warmup_5m == prior.data.warmup_5m
                     && job.data.cross == prior.data.cross
+                    && job.data.open_interest == prior.data.open_interest
             }) {
                 self.tapes.entry(run.exchange).or_insert(prior);
                 self.ids.insert(key, id.clone());

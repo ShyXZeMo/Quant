@@ -121,6 +121,40 @@ pub(super) async fn templates(Extension(_a): Extension<Access>) -> Json<Vec<Valu
     Json(Catalog::templates())
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ScriptRequest {
+    source: String,
+    #[serde(default)]
+    parameters: crate::strategy::script::Parameters,
+}
+
+pub(super) async fn compile_script(
+    State(db): State<Store>,
+    Extension(a): Extension<Access>,
+    Json(input): Json<ScriptRequest>,
+) -> Api<Json<crate::strategy::script::Compiled>> {
+    let catalog = Catalog::load(&db, &a, None).await?;
+    Ok(Json(
+        crate::strategy::script::compile(
+            &input.source,
+            &catalog.indicator_catalog,
+            &input.parameters,
+        )?
+        .editable(&input.source)?,
+    ))
+}
+
+pub(super) async fn source(
+    State(db): State<Store>,
+    Extension(a): Extension<Access>,
+    Json(profile): Json<Value>,
+) -> Api<Json<Value>> {
+    let catalog = Catalog::load(&db, &a, None).await?;
+    let source = catalog.script_for(&profile)?;
+    Ok(Json(json!({"source":source})))
+}
+
 pub(super) async fn normalize(
     State(db): State<Store>,
     Extension(a): Extension<Access>,

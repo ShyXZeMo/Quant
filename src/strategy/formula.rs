@@ -61,7 +61,7 @@ pub enum Var {
 }
 
 impl Var {
-    fn named(s: &str) -> Result<Self> {
+    pub(super) fn named(s: &str) -> Result<Self> {
         Ok(match s {
             "PRICE" => Self::Price,
             "MARK" => Self::Mark,
@@ -243,6 +243,7 @@ impl Binder<'_> {
             }
             "BAR" => Clock::Clean,
             other if other.starts_with("REF_") => {
+                ensure!(!self.lib.needs_interest(slot), "联动参照合约没有持仓量时钟");
                 let (i, r) = self
                     .config
                     .references

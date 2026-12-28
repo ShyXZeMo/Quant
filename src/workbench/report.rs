@@ -255,6 +255,7 @@ impl Projection {
         let (curve, stride) = equity(dir, s.start)?;
         let preview: backtest::Preview = read_json(&dir.join("preview.json"))?;
         job.data.cross = Vec::new();
+        job.data.open_interest = Vec::new();
         Ok((
             Self {
                 job,

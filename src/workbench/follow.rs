@@ -151,8 +151,10 @@ async fn read_part(db: &Store, lease: &Lease, head: &Head, end: i64) -> Result<P
     )
     .await?;
     cache::coalesce(&mut changes);
+    let open_interest = super::interest::next(&head.job, inst, start, end, cache.as_ref()).await?;
     Ok(Part {
         bars,
+        open_interest,
         cross,
         changes,
         steps: vec![],

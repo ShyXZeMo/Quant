@@ -1,0 +1,66 @@
+qxs 1
+strategy HS-OI-BTC-N "HS 优选复原 · BTC · 原生持仓量"
+symbol BTC_USDT
+period 15m
+set timing = close
+set first = true
+set hedge = true
+set max_adds = 1
+set warmup = 48
+set confirm_samples = 1
+set leverage = 20
+
+# 这是历史观测推断的规则，交易记录不参与计算。数量为合约持仓量。
+# 切换点取北京时间 2026-11-17 00:00。设为 0 可全程使用上一笔五分钟快照。
+input int cutover = 1794844800 range 0 253402300799
+input int lookback = 16 range 1 96
+input int required_up = 12 range 1 96
+input int history = 2880 range 96 3900
+input float level = 0.9 range 0 1
+input float cap_pct = 3 range 0.01 100
+input int min_gap = 14400 range 0 86400
+input int tick_scale = 10 range 1 100000
+
+# 连续达标上限默认关闭。32 仅用于核对旧样本，未确认平台有此过滤。
+input int max_run = 0 range 0 4096
+require required_up <= lookback
+
+use oi_qty
+use oi_lag5
+use st_line10
+use st_side10
+let snapshot "取样持仓量" = IF(TIME < cutover, oi_qty, oi_lag5)
+let advances "增仓根数" = COUNT(snapshot > snapshot[1], lookback)
+let growth "持仓量增幅 (%)" = ROC(snapshot, lookback)
+let eligible "增仓次数达标" = advances >= required_up
+# 仅统计 [当前时刻 − 30 天, 当前时刻) 的达标样本，未开仓的样本也参加。
+let prior_p90 "历史条件分位" = PRIOR_QUANTILE(growth, eligible, history, level)
+let trigger_pct "开仓增幅门槛 (%)" = MIN(cap_pct, prior_p90)
+let qualifying_run "连续达标根数" = RUNLEN(eligible)
+let candidate "通过增仓过滤" = eligible && growth >= trigger_pct
+let actionable "连续达标次数过滤" = candidate && (max_run == 0 || qualifying_run <= max_run)
+# 每币每 UTC 日首次触发，午夜重置后仍保留最小间隔。
+let pulse "限次后信号" = THROTTLE(actionable, 86400, 1, min_gap)
+plot protective_line "取整趋势轨道" = ROUND(st_line10 * tick_scale) / tick_scale
+
+long = pulse > 0 && st_side10 > 0
+short = pulse > 0 && st_side10 < 0
+
+# 旧回放的仓位和对称止盈止损假设。距离取信号收盘轨道与实际入场价之差。
+fn distance(base, band) = 100 * ABS(base - band) / base
+size = MIN(100, 1200000 / (capacity * entry))
+stop_long = distance(entry, protective_line)
+stop_short = distance(entry, protective_line)
+take_long = distance(entry, protective_line)
+take_short = distance(entry, protective_line)
+set risk.exit_on_opposite = false
+set risk.cooldown_secs = 0
+set risk.trailing = false
+set replay.capital_usdt = 3000
+set replay.fee_per_side_pct = 0.04
+set replay.slippage_per_side_pct = 0
+set replay.spread_full_pct = 0
+set replay.maintenance_pct = 0.5
+set replay.normalized = false
+set replay.start_month = 202601
+set replay.end_month = 202612

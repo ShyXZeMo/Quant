@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn all_templates_use_the_same_editable_rules_without_changing_plans() -> Result<()> {
-    let before = Catalog::default();
+    let before = super::super::presets::original();
     let mut current = before.clone();
     current.normalize();
     for old in before
@@ -73,7 +73,10 @@ fn toggle_modules_in_place_and_collapse_identical_copies_only() -> Result<()> {
 
 #[test]
 fn old_score_card_without_allocation_retains_dynamic_targets() -> Result<()> {
-    let mut old = Catalog::default().find("ETH-A1").unwrap().clone();
+    let mut old = super::super::presets::original()
+        .find("ETH-A1")
+        .unwrap()
+        .clone();
     old.as_object_mut().unwrap().remove("execution_modules");
     let new = convert(&old, "BTC_USDT")?;
     assert_eq!(

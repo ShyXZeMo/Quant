@@ -16,6 +16,69 @@ pub use events::{Event, EventCursor};
 pub use frames::Market;
 use serde::{Deserialize, Serialize};
 
+/// Contract quantity, never notional value. Both clocks are UTC seconds.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpenInterest {
+    pub ts: i64,
+    pub value: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visible_at: Option<i64>,
+}
+
+impl OpenInterest {
+    pub fn visible(self) -> i64 {
+        self.visible_at.unwrap_or(self.ts)
+    }
+    pub fn validate(rows: &[Self]) -> Result<()> {
+        let mut last = None;
+        for &row in rows {
+            ensure!(
+                (0..=253402300799).contains(&row.ts)
+                    && row.ts % 300 == 0
+                    && (row.ts..=253402300799).contains(&row.visible())
+                    && (0.0..=1e20).contains(&row.value)
+                    && last.is_none_or(|p: Self| p.ts < row.ts && p.visible() <= row.visible()),
+                "持仓量无效、重复、时间错位或可见时间逆序 {}",
+                row.ts
+            );
+            last = Some(row);
+        }
+        Ok(())
+    }
+    /// A rolling execution context only needs the maximum OI_AT delay plus
+    /// one boundary. Historical snapshots keep their complete immutable tape.
+    pub(crate) fn trim(rows: &mut Vec<Self>) {
+        if let Some(last) = rows.last() {
+            let cutoff = last.ts - 86400;
+            let n = rows.partition_point(|row| row.ts < cutoff);
+            rows.drain(..n);
+            if rows.capacity() > 2048 {
+                rows.shrink_to_fit()
+            }
+        }
+    }
+    pub(crate) fn append(rows: &mut Vec<Self>, part: Vec<Self>) -> Result<()> {
+        if part.is_empty() {
+            return Ok(());
+        }
+        Self::validate(&part)?;
+        if let Some(previous) = rows.last() {
+            ensure!(
+                part[0].ts > previous.ts && part[0].visible() >= previous.visible(),
+                "持仓量续算时间重复或逆序"
+            );
+        }
+        Self::trim(rows);
+        rows.extend(part);
+        Ok(())
+    }
+    pub fn at(rows: &[Self], ts: i64, as_of: i64) -> Option<f64> {
+        let point = rows.get(rows.binary_search_by_key(&ts, |s| s.ts).ok()?)?;
+        (point.visible() <= as_of).then_some(point.value)
+    }
+}
+
 /// A reference perpetual close at the same 5-minute boundary. On the hour,
 /// include both spot closes in traded-symbol, reference-symbol order.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -30,6 +93,8 @@ pub struct CrossClose {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Dataset {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open_interest: Vec<OpenInterest>,
     /// Server-bound historical clock. Standard candle jobs predate this field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ordered: Option<policy::Ordered>,
@@ -71,6 +136,11 @@ impl Dataset {
     pub fn validate(&self, plan: &Plan) -> Result<()> {
         ensure!(valid_name(&self.version), "数据版本必填");
         plan.validate_interval(self.interval_secs)?;
+        ensure!(
+            !plan.library.uses_open_interest() || !self.open_interest.is_empty(),
+            "策略使用持仓量，缺少 data.open_interest。请使用带 OI 的历史任务或币安 U 本位公开行情"
+        );
+        OpenInterest::validate(&self.open_interest)?;
         if let Some(clock) = &self.ordered {
             ensure!(
                 self.archive.is_some()

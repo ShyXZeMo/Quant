@@ -47,6 +47,7 @@ async fn example(step: u32) -> Result<Job> {
         strategy: plan.strategy,
         basis: None,
         data: Dataset {
+            open_interest: vec![],
             ordered: None,
             replacements: vec![],
             cross,

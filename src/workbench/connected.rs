@@ -262,7 +262,7 @@ mod tests {
             assert!(strategy_block(&plan.strategy).is_none(), "{id}");
             let mut s = plan.strategy;
             let mode = PositionMode::required(s.hedge);
-            let dual = matches!(id, "A3-1" | "D2-1");
+            let dual = matches!(id, "A3-1" | "D2-1" | "HS-OI-BTC-N" | "HS-OI-ETH-N");
             assert_eq!(s.hedge, dual, "{id}");
             assert_eq!(mode.check("dual").is_ok(), dual, "{id}");
             assert_eq!(mode.check("single").is_ok(), !dual, "{id}");

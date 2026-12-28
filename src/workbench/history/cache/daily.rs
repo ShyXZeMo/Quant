@@ -22,7 +22,7 @@ pub(in crate::workbench::history) fn checksum(name: &str, bytes: &[u8]) -> Resul
     Ok(sum)
 }
 
-fn decode(name: &str, data: &[u8], day: i64, step: u32) -> Result<Vec<Bar>> {
+pub(super) fn verified_csv(name: &str, data: &[u8]) -> Result<Vec<u8>> {
     ensure!(data.len() <= LIMIT, "日归档过大");
     let (expected, raw) = data.split_at_checked(32).context("日归档校验码缺失")?;
     ensure!(Sha256::digest(raw)[..] == *expected, "日归档校验失败");
@@ -37,6 +37,10 @@ fn decode(name: &str, data: &[u8], day: i64, step: u32) -> Result<Vec<Bar>> {
     let mut csv = Vec::new();
     file.take(LIMIT as u64 + 1).read_to_end(&mut csv)?;
     ensure!(csv.len() <= LIMIT, "日归档展开过大");
+    Ok(csv)
+}
+fn decode(name: &str, data: &[u8], day: i64, step: u32) -> Result<Vec<Bar>> {
+    let csv = verified_csv(name, data)?;
     let mut reader = csv::ReaderBuilder::new()
         .has_headers(false)
         .from_reader(&csv[..]);

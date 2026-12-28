@@ -69,6 +69,8 @@ pub(super) fn routes() -> Router<Store> {
             get(catalog::sources).post(catalog::training),
         )
         .route("/profiles/normalize", post(catalog::normalize))
+        .route("/profiles/compile", post(catalog::compile_script))
+        .route("/profiles/source", post(catalog::source))
         .route("/profiles/save", post(catalog::save))
         .route("/profiles/a3/save", post(catalog::save))
         .route("/profiles/activate", post(catalog::activate))

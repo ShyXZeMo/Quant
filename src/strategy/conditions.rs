@@ -6,6 +6,14 @@ use super::{
 use anyhow::{Context, Result, bail, ensure};
 
 #[derive(Debug)]
+pub(super) struct TermPosition(pub usize);
+impl std::fmt::Display for TermPosition {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "第 {} 项", self.0)
+    }
+}
+
+#[derive(Debug)]
 enum Term {
     Rule(Formula),
     Nested(Conditions),
@@ -45,11 +53,9 @@ impl Conditions {
         for (i, row) in group.rows.iter().enumerate() {
             ensure!((1e-5..=1e6).contains(&row.weight), "权重必须为正数");
             let term = match (&row.formula, &row.group) {
-                (Some(s), None) => Term::Rule(
-                    binder
-                        .formula(s, scope)
-                        .with_context(|| format!("第 {} 项", i + 1))?,
-                ),
+                (Some(s), None) => {
+                    Term::Rule(binder.formula(s, scope).context(TermPosition(i + 1))?)
+                }
                 (None, Some(g)) => Term::Nested(Self::bind(binder, g, scope, depth + 1)?),
                 _ => bail!("每项必须且只能有公式或子组"),
             };

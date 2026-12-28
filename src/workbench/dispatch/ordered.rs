@@ -181,7 +181,7 @@ impl Warm {
             bars.push(last);
             Ok(bars)
         };
-        let (bars, linked) = tokio::try_join!(
+        let (bars, linked, interest) = tokio::try_join!(
             extension,
             cross::collect(
                 &Source::Public,
@@ -189,11 +189,13 @@ impl Warm {
                 &self.job.strategy,
                 from,
                 start
-            )
+            ),
+            crate::workbench::interest::next(&self.job, &self.signal, from, start, None)
         )?;
         crate::workbench::replay::check_range(&bars, native, from, start)?;
         self.job.data.bars.extend(bars);
         self.job.data.cross.extend(linked);
+        self.job.data.open_interest.extend(interest);
         self.job.data.trade_from = Some(start);
         Ok(())
     }
@@ -343,10 +345,12 @@ impl Desk<'_> {
         };
         let job = self.session.job();
         let mark = bar.mark();
-        let (linked, funding) = tokio::try_join!(
+        let (linked, funding, interest) = tokio::try_join!(
             cross::collect(&Source::Public, &self.signal, &job.strategy, start, end),
-            feed::settlement(&job.instrument, start, end, mark)
+            feed::settlement(&job.instrument, start, end, mark),
+            crate::workbench::interest::next(job, &self.signal, start, end, None)
         )?;
+        self.session.append_interest(interest)?;
         bar.funding_bps = funding.map(|amount| amount / mark * 10000.);
         self.session.set_cross(linked);
         if self.runner.is_some()

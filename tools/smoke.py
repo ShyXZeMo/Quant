@@ -157,6 +157,23 @@ def check(folder, previous=None):
         )
         run("events", "--file", examples / "public/events.json")
         run("import", "--file", folder / "config/ut-hull.json", "--output", root / "config.json")
+        # Compile from the files actually shipped, including the standalone factor library.
+        sources = sorted((folder / "config/strategies").glob("*.qxs"))
+        library = folder / "config/factors.json"
+        assert len(sources) == 16 and library.is_file()
+        for source in sources:
+            profile = root / f"{source.stem}.json"
+            inspection = json.loads(
+                run("compile", "--file", source, "--factors", library, "--output", profile)
+            )
+            assert json.loads(profile.read_bytes())["profile"]["id"] == source.stem
+            if source.stem.startswith("HS-OI-"):
+                assert inspection["open_interest_delays"] == [0, 300]
+            original = json.loads(run("import", "--file", source))
+            imported = json.loads(run("import", "--file", profile))
+            for field in ("strategy", "simulation"):
+                assert original[field] == imported[field], (source.stem, field)
+        print(f"QXS catalog and {len(sources)} strategy round trips passed")
         for source in [book, out, root / "config.json"]:
             assert json.loads(run("validate", "--strategy", source))["nodes"] > 0
         if previous:

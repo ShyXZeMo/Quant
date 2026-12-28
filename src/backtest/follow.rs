@@ -32,6 +32,8 @@ pub(crate) struct Head {
 pub(crate) struct Part {
     pub bars: Vec<Bar>,
     pub cross: Vec<CrossClose>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open_interest: Vec<crate::market::OpenInterest>,
     pub changes: Vec<Replacement>,
     pub steps: Vec<Step>,
 }
@@ -61,7 +63,7 @@ impl Head {
 
     pub fn validate(&self, seed: &str, cursor: i64, step: u32) -> Result<()> {
         ensure!(
-            self.version == ENGINE_VERSION
+            matches!(self.version.as_str(), "0.3.0" | ENGINE_VERSION)
                 && self.seed == seed
                 && self.job.data.interval_secs == step
                 && self.engine.last.is_some_and(|b| b.ts == cursor)
@@ -83,6 +85,16 @@ impl Head {
             part.cross.iter().all(|v| v.ts > last.ts && v.ts <= end),
             "联动数据越过续算区间"
         );
+        ensure!(
+            part.open_interest
+                .iter()
+                .all(|v| v.visible() > last.ts && v.visible() <= end),
+            "持仓量越过续算区间"
+        );
+        self.job
+            .data
+            .open_interest
+            .extend_from_slice(&part.open_interest);
         self.job.data.cross.extend_from_slice(&part.cross);
         let plan = self.job.compile()?;
         for &bar in &part.bars {
@@ -164,6 +176,7 @@ impl Head {
 }
 
 fn keep_last_link(job: &mut Job) {
+    crate::market::OpenInterest::trim(&mut job.data.open_interest);
     if let Some(last) = job.data.cross.last().copied() {
         job.data.cross.clear();
         job.data.cross.push(last);

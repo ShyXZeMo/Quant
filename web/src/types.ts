@@ -42,7 +42,14 @@ export interface Reference {
   min_bars: number
   max_age_secs: number
 }
+export interface OpenInterest {
+  ts: number
+  value: number
+  visible_at?: number
+}
 export interface Dataset {
+  open_interest?: OpenInterest[]
+  trade_from?: number
   references?: Record<string, Bar[]>
   version: string
   interval_secs: number
@@ -179,6 +186,7 @@ export interface Job {
   simulation: Simulation
 }
 export interface Inspection {
+  open_interest_delays?: number[]
   warmup_bars: number
   warmup_secs: number
   nodes: number

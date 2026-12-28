@@ -41,9 +41,12 @@ export function newId() {
 export const byAsset = (kind: string, id: string, draft = false) =>
   assets.value.find((a) => a.kind === kind && a.asset === id && a.draft === draft)
 
+// A slow startup fetch must not replace a newer selection or edits to the current job.
+let selection = 0
 watch(
   current,
   () => {
+    selection++
     check.value = undefined
   },
   { deep: true },
@@ -61,7 +64,9 @@ function begin(job: Job, revision = 0, draft = 0, published?: Job | Strategy, wa
   go('templates')
 }
 function replaceCurrent() {
-  return !dirty.value || window.confirm('当前有未保存的修改。确定放弃并切换模板吗？')
+  if (dirty.value && !window.confirm('当前有未保存的修改。确定放弃并切换模板吗？')) return false
+  selection++
+  return true
 }
 export function template(job: Job) {
   if (!replaceCurrent()) return
@@ -111,7 +116,18 @@ export function dataFor(s: Strategy) {
 }
 export async function openEntry(entry: Entry, duplicate = false) {
   if (!replaceCurrent()) return
+  if (
+    !duplicate &&
+    !entry.draft &&
+    !dirty.value &&
+    sourceId.value === entry.asset &&
+    savedRevision.value === entry.revision &&
+    matchesSaved.value
+  )
+    return
+  const request = selection
   const doc = await asset<Job | Strategy>(entry)
+  if (request !== selection) return
   const content = doc.content
   const job: Job = 'strategy' in content ? content : { ...dataFor(content), strategy: content }
   if (duplicate) {
@@ -129,17 +145,20 @@ export async function openEntry(entry: Entry, duplicate = false) {
       : undefined
   const warnings =
     'strategy' in content ? [] : ['该版本仅含策略。请核对本次行情来源、合约单位和模拟成本。']
-  begin(job, saved?.revision, draft?.revision, latest, warnings)
+  if (request === selection) begin(job, saved?.revision, draft?.revision, latest, warnings)
 }
 export async function editSnapshot(row: JobRow) {
   if (!replaceCurrent()) return
+  const request = selection
   const job = await snapshot(row)
+  if (request !== selection) return
   job.strategy.id = newId()
   job.strategy.name += ' · 复核'
   begin(job)
 }
 export async function importText(text: string) {
   if (!replaceCurrent()) return
+  const request = selection
   const payload = JSON.parse(text)
   if (!payload || typeof payload !== 'object') throw new Error('导入文件需包含策略或任务对象')
   let job: Job
@@ -159,6 +178,7 @@ export async function importText(text: string) {
     job.simulation = data.simulation || job.simulation
     warnings = data.notes
   }
+  if (request !== selection) return
   if (strategies.value.some((entry) => entry.asset === job.strategy.id)) {
     job.strategy.id = newId()
     warnings.push('同名 ID 已存在，已分配新 ID。')

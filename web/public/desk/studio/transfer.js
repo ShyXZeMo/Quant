@@ -20,6 +20,7 @@ function initStrategyExchange(){
   function render(){
     const locked=state.readOnly||!state.profiles||!!state.profileBusy||busy;
     $("import-profile").disabled=locked;
+    $("script-profile").disabled=!state.profiles||!state.draft||!!state.profileBusy||busy;
     $("profile-history").disabled=!state.profiles||!state.draft||!!state.profileBusy||busy||state.isNew;
     $("export-profile").disabled=!state.profiles||!!state.profileBusy||busy||!state.draft||!QuantCalibration.is(state.draft)&&!state.draft.a1_full&&!state.draft.rules&&!isBandProfile(state.draft)&&(!state.draft.score_directions||!state.draft.custom_position);
     $("export-profile").title=state.draft?.rules?"导出策略和因子公式":"包含当前配置与引用的指标公式";
@@ -66,12 +67,14 @@ function initStrategyExchange(){
     const details=el("details");details.append(el("summary","检查完整配置"),el("pre",JSON.stringify(strategyFile(p).profile,null,2),"studio-formula"));host.append(details);
     feedback(id!==p.id?"原 ID 已占用或不可用，已建议新 ID "+id+"。":"");dialog.scrollTop=0;
   }
+  initQxsEditor(profile=>{open();preview({study:true,profile});});
   async function parse(text){
     const turn=++reading;
     try{
       if(new TextEncoder().encode(text).length>512*1024)throw new Error("导入文件不能大于 512 KB。");
-      const result=parseStrategyFile(text);
-      result.profile=await editableProfile(result.profile);
+      const qxs=/^(?:\uFEFF|\s|#[^\n]*\n|\/\/[^\n]*\n)*qxs\s+1\b/i.test(text);
+      const result=qxs?await api("/api/profiles/compile",{source:text}):parseStrategyFile(text);
+      if(!qxs)result.profile=await editableProfile(result.profile);
       result.study=!!result.profile.rules;
       if(turn===reading&&dialog.open&&current())preview(result);
     }catch(e){feedback(e.message);}
@@ -79,7 +82,7 @@ function initStrategyExchange(){
   async function fileChosen(file){
     const turn=++reading;
     try{
-      if(!file||!file.name.toLowerCase().endsWith(".json")||file.size>512*1024)throw new Error("请选择 512 KB 以内的 JSON 文件。");
+      if(!file||!/\.(json|qxs)$/i.test(file.name)||file.size>512*1024)throw new Error("请选择 512 KB 以内的 JSON 文件或 256 KiB 以内的 QXS 文件。");
       const data=await file.text();
       if(turn===reading&&dialog.open&&current())parse(data);
     }catch(e){feedback(e.message);}

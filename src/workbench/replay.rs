@@ -735,6 +735,11 @@ impl Research {
         progress: &Preparation,
     ) -> Result<Job> {
         let (plan, simulation) = self.compile()?;
+        super::interest::supported(
+            matches!(source, Source::Public),
+            &self.exchange,
+            &plan.library,
+        )?;
         if let Some(tape) = plan
             .strategy
             .events
@@ -792,6 +797,9 @@ impl Research {
             cache.as_ref().map(|c| (c, &mut replacements)),
         )
         .await?;
+        let open_interest =
+            super::interest::collect(&source, &inst, &plan.library, start, until, cache.as_ref())
+                .await?;
         let input = super::tape::Freeze {
             store: db,
             access: a,
@@ -806,6 +814,7 @@ impl Research {
         replacements.extend(meta.replacements);
         super::history::cache::coalesce(&mut replacements);
         let data = Dataset {
+            open_interest,
             ordered: None,
             replacements,
             cross,
@@ -849,6 +858,7 @@ impl Research {
             s.period_secs,
             &plan.periods,
             s.events.is_some(),
+            plan.library.interest_delays().collect::<Vec<_>>(),
             confirmation,
             peer,
         ))
@@ -895,6 +905,9 @@ impl Research {
                 continue;
             }
             let old = db.job_snapshot(a, &id).await?;
+            if plan.library.uses_open_interest() == old.data.open_interest.is_empty() {
+                continue;
+            }
             if matches!(source, Source::Public)
                 && old.data.replacements.iter().any(|r| r.legacy_aggregation())
             {

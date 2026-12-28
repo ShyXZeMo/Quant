@@ -135,6 +135,7 @@ async fn compute(tape: Source, q: Input, preview: bool) -> Result<Value> {
         source: tape.key().into(),
     };
     let (plan, simulation) = data.compile()?;
+    crate::workbench::interest::supported(data.source == "public", &data.exchange, &plan.library)?;
     let inst = tape.instrument(&data.exchange, &data.symbol).await?;
     let (first, warmup_5m) = data.warmup(&tape, &plan, &inst).await?;
     ensure!(
@@ -151,6 +152,15 @@ async fn compute(tape: Source, q: Input, preview: bool) -> Result<Value> {
         until,
     )
     .await?;
+    let open_interest = crate::workbench::interest::collect(
+        &tape,
+        &inst,
+        &plan.library,
+        data.first(&tape, &plan)?,
+        until,
+        None,
+    )
+    .await?;
     let job = Job {
         format: JOB_FORMAT.into(),
         strategy: plan.strategy.clone(),
@@ -158,6 +168,7 @@ async fn compute(tape: Source, q: Input, preview: bool) -> Result<Value> {
         simulation,
         basis: None,
         data: Dataset {
+            open_interest,
             ordered: None,
             replacements: vec![],
             cross,

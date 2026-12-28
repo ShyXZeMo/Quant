@@ -5,6 +5,8 @@ use std::collections::VecDeque;
 
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
 pub(super) enum Rolling {
+    Sum,
+    MeanDeviation,
     Sma,
     Ema,
     Rma,
@@ -18,6 +20,8 @@ pub(super) enum Rolling {
 impl Rolling {
     pub fn named(name: &str) -> Option<Self> {
         Some(match name {
+            "SUM" => Self::Sum,
+            "AVEDEV" => Self::MeanDeviation,
             "SMA" => Self::Sma,
             "EMA" => Self::Ema,
             "RMA" => Self::Rma,
@@ -117,7 +121,7 @@ impl Window {
                 }
                 ready.then_some(result)
             }
-            Sma | Wma | Std => {
+            Sum | MeanDeviation | Sma | Wma | Std => {
                 let full = self.samples.len() == n;
                 let origin = if count == 1 { x } else { self.origin };
                 let old = if full { self.samples[0]? - origin } else { 0. };
@@ -128,6 +132,19 @@ impl Window {
                     + diff * (n.min(count as usize) as f64);
                 // Periodic translation keeps variance accurate on large price baselines.
                 let result = match op {
+                    Sum => origin * size + sum,
+                    MeanDeviation if ready => {
+                        let mean = origin + sum / size;
+                        let old = self
+                            .samples
+                            .iter()
+                            .skip(usize::from(full))
+                            .flatten()
+                            .map(|v| (v - mean).abs())
+                            .sum::<f64>();
+                        (old + (x - mean).abs()) / size
+                    }
+                    MeanDeviation => 0.,
                     Sma => origin + sum / size,
                     Wma => origin + weighted / (size * (size + 1.) / 2.),
                     _ => (sum2 / size - (sum / size).powi(2)).max(0.).sqrt(),
@@ -186,6 +203,44 @@ pub(super) struct Bands {
 }
 
 impl Bands {
+    /// Wilder ATR with bands clamped before testing the current close.
+    /// STDIR is retained below with its original prior-band convention.
+    pub(super) fn supertrend_close(prev: Option<Self>, bar: Bar, width: f64) -> Self {
+        let mid = (bar.high + bar.low) / 2.;
+        let (mut floor, mut ceiling) = (mid - width, mid + width);
+        let mut direction = -1;
+        if let Some(p) = prev {
+            if p.last >= p.floor {
+                floor = floor.max(p.floor)
+            }
+            if p.last <= p.ceiling {
+                ceiling = ceiling.min(p.ceiling)
+            }
+            direction = match p.direction {
+                -1 if bar.close > ceiling => 1,
+                1 if bar.close < floor => -1,
+                s => s,
+            };
+        }
+        Self {
+            last: bar.close,
+            floor,
+            ceiling,
+            direction,
+            older: None,
+        }
+    }
+    pub(super) fn active(self) -> f64 {
+        if self.direction > 0 {
+            self.floor
+        } else {
+            self.ceiling
+        }
+    }
+    pub(super) fn side(self) -> f64 {
+        f64::from(self.direction)
+    }
+
     pub fn supertrend(prev: Option<Self>, bar: Bar, width: f64) -> (f64, Self) {
         let mid = (bar.high + bar.low) / 2.;
         let (mut floor, mut ceiling) = (mid - width, mid + width);

@@ -1,0 +1,52 @@
+qxs 1
+strategy UT-S1 "UT-S1 · ETH 方向过滤与移动止盈（模拟）"
+symbol ETH_USDT
+period 15m
+set timing = intrabar
+set first = true
+set hedge = false
+set leverage = 2
+set max_adds = 0
+set warmup = 310
+set clean_warmup = 42
+set percentage_budget = true
+
+use ut_trail_4 as ut_trail
+use ut_signal_4 as ut_signal
+use hull_ma
+use hull_signal "Hull 方向"
+use floor20
+use ceiling20
+use atr_value
+use e96
+use e12ago
+
+market = IF(side > 0, price < 0.8 * prev.ceiling20 + 0.2 * prev.floor20, price > 0.2 * prev.ceiling20 + 0.8 * prev.floor20)
+long = cur.ut_signal > 0
+long = cur.hull_signal > 0
+long = price < 0.8 * prev.ceiling20 + 0.2 * prev.floor20
+long = 1 * (prev.e96 - prev.e12ago) > 0
+short = cur.ut_signal < 0
+short = cur.hull_signal < 0
+short = price > 0.2 * prev.ceiling20 + 0.8 * prev.floor20
+short = -1 * (prev.e96 - prev.e12ago) > 0
+
+size = MIN(40, 0.101 / MAX(0.001, capacity))
+stop_long = MIN(3, MAX(1.5, 100 * (entry - bar.floor20 + 8 * hour.atr_value) / entry))
+stop_short = MIN(3, MAX(1.5, 100 * (bar.ceiling20 - entry + 8 * hour.atr_value) / entry))
+activation = 1.5
+giveback = 45
+wick = deviation > 1
+set risk.trailing = true
+tighten age >= 96 => 3.5
+tighten age >= 168 => 2.5
+
+set replay.capital_usdt = 8.194162252502
+set replay.end_month = 202611
+set replay.fee_per_side_pct = 0.05
+set replay.maintenance_pct = 0.3
+set replay.normalized = false
+set replay.slippage_per_side_pct = 0.02
+set replay.spread_full_pct = 0.02
+set replay.start_month = 202212
+module execution = {"lots":{"add_interval_minutes":60,"add_max_hours":336,"add_partial_pct":0,"add_scale":0.5,"daily_cut_pct":1.5,"daily_lock_pct":2,"loss_limit":2,"loss_scale":1,"lot_risk_fraction":1,"max_hours":336,"partial_pct":0,"risk_pct":3}}

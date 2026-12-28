@@ -3,6 +3,7 @@
 //! verified Parquet snapshot before the engine can see any prices.
 pub(super) mod daily;
 mod deals;
+pub(in crate::workbench) mod interest;
 mod observations;
 pub(super) use observations::verified_prints;
 mod published;

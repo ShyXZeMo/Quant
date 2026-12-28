@@ -20,7 +20,7 @@ let catalogBase=null,groupBase=[],catalogConflict=false,catalogBusy=false;
 // Earlier strategies may contain chart-only outputs. Retain them across edits.
 let chartRoots=new Set();
 // Previously valid indicator IDs such as "utCross" can still be used as bare references.
-const indicatorReserved=new Set(("open high low close volume o h l c v vol tr sma ema rma wma std hhv llv rsi ref atr abs min max cross crossunder if uttrail stc hull").split(" "));
+const indicatorReserved=new Set(("open high low close volume o h l c v vol tr sma ema rma wma std hhv llv rsi ref atr abs min max neg and or not tanh softsign cross crossunder if uttrail stc hull stdir qqetrail").split(" "));
 const indicatorTemplates={
   custom:[{id:"indicator",name:"数值",expression:"",pane:"separate"}],
   ema:[{id:"ema20",name:"EMA 20",expression:"EMA(close, 20)",pane:"price"}],
@@ -402,7 +402,7 @@ function appendIndicatorDefinition(def,originalId=null,card){
   const pane=scoreField(grid,"绘图位置",scoreOptions([["price","价格主图"],["separate","独立副图"]],def.pane??"separate"));
   section.append(grid);
   const expression=scoreField(section,"输出公式",el("input"));
-  expression.type="text";expression.spellcheck=false;expression.required=true;expression.maxLength=256;
+  expression.type="text";expression.spellcheck=false;expression.required=true;expression.maxLength=512;
   expression.placeholder="例如 EMA(close, 20)";expression.value=def.expression;
   expression.className="studio-expression";
   const parameterGrid=installIndicatorParameters(card.parameters,expression);
@@ -410,8 +410,8 @@ function appendIndicatorDefinition(def,originalId=null,card){
   insert.addEventListener("input",event=>event.stopPropagation());
   insert.addEventListener("change",()=>{
     if(!insert.value)return;
-    if(expression.value.length+insert.value.length+expression.selectionStart-expression.selectionEnd>256){
-      insert.value="";txt("indicator-library-message","插入后超过 256 个字符，请先精简公式。");return;
+    if(expression.value.length+insert.value.length+expression.selectionStart-expression.selectionEnd>512){
+      insert.value="";txt("indicator-library-message","插入后超过 512 个字符，请先精简公式。");return;
     }
     expression.setRangeText(insert.value,expression.selectionStart,expression.selectionEnd,"end");
     insert.value="";expression.focus();expression.dispatchEvent(new Event("input",{bubbles:true}));
@@ -591,8 +591,10 @@ function updateIndicatorEditor(locked,editable){
     card.button.textContent=name||"自定义因子";
     card.legend.textContent=name||"自定义因子";card.summary.textContent="输出 · "+names.join("、");
     const uses=new Set(card.rows.flatMap(row=>savedIndicatorUses(row.originalId).map(use=>use.name)));
-    card.usageNote.textContent=uses.size?"已保存策略引用 · "+[...uses].join("、"):"";
-    card.usageNote.hidden=!uses.size;
+    const snapshots=new Set(card.rows.flatMap(row=>(state.profiles?.indicator_snapshots?.[row.originalId]||[]).map(use=>use.name)));
+    card.usageNote.textContent=[uses.size?"已保存策略引用 · "+[...uses].join("、"):"",
+      snapshots.size?"相同公式的独立副本 · "+[...snapshots].join("、")+"。修改因子库不会改动这些策略。":""].filter(Boolean).join("　");
+    card.usageNote.hidden=!uses.size&&!snapshots.size;
     syncBundleParameters(card);
   }
   for(const row of indicatorRows){
@@ -600,7 +602,7 @@ function updateIndicatorEditor(locked,editable){
     row.id.setCustomValidity(indicatorIdIssue(row));
     row.name.setCustomValidity(row.name.value.trim()?"":"请输入输出名称。");
     const key=row.boundId.toLowerCase(),issue=issues.get(key),refs=[...(deps.get(key)||[])];
-    row.info.textContent=issue||[row.expression.value.length+" / 256",refs.length?"引用 "+refs.join("、"):"直接计算"].join(" · ");
+    row.info.textContent=issue||[row.expression.value.length+" / 512",refs.length?"引用 "+refs.join("、"):"直接计算"].join(" · ");
     row.info.dataset.invalid=issue?"yes":"no";
     row.expression.setCustomValidity(row.expression.value.trim()?issue||"":"请输入输出公式。");
   }
@@ -702,7 +704,7 @@ function filterFactorCards(){
 }
 function studioDependencies(library){
   const available=new Map(library.map(row=>[row.id.toLowerCase(),row]));
-  const allowed=new Set("open high low close volume o h l c v vol tr".split(" "));
+  const allowed=new Set("open high low close volume o h l c v vol tr time bar_index mark_price funding_bps oi open_interest true false self".split(" "));
   const deps=new Map(),issues=new Map();
   for(const d of library){
     const key=d.id.toLowerCase(),refs=new Set();
@@ -711,7 +713,7 @@ function studioDependencies(library){
       if(available.has(name))refs.add(name);
       else if(!allowed.has(name))issues.set(key,"未知字段或输出 "+name);
     }});
-    if(d.expression.length>256)issues.set(key,"公式不能超过 256 个字符");
+    if(d.expression.length>512)issues.set(key,"公式不能超过 512 个字符");
     deps.set(key,refs);
   }
   const seen=new Set(),visiting=new Set();
@@ -760,7 +762,7 @@ function installLiteralControls(row){
         }
         const item=formulaLiterals(box.value)[i];if(!item)return;
         const updated=box.value.slice(0,item.at)+input.value+box.value.slice(item.at+item.value.length);
-        if(updated.length>256){input.setCustomValidity("更新后超过 256 个字符。");return;}
+        if(updated.length>512){input.setCustomValidity("更新后超过 512 个字符。");return;}
         input.setCustomValidity("");editing=true;
         try{box.value=updated;box.dispatchEvent(new Event("input",{bubbles:true}));}
         finally{editing=false;}
@@ -783,8 +785,8 @@ function installFormulaTools(row){
   helper.addEventListener("change",()=>{
     if(!helper.value)return;
     const box=row.expression;
-    if(box.value.length-box.selectionEnd+box.selectionStart+helper.value.length>256){
-      txt("indicator-library-message","插入后超过 256 个字符，请先精简公式。");
+    if(box.value.length-box.selectionEnd+box.selectionStart+helper.value.length>512){
+      txt("indicator-library-message","插入后超过 512 个字符，请先精简公式。");
     }else{
       box.setRangeText(helper.value,box.selectionStart,box.selectionEnd,"end");
       box.dispatchEvent(new Event("input",{bubbles:true}));box.focus();
@@ -829,7 +831,7 @@ function buildSignalOutputs(id,groups){
     const key=id+suffix;
     if(!/^[A-Za-z][A-Za-z0-9_]{0,31}$/.test(key)||indicatorReserved.has(key.toLowerCase())||ids.has(key.toLowerCase()))
       throw new Error("请更换方向 ID，输出 "+key+" 重复、过长或不合法。");
-    if(expression.length>256)throw new Error(name+" 公式超过 256 字，请将部分条件拆成独立因子。");
+    if(expression.length>512)throw new Error(name+" 公式超过 512 字，请将部分条件拆成独立因子。");
     out.push([key,name,expression]);return key;
   };
   function group(which,suffix,title){

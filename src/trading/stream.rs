@@ -73,7 +73,7 @@ impl Trader {
             image.scope == self.scope(&job)? && image.paused_at.is_none(),
             "模拟配置有变更或需要先核对账本"
         );
-        if !job.data.cross.is_empty() {
+        if !job.data.cross.is_empty() || !job.data.open_interest.is_empty() {
             ensure!(
                 image.events == Publications::default().through(&job, until)?,
                 "模拟账本的联动行情与回测快照不一致"
@@ -129,6 +129,9 @@ impl Trader {
 impl PaperStream {
     pub fn last(&self) -> i64 {
         self.image.state.last.expect("verified history").ts
+    }
+    pub(crate) fn append_interest(&mut self, rows: Vec<crate::market::OpenInterest>) -> Result<()> {
+        crate::market::OpenInterest::append(&mut self.job.data.open_interest, rows)
     }
     pub(crate) fn set_cross(&mut self, rows: Vec<crate::market::CrossClose>) {
         self.job.data.cross = rows;

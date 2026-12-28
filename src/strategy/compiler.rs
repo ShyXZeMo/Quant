@@ -9,6 +9,16 @@ use crate::domain::{valid_id, valid_name};
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 
+/// Typed diagnostic context lets the script compiler point to the correct
+/// declaration without matching translated validation messages.
+#[derive(Debug)]
+pub(super) struct RuleField(pub &'static str, pub &'static str);
+impl std::fmt::Display for RuleField {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.1)
+    }
+}
+
 #[derive(Debug)]
 pub struct Plan {
     pub strategy: Strategy,
@@ -33,6 +43,8 @@ pub struct Plan {
 
 #[derive(Debug, Serialize)]
 pub struct Inspection {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub open_interest_delays: Vec<u32>,
     pub nodes: usize,
     pub indicators: usize,
     pub warmup_bars: usize,
@@ -72,6 +84,7 @@ impl Model {
 impl Plan {
     pub fn inspect(&self) -> Inspection {
         Inspection {
+            open_interest_delays: self.library.interest_delays().collect(),
             nodes: self.library.len(),
             indicators: self.strategy.indicators.len(),
             warmup_bars: self
@@ -99,14 +112,19 @@ impl Plan {
                 * s.period_secs as usize,
         };
         let g = &s.groups;
-        let market = Conditions::bind(&mut b, &g.market, Scope::Filter, 1).context("市场过滤")?;
+        let market = Conditions::bind(&mut b, &g.market, Scope::Filter, 1)
+            .context(RuleField("market", "市场过滤"))?;
         let entries = [
-            Conditions::bind(&mut b, &g.long, Scope::Signal, 1).context("做多")?,
-            Conditions::bind(&mut b, &g.short, Scope::Signal, 1).context("做空")?,
+            Conditions::bind(&mut b, &g.long, Scope::Signal, 1)
+                .context(RuleField("long", "做多"))?,
+            Conditions::bind(&mut b, &g.short, Scope::Signal, 1)
+                .context(RuleField("short", "做空"))?,
         ];
         let exits = [
-            Conditions::bind(&mut b, &g.exit_long, Scope::Holding, 1).context("多仓退出")?,
-            Conditions::bind(&mut b, &g.exit_short, Scope::Holding, 1).context("空仓退出")?,
+            Conditions::bind(&mut b, &g.exit_long, Scope::Holding, 1)
+                .context(RuleField("exit_long", "多仓退出"))?,
+            Conditions::bind(&mut b, &g.exit_short, Scope::Holding, 1)
+                .context(RuleField("exit_short", "空仓退出"))?,
         ];
 
         let r = &s.risk;
@@ -120,25 +138,34 @@ impl Plan {
                 .transpose()
         };
         let stop = [
-            percent(&r.stop_long).context("多仓止损")?,
-            percent(&r.stop_short).context("空仓止损")?,
+            percent(&r.stop_long).context(RuleField("stop_long", "多仓止损"))?,
+            percent(&r.stop_short).context(RuleField("stop_short", "空仓止损"))?,
         ];
         let take = [
-            percent(&r.take_long).context("多仓止盈")?,
-            percent(&r.take_short).context("空仓止盈")?,
+            percent(&r.take_long).context(RuleField("take_long", "多仓止盈"))?,
+            percent(&r.take_short).context(RuleField("take_short", "空仓止盈"))?,
         ];
         let size = if let Sizing::Expression { expression } = &s.sizing {
-            let f = b.formula(expression, Scope::Sizing).context("仓位公式")?;
-            f.check_percent(100., true)?;
+            let f = b
+                .formula(expression, Scope::Sizing)
+                .context(RuleField("size", "仓位公式"))?;
+            f.check_percent(100., true)
+                .context(RuleField("size", "仓位公式"))?;
             Some(f)
         } else {
             None
         };
         let trailing = if let Some(t) = &r.trailing {
-            let a = b.formula(&t.activation, Scope::Holding)?;
-            let g = b.formula(&t.giveback, Scope::Holding)?;
-            a.check_percent(100., false)?;
-            g.check_percent(100., false)?;
+            let a = b
+                .formula(&t.activation, Scope::Holding)
+                .context(RuleField("activation", "移动止盈启动"))?;
+            let g = b
+                .formula(&t.giveback, Scope::Holding)
+                .context(RuleField("giveback", "移动止盈回撤"))?;
+            a.check_percent(100., false)
+                .context(RuleField("activation", "移动止盈启动"))?;
+            g.check_percent(100., false)
+                .context(RuleField("giveback", "移动止盈回撤"))?;
             Some((a, g))
         } else {
             None
@@ -146,7 +173,10 @@ impl Plan {
         let wick = r
             .wick
             .as_deref()
-            .map(|v| b.formula(v, Scope::Wick))
+            .map(|v| {
+                b.formula(v, Scope::Wick)
+                    .context(RuleField("wick", "影线过滤"))
+            })
             .transpose()?;
         let mut tighten = vec![];
         for stage in &r.tighten {
@@ -186,7 +216,8 @@ impl Plan {
             .map(|cfg| cfg.compile(&mut b))
             .transpose()?;
         let periods = b.periods;
-        let warmup_secs = s.references.iter().fold(b.required_secs, |n, r| {
+        let seeded_secs = b.required_secs + library.quota_history_secs();
+        let warmup_secs = s.references.iter().fold(seeded_secs, |n, r| {
             n.max(r.min_bars as usize * r.interval_secs as usize + r.delay_secs as usize)
         });
         let warmup_secs = if let Some(a) = &s.stages.adaptive {

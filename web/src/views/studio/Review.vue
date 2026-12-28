@@ -48,6 +48,10 @@ onMounted(validate)
       <Check :size="16" />
       策略编译通过 · 输入已校验 · {{ check.indicators }} 个指标 · {{ check.nodes }} 个共享计算节点 ·
       预热参考 {{ check.warmup_bars }} 根
+      <span v-if="check.open_interest_delays?.length">
+        · 持仓量 {{ job.data.open_interest?.length || 0 }} 条 · 延迟
+        {{ check.open_interest_delays.join(' / ') }} 秒
+      </span>
     </div>
     <div v-else class="note">当前配置需要验证。执行前服务端还会校验行情和采样周期。</div>
   </section>

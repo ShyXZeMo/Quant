@@ -27,6 +27,7 @@ impl Stream {
         &mut self,
         lib: &Library,
         input: Bar,
+        interest: &[super::OpenInterest],
         step: u32,
         preview: bool,
     ) -> Option<&[Option<f64>]> {
@@ -44,7 +45,7 @@ impl Stream {
         if !close && !preview {
             return None;
         }
-        Some(self.tracker.sample(lib, bar, close))
+        Some(self.tracker.sample_with_interest(lib, bar, interest, close))
     }
 }
 
@@ -158,6 +159,7 @@ impl Market {
         let sample = self.main.push(
             &plan.library,
             input,
+            &data.open_interest,
             self.step,
             plan.strategy.timing == crate::strategy::Timing::Intrabar,
         );
@@ -168,12 +170,13 @@ impl Market {
             self.current.copy_from_slice(&self.prev);
         }
         if let Some(s) = &mut self.clean {
-            s.push(&plan.library, clean, self.step, false);
+            s.push(&plan.library, clean, &data.open_interest, self.step, false);
         }
         for stream in &mut self.higher {
             stream.push(
                 &plan.library,
                 clean,
+                &data.open_interest,
                 self.step,
                 plan.scores.is_some() && plan.strategy.timing == crate::strategy::Timing::Intrabar,
             );

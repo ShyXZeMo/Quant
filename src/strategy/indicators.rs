@@ -1,6 +1,7 @@
 //! Interned, topologically sorted series nodes. Named outputs are aliases to slots.
 use super::expression::{Expr, Math, parse};
 use super::functions::Rolling;
+use super::window::Statistic;
 use crate::domain::valid_name;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -31,6 +32,11 @@ pub(super) enum Node {
     Low,
     Close,
     Volume,
+    Time,
+    Index,
+    Mark,
+    Funding,
+    Interest(u32),
     Tr,
     Number(u64),
     Scalar(Math, [usize; 3]),
@@ -43,10 +49,18 @@ pub(super) enum Node {
     Normalize(usize, usize, usize),
     Turn(usize, u64, u64),
     Trend(usize),
+    ClosingTrend(usize, bool),
+    Order(Statistic, usize, usize, usize),
+    Quota(usize, u32, u32, u32),
+    Streak(usize),
+    Since(usize),
+    Hold(usize, usize),
+    Cell(usize, u64),
+    Assign(usize, usize),
     Qqe(usize, usize),
 }
 
-fn field(s: &str) -> Option<Node> {
+pub(super) fn field(s: &str) -> Option<Node> {
     Some(match s {
         "O" | "OPEN" => Node::Open,
         "H" | "HIGH" => Node::High,
@@ -54,6 +68,13 @@ fn field(s: &str) -> Option<Node> {
         "C" | "CLOSE" => Node::Close,
         "V" | "VOL" | "VOLUME" => Node::Volume,
         "TR" => Node::Tr,
+        "TIME" => Node::Time,
+        "BAR_INDEX" => Node::Index,
+        "MARK_PRICE" => Node::Mark,
+        "FUNDING_BPS" => Node::Funding,
+        "OI" | "OPEN_INTEREST" => Node::Interest(0),
+        "TRUE" => Node::Number(1f64.to_bits()),
+        "FALSE" => Node::Number(0f64.to_bits()),
         _ => return None,
     })
 }
@@ -62,7 +83,9 @@ fn field(s: &str) -> Option<Node> {
 pub struct Library {
     pub(super) nodes: Vec<Node>,
     warmups: Vec<usize>,
+    needs_interest: Vec<bool>,
     outputs: BTreeMap<String, usize>,
+    pub(super) cells: usize,
 }
 
 impl Library {
@@ -75,9 +98,31 @@ impl Library {
                 (1..=32).contains(&name.len())
                     && name.as_bytes()[0].is_ascii_alphabetic()
                     && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-                    && field(&name).is_none()
-                    && Rolling::named(&name).is_none()
-                    && Math::named(&name).is_none()
+                    && !matches!(
+                        field(&name),
+                        Some(
+                            Node::Open
+                                | Node::High
+                                | Node::Low
+                                | Node::Close
+                                | Node::Volume
+                                | Node::Tr
+                        )
+                    )
+                    && !matches!(Rolling::named(&name),Some(op) if !matches!(op,Rolling::Sum|Rolling::MeanDeviation))
+                    && !matches!(
+                        name.as_str(),
+                        "MIN"
+                            | "MAX"
+                            | "ABS"
+                            | "NEG"
+                            | "IF"
+                            | "AND"
+                            | "OR"
+                            | "NOT"
+                            | "TANH"
+                            | "SOFTSIGN"
+                    )
                     && !matches!(
                         name.as_str(),
                         "ATR"
@@ -108,6 +153,17 @@ impl Library {
         }
         ensure!(builder.lib.warmup() <= 4096, "指标累计预热超过 4096 根");
         ensure!(builder.lib.nodes.len() <= 2048, "共享计算节点超过 2048 个");
+        let slots: usize = builder
+            .lib
+            .nodes
+            .iter()
+            .map(|n| match n {
+                Node::Window(_, _, n) => *n,
+                Node::Order(_, _, _, n) => 2 * n,
+                _ => 0,
+            })
+            .sum();
+        ensure!(slots <= 262144, "指标窗口总容量超过 262144 项");
         Ok(builder.lib)
     }
 
@@ -129,6 +185,33 @@ impl Library {
     pub fn warmup(&self) -> usize {
         self.warmups.iter().copied().max().unwrap_or(0)
     }
+    /// After the last rolling statistic is initialized, replay another
+    /// calendar bucket and gap to seed time-based quotas at a cold start.
+    pub(crate) fn quota_history_secs(&self) -> usize {
+        self.nodes
+            .iter()
+            .filter_map(|node| match node {
+                Node::Quota(_, bucket, _, gap) => Some((*bucket + *gap) as usize),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0)
+    }
+    pub fn uses_open_interest(&self) -> bool {
+        self.nodes.iter().any(|v| matches!(v, Node::Interest(_)))
+    }
+    pub(super) fn needs_interest(&self, slot: usize) -> bool {
+        self.needs_interest[slot]
+    }
+    pub fn interest_delays(&self) -> impl Iterator<Item = u32> + '_ {
+        self.nodes.iter().filter_map(|n| {
+            if let Node::Interest(v) = n {
+                Some(*v)
+            } else {
+                None
+            }
+        })
+    }
 }
 
 #[derive(Default)]
@@ -137,12 +220,19 @@ struct Builder<'a> {
     visiting: HashSet<String>,
     indices: HashMap<Node, usize>,
     lib: Library,
+    cell: Option<usize>,
 }
 
 impl Builder<'_> {
     fn resolve(&mut self, name: &str) -> Result<usize> {
-        if let Some(node) = field(name) {
-            return Ok(self.intern(node, 1));
+        // Legacy user outputs keep their namespace even when a field is added.
+        if !self.definitions.contains_key(name) {
+            if name == "SELF" {
+                return self.cell.context("SELF 只在 REC 更新表达式中有效");
+            }
+            if let Some(node) = field(name) {
+                return Ok(self.intern(node, 1));
+            }
         }
         if let Some(&slot) = self.lib.outputs.get(name) {
             return Ok(slot);
@@ -157,8 +247,8 @@ impl Builder<'_> {
         let mut pending = vec![&expr];
         while let Some(item) = pending.pop() {
             match item {
-                Expr::Name(id) => {
-                    self.resolve(id)?;
+                Expr::Name(id) if id != "SELF" || self.definitions.contains_key("SELF") => {
+                    self.resolve(id).with_context(|| format!("指标 {name}"))?;
                 }
                 Expr::Call(_, args) => pending.extend(args),
                 _ => {}
@@ -177,6 +267,29 @@ impl Builder<'_> {
             return id;
         }
         let id = self.lib.len();
+        use Node::*;
+        let uses = |i| self.lib.needs_interest(i);
+        let interest = match node {
+            Interest(_) => true,
+            Scalar(op, inputs) => inputs[..op.arity()].iter().any(|&i| uses(i)),
+            Window(_, i, _)
+            | UtSignal(i, _)
+            | Trail(i, _)
+            | Seed(i, _)
+            | Turn(i, _, _)
+            | Trend(i)
+            | ClosingTrend(i, _)
+            | Assign(_, i)
+            | Quota(i, ..)
+            | Streak(i)
+            | Since(i) => uses(i),
+            Order(_, i, j, _) | Cross(i, j, _) | Rsi(i, j) | Qqe(i, j) | Hold(i, j) => {
+                uses(i) || uses(j)
+            }
+            Normalize(i, j, k) => uses(i) || uses(j) || uses(k),
+            _ => false,
+        };
+        self.lib.needs_interest.push(interest);
         self.indices.insert(node, id);
         self.lib.nodes.push(node);
         self.lib.warmups.push(warm);
@@ -227,12 +340,121 @@ impl Builder<'_> {
         if let Some(op) = Rolling::named(name) {
             arity(2)?;
             let x = self.compile(&args[0], depth + 1)?;
-            let period = args[1].int(usize::from(op != Rolling::Lag), 500)?;
+            let period = args[1].int(usize::from(op != Rolling::Lag), 4096)?;
             return Ok(self.window(op, x, period));
         }
         use Node::*;
         Ok(match name {
-            "ATR" | "STDIR" | "UTTRAIL" => {
+            "OI_AT" => {
+                arity(1)?;
+                let seconds = args[0].int(0, 86400)? as u32;
+                ensure!(seconds.is_multiple_of(300), "OI_AT 延迟须为 300 秒的整数倍");
+                self.intern(Interest(seconds), 1)
+            }
+            "REC" => {
+                arity(2)?;
+                ensure!(
+                    self.cell.is_none() && !self.definitions.contains_key("SELF"),
+                    "REC 不支持嵌套或名为 SELF 的指标"
+                );
+                let seed = args[0].number(-1e12, 1e12)?;
+                let idx = self.lib.cells;
+                self.lib.cells += 1;
+                self.cell = Some(self.intern(Cell(idx, seed.to_bits()), 1));
+                let x = self.compile(&args[1], depth + 1)?;
+                self.cell = None;
+                self.intern(Assign(idx, x), self.warm(x))
+            }
+            "THROTTLE" => {
+                arity(4)?;
+                let x = self.compile(&args[0], depth + 1)?;
+                let bucket = args[1].int(1, 31_536_000)? as u32;
+                let limit = args[2].int(1, 1_000_000)? as u32;
+                let gap = args[3].int(0, 31_536_000)? as u32;
+                self.intern(Quota(x, bucket, limit, gap), self.warm(x))
+            }
+            "RUNLEN" | "BARSSINCE" => {
+                arity(1)?;
+                let x = self.compile(&args[0], depth + 1)?;
+                self.intern(
+                    if name == "RUNLEN" {
+                        Streak(x)
+                    } else {
+                        Since(x)
+                    },
+                    self.warm(x),
+                )
+            }
+            "VALUEWHEN" => {
+                arity(2)?;
+                let cond = self.compile(&args[0], depth + 1)?;
+                let x = self.compile(&args[1], depth + 1)?;
+                self.intern(Hold(cond, x), self.warm(cond).max(self.warm(x)))
+            }
+            "QUANTILE" | "PRIOR_QUANTILE" | "MEDIAN" | "PERCENTRANK" => {
+                let prior = name == "PRIOR_QUANTILE";
+                arity(match name {
+                    "QUANTILE" => 3,
+                    "PRIOR_QUANTILE" => 4,
+                    _ => 2,
+                })?;
+                let x = self.compile(&args[0], depth + 1)?;
+                let test = if prior {
+                    self.compile(&args[1], depth + 1)?
+                } else {
+                    self.constant(1.)
+                };
+                let n = args[1 + usize::from(prior)].int(1, 4096)?;
+                let kind = match name {
+                    "PRIOR_QUANTILE" => Statistic::Prior(args[3].number(0., 1.)?.to_bits()),
+                    "QUANTILE" => Statistic::Quantile(args[2].number(0., 1.)?.to_bits()),
+                    "PERCENTRANK" => Statistic::Rank,
+                    _ => Statistic::Median,
+                };
+                self.intern(
+                    Order(kind, x, test, n),
+                    self.warm(x).max(self.warm(test)) + n - usize::from(!prior),
+                )
+            }
+            "ROC" | "CHANGE" | "COUNT" | "EVERY" | "EXISTS" | "ZSCORE" => {
+                arity(2)?;
+                let x = self.compile(&args[0], depth + 1)?;
+                let n = args[1].int(1, 4096)?;
+                match name {
+                    "ROC" | "CHANGE" => {
+                        let earlier = self.window(Rolling::Lag, x, n);
+                        if name == "CHANGE" {
+                            self.math(Math::Sub, &[x, earlier])
+                        } else {
+                            let ratio = self.math(Math::Div, &[x, earlier]);
+                            let one = self.constant(1.);
+                            let diff = self.math(Math::Sub, &[ratio, one]);
+                            let hundred = self.constant(100.);
+                            self.math(Math::Mul, &[diff, hundred])
+                        }
+                    }
+                    "ZSCORE" => {
+                        let m = self.window(Rolling::Sma, x, n);
+                        let std = self.window(Rolling::Std, x, n);
+                        let diff = self.math(Math::Sub, &[x, m]);
+                        self.math(Math::Div, &[diff, std])
+                    }
+                    _ => {
+                        let zero = self.constant(0.);
+                        let flag = self.math(Math::Ne, &[x, zero]);
+                        let count = self.window(Rolling::Sum, flag, n);
+                        match name {
+                            "EVERY" => {
+                                let all = self.constant(n as f64);
+                                self.math(Math::Eq, &[count, all])
+                            }
+                            "EXISTS" => self.math(Math::Gt, &[count, zero]),
+                            _ => count,
+                        }
+                    }
+                }
+            }
+            "ATR" | "STDIR" | "UTTRAIL" | "SUPERTREND" | "ST_SIDE" => {
                 arity(if name == "ATR" { 1 } else { 2 })?;
                 let period = if name == "UTTRAIL" {
                     args[1].int(1, 200)?
@@ -243,10 +465,17 @@ impl Builder<'_> {
                 let atr = self.window(Rolling::Rma, tr, period);
                 match name {
                     "ATR" => atr,
-                    "STDIR" => {
+                    "STDIR" | "SUPERTREND" | "ST_SIDE" => {
                         let factor = self.constant(args[1].number(1e-12, 1000.)?);
                         let width = self.math(Math::Mul, &[atr, factor]);
-                        self.intern(Trend(width), period)
+                        self.intern(
+                            if name == "STDIR" {
+                                Trend(width)
+                            } else {
+                                ClosingTrend(width, name == "ST_SIDE")
+                            },
+                            period,
+                        )
                     }
                     _ => self.intern(Trail(atr, args[0].number(0.1, 100.)?.to_bits()), period + 1),
                 }

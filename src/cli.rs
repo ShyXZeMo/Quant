@@ -1,4 +1,5 @@
 //! CLI grammar and platform defaults, shared by every command.
+pub mod script;
 mod trader;
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
@@ -114,10 +115,56 @@ pub enum Command {
         #[arg(long)]
         output: PathBuf,
     },
+    /// 从离线回放导出各因子、方向、风控与委托计数
+    Trace {
+        #[arg(long)]
+        spec: PathBuf,
+        #[arg(long)]
+        output: PathBuf,
+        /// 逐采样记录，默认仅保留主周期收盘
+        #[arg(long)]
+        all_samples: bool,
+    },
     /// 验证报告中全部文件的校验值
     Verify {
         #[arg(long)]
         report: PathBuf,
+    },
+    /// 编译 QXS 策略，默认导出工作台可直接导入的 JSON
+    Compile {
+        #[arg(long)]
+        file: PathBuf,
+        #[arg(long)]
+        output: Option<PathBuf>,
+        /// 使用 name=value 覆盖输入，可重复指定
+        #[arg(long, value_name = "NAME=VALUE")]
+        param: Vec<String>,
+        /// 使用指定因子库快照代替出厂库（不写入工作区）
+        #[arg(long)]
+        factors: Option<PathBuf>,
+        /// 导出原生执行快照与模拟成本
+        #[arg(long)]
+        native: bool,
+        /// 复用任务的行情与合约精度，按脚本的策略和成本生成完整离线任务
+        #[arg(
+            long,
+            value_name = "JOB",
+            conflicts_with = "native",
+            requires = "output"
+        )]
+        market: Option<PathBuf>,
+    },
+    /// 导出可编辑 QXS 源码并校验执行计划和成本
+    Source {
+        #[arg(long, required_unless_present = "preset", conflicts_with = "preset")]
+        file: Option<PathBuf>,
+        #[arg(long, required_unless_present = "file")]
+        preset: Option<String>,
+        /// 匹配自定义因子库快照，未匹配的公式作为本地定义导出
+        #[arg(long)]
+        factors: Option<PathBuf>,
+        #[arg(long)]
+        output: Option<PathBuf>,
     },
     /// 校验并转换策略，拒绝不兼容的旧字段
     Import {

@@ -11,8 +11,26 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
-static DEFAULTS: LazyLock<Catalog> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../../config/workbench.json")).expect("packaged workbench")
+static DEFAULTS: LazyLock<Catalog> =
+    LazyLock::new(|| super::presets::build().expect("bundled strategies"));
+
+// Revision 0 is also an export boundary for the pre-QXS templates. Keep
+// their archived bytes (including historical score cards) addressable while
+// the current editable defaults and new profiles come from compiled scripts.
+static REVISION_ZERO: LazyLock<Catalog> = LazyLock::new(|| {
+    let mut c = Catalog::default();
+    let original = super::presets::original();
+    for p in c.factor_profiles.iter_mut().chain(&mut c.managed_profiles) {
+        if let Some(archived) = p["id"].as_str().and_then(|id| original.find(id)) {
+            p.clone_from(archived);
+        }
+    }
+    c.active = original.active;
+    if let Some(v) = original.options.get("active_fingerprint") {
+        c.options.insert("active_fingerprint".into(), v.clone());
+    }
+    c.refresh();
+    c
 });
 
 static EDITABLE: LazyLock<Catalog> = LazyLock::new(|| {
@@ -73,7 +91,9 @@ fn preset_revision(p: &Value) -> Option<&str> {
 // Compare the projected view with an old revision only when one side was
 // converted. Keep the original creation time and the original export bytes.
 fn same_version(a: &Value, b: &Value) -> bool {
-    if a == b {
+    // QXS prints integral weights as either 1 or 1.0. The numeric value
+    // matters for version history, while the stored export stays untouched.
+    if crate::strategy::script::equal(a, b) {
         return true;
     }
     let (old, new) = match (a["rules"].is_object(), b["rules"].is_object()) {
@@ -86,13 +106,13 @@ fn same_version(a: &Value, b: &Value) -> bool {
         .ok()
         .flatten()
         .as_ref()
-        == Some(new)
+        .is_some_and(|projected| crate::strategy::script::equal(projected, new))
 }
 
 impl Catalog {
     pub async fn load(db: &Store, a: &Access, revision: Option<u64>) -> Result<Self> {
         if revision == Some(0) {
-            return Ok(Self::default());
+            return Ok(REVISION_ZERO.clone());
         }
         let item:Option<String>=sqlx::query_scalar("SELECT content FROM desk_versions WHERE workspace=? AND (? IS NULL OR revision=?) ORDER BY revision DESC LIMIT 1")
             .bind(&a.workspace).bind(revision.map(|r|r as i64)).bind(revision.map(|r|r as i64)).fetch_optional(&db.app).await?;
@@ -106,6 +126,10 @@ impl Catalog {
                 }
                 if revision.is_none() {
                     catalog.upgrade_presets()?;
+                    library::install(&mut catalog)?;
+                    if !catalog.options.contains_key("indicator_snapshots") {
+                        catalog.refresh();
+                    }
                     super::calibration::attach(db, &a.workspace, &mut catalog);
                     catalog.normalize();
                     // Older workspaces stored a copy of the research defaults.
@@ -279,7 +303,7 @@ impl Catalog {
             newer = profile.map(|p| (revision, created, p));
             oldest = revision;
         }
-        let factory = DEFAULTS.find(id);
+        let factory = REVISION_ZERO.find(id);
         if let Some((revision, created, data)) = newer
             && (oldest > 1 || factory.is_none_or(|p| !same_version(p, &data)))
         {
@@ -307,6 +331,14 @@ impl Catalog {
             .filter(|p| p["rules"].is_object() && p["id"] != "baseline")
             .cloned()
             .collect()
+    }
+
+    pub fn script_for(&self, p: &Value) -> Result<String> {
+        let draft = self.editable(p.get("profile").unwrap_or(p).clone())?;
+        if let Some(text) = super::presets::original_source(self, &draft) {
+            return Ok(text.to_owned());
+        }
+        crate::strategy::script::render(&draft, &self.indicator_catalog)
     }
 
     pub(crate) fn editable(&self, p: Value) -> Result<Value> {
@@ -481,6 +513,7 @@ impl Catalog {
     pub fn refresh(&mut self) {
         let mut defaults = BTreeMap::new();
         let mut usage: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+        let mut copies: BTreeMap<String, Vec<Value>> = BTreeMap::new();
         let mut archived = vec!["baseline"];
         for p in self
             .factor_profiles
@@ -489,6 +522,9 @@ impl Catalog {
             .chain(&self.profiles)
         {
             let Some(id) = p["id"].as_str() else { continue };
+            if id == "baseline" {
+                continue;
+            }
             let r = &p["rules"];
             let m = &p["execution_modules"];
             if m.is_object() && m["context"].is_null() {
@@ -504,6 +540,20 @@ impl Catalog {
                 id,
                 json!({"initial_usdt":super::replay::HISTORY_CAPITAL,"leverage":leverage}),
             );
+            // Pinned equivalents are informative only. They must never block
+            // renaming or removing a shared definition.
+            if let Some(library) = r.get("indicator_library")
+                && let Ok(defs) = serde_json::from_value::<Vec<Indicator>>(library.clone())
+            {
+                for (local, output) in
+                    crate::strategy::script::matched(&defs, &self.indicator_catalog)
+                {
+                    copies
+                        .entry(output.id.clone())
+                        .or_default()
+                        .push(json!({"profile_id":id,"name":p["name"],"local_id":local}));
+                }
+            }
             if let Some(rows) = p["indicator_library"].as_array() {
                 for row in rows {
                     if let Some(key) = row["id"].as_str() {
@@ -516,6 +566,8 @@ impl Catalog {
             }
         }
         self.options.insert("indicator_usage".into(), json!(usage));
+        self.options
+            .insert("indicator_snapshots".into(), json!(copies));
         self.options
             .insert("research_defaults".into(), json!(defaults));
         self.options.insert("archive_only".into(), json!(archived));
@@ -618,7 +670,10 @@ mod tests {
         current.managed_profiles.retain(|p| p["id"] != "ETH-A1");
         save(current, 2).await?;
         assert!(Catalog::load(&db, &a, None).await?.find("ETH-A1").is_none());
-        let mut own = Catalog::default().find("ETH-A1").unwrap().clone();
+        let mut own = super::super::presets::original()
+            .find("ETH-A1")
+            .unwrap()
+            .clone();
         own["name"] = json!("用户已有策略");
         old.managed_profiles.push(own.clone());
         save(old, 3).await?;
@@ -645,7 +700,10 @@ mod tests {
     #[test]
     fn corrects_only_the_untouched_previous_factory_profile() -> Result<()> {
         let mut c = Catalog::default();
-        let mut previous = c.find("ETH-A1").unwrap().clone();
+        let mut previous = super::super::presets::original()
+            .find("ETH-A1")
+            .unwrap()
+            .clone();
         let ctx = previous["execution_modules"]["context"]
             .as_object_mut()
             .unwrap();
@@ -673,7 +731,7 @@ mod tests {
     #[test]
     fn presets_and_indicators_compile() {
         let catalog = Catalog::default();
-        assert_eq!(catalog.factor_profiles.len(), 13);
+        assert_eq!(catalog.factor_profiles.len(), 15);
         assert_eq!(catalog.managed_profiles.len(), 1);
         let defaults = catalog.options["research_defaults"].as_object().unwrap();
         assert_eq!(
@@ -691,7 +749,7 @@ mod tests {
             assert!(catalog.find(id).is_none());
         }
         super::super::profile::validate(catalog.find("ETH-A1").unwrap()).unwrap();
-        assert_eq!(catalog.indicator_catalog.len(), 64);
+        assert_eq!(catalog.indicator_catalog.len(), 102);
         Library::compile(&catalog.indicator_catalog).unwrap();
         for p in &catalog.factor_profiles {
             super::super::profile::validate(p).unwrap_or_else(|e| panic!("{} {e:#}", p["id"]));

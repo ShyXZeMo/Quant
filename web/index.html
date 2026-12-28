@@ -10,6 +10,7 @@
     <link rel="stylesheet" href="/desk/runtime/terminal.css" />
     <link rel="stylesheet" href="/desk/studio/calibrated.css" />
     <link rel="stylesheet" href="/desk/studio/components.css" />
+    <link rel="stylesheet" href="/desk/studio/script.css" />
     <script type="module" src="/src/main.ts"></script>
     <script defer src="/desk/session-sync.js"></script>
     <script defer src="/desk/session.js"></script>
@@ -53,6 +54,7 @@
     <script defer src="/desk/studio/events.js"></script>
     <script defer src="/desk/studio/conditions.js"></script>
     <script defer src="/desk/studio/preview.js"></script>
+    <script defer src="/desk/studio/script.js"></script>
     <script defer src="/desk/studio/transfer.js"></script>
     <script defer src="/desk/studio/history.js"></script>
     <script defer src="/desk/shell/startup.js"></script>
@@ -1170,6 +1172,26 @@
                   </div>
                   <div class="work-buttons">
                     <div class="strategy-actions" role="group" aria-label="当前策略操作">
+                      <button
+                        type="button"
+                        id="script-profile"
+                        title="策略源码"
+                        aria-label="策略源码"
+                        disabled
+                      >
+                        <svg
+                          viewBox="0 0 24 24"
+                          aria-hidden="true"
+                          fill="none"
+                          stroke="currentColor"
+                          stroke-width="1.8"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                        >
+                          <path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16" />
+                        </svg>
+                        <span>策略源码</span>
+                      </button>
                       <button
                         type="button"
                         id="profile-history"
@@ -2892,6 +2914,87 @@
         <button type="submit" class="button primary">作为必选条件加入</button>
       </form>
     </dialog>
+    <dialog class="studio-dialog" id="script-dialog" aria-labelledby="script-title">
+      <div class="dialog-head">
+        <h2 id="script-title">
+          策略源码
+          <small>QXS 1</small>
+        </h2>
+        <button type="button" class="icon-button" id="script-close" aria-label="关闭源码编辑器">
+          ×
+        </button>
+      </div>
+      <div class="script-tools">
+        <button type="button" id="script-load" class="text-link">打开文件</button>
+        <input hidden id="script-file" type="file" accept=".qxs,text/plain" />
+        <button type="button" id="script-example" class="text-link">均线示例</button>
+        <button type="button" id="script-restore" class="text-link">还原草稿源码</button>
+        <button type="button" id="script-download" class="text-link">下载 .qxs</button>
+        <button type="button" id="script-json" class="text-link" disabled>下载策略 JSON</button>
+      </div>
+      <div class="script-grid">
+        <div class="script-editor">
+          <div id="script-numbers" aria-hidden="true"></div>
+          <pre id="script-paint" aria-hidden="true" hidden></pre>
+          <textarea
+            id="script-code"
+            aria-label="QXS 源码"
+            spellcheck="false"
+            autocapitalize="off"
+            autocomplete="off"
+            wrap="off"
+            autofocus
+          ></textarea>
+        </div>
+        <aside class="script-inspector">
+          <h3>编译结果</h3>
+          <p id="script-message" role="status" aria-live="polite"></p>
+          <dl id="script-summary"></dl>
+          <section id="script-inputs" hidden>
+            <h3>输入参数</h3>
+            <div id="script-params"></div>
+          </section>
+          <h3>因子库</h3>
+          <input
+            type="search"
+            id="script-search"
+            placeholder="搜索名称或输出 ID"
+            aria-label="搜索因子输出"
+          />
+          <div id="script-outputs"></div>
+          <details>
+            <summary>语法速查</summary>
+            <div class="script-guide">
+              <p>每行一条语句，括号内可换行。用 # 或 // 写注释。</p>
+              <code>input int n = 20 range 2 120</code>
+              <code>require n * 2 &lt;= 200</code>
+              <code>fn diff(a,b) = a - b</code>
+              <code>use ema20</code>
+              <code>plot avg = SMA(C, n)</code>
+              <code>let up = C &gt; C[1]</code>
+              <code>state run = 0 -&gt; IF(up,SELF+1,0)</code>
+              <code>long = up &amp;&amp; C &gt; avg</code>
+              <code>exit_long = gain &gt;= 3</code>
+              <code>stop_long = 2</code>
+              <code>reduce gain &gt; 4 =&gt; 30</code>
+              <code>let top = QUANTILE(C, 96, 0.9)</code>
+              <code>let once = THROTTLE(up, 86400, 1, 14400)</code>
+              <p>按 Ctrl + / 切换行注释，Ctrl + Enter 编译。修改参数后需重新编译。</p>
+              <p>cur、prev、bar、hour 和 m5 指定读数时点。OI_AT 的延迟单位为秒，时间使用 UTC。</p>
+            </div>
+          </details>
+        </aside>
+      </div>
+      <div class="script-actions">
+        <span id="script-caret" aria-live="off"></span>
+        <button type="button" class="button secondary" id="script-compile">
+          编译检查
+          <kbd>Ctrl ↵</kbd>
+        </button>
+        <button type="button" class="button secondary" id="script-copy" disabled>导入为副本</button>
+        <button type="button" class="button primary" id="script-apply" disabled>应用到草稿</button>
+      </div>
+    </dialog>
     <dialog class="studio-dialog" id="import-dialog" aria-labelledby="import-heading">
       <div class="dialog-head">
         <h2 id="import-heading">导入策略</h2>
@@ -2899,12 +3002,12 @@
       </div>
       <div id="import-source">
         <button class="exchange-drop" id="import-pick" type="button">
-          <strong>选择文件或拖入 JSON</strong>
+          <strong>选择文件或拖入 JSON / QXS</strong>
           <span>QuantXZeMo 因子策略、跨市场组合或策略快照</span>
         </button>
-        <input type="file" id="import-file" hidden accept=".json,application/json" />
+        <input type="file" id="import-file" hidden accept=".json,.qxs,application/json,text/plain" />
         <label>
-          或粘贴配置
+          或粘贴配置 / QXS 源码
           <textarea
             id="import-text"
             rows="6"

@@ -141,6 +141,7 @@ impl Bar {
         self.low = self.low.min(next.low);
         self.close = next.close;
         self.mark = next.mark;
+        self.funding_bps = next.funding_bps;
         self.volume += next.volume;
     }
 }

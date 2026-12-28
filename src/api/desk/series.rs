@@ -1,10 +1,14 @@
 use super::{Api, interval};
 use crate::{
     domain::Bar,
+    market::OpenInterest,
+    storage::Store,
     strategy::{Indicator, Library},
+    workbench::interest,
+    workspace::Access,
 };
 use anyhow::{Result, ensure};
-use axum::Json;
+use axum::{Extension, Json, extract::State, http::HeaderMap};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -14,26 +18,106 @@ use std::collections::BTreeMap;
 pub(super) struct Input {
     indicator_library: Vec<Indicator>,
     interval: String,
+    exchange: Option<String>,
+    symbol: Option<String>,
+    #[serde(default)]
+    prime: bool,
+    #[serde(default)]
+    open_interest: Vec<OpenInterest>,
     bars: Vec<(i64, f64, f64, f64, f64, f64)>,
     #[serde(default)]
     offset: usize,
 }
 
-pub(super) async fn calculate(Json(input): Json<Input>) -> Api<Json<Value>> {
+pub(super) async fn calculate(
+    State(db): State<Store>,
+    Extension(a): Extension<Access>,
+    headers: HeaderMap,
+    Json(mut input): Json<Input>,
+) -> Api<Json<Value>> {
+    let lib = Library::compile(&input.indicator_library)?;
+    if lib.uses_open_interest() && !input.bars.is_empty() && input.open_interest.is_empty() {
+        let tape = super::market::source(&db, &a, &headers)?;
+        input.load_interest(&tape, &lib).await?;
+    }
     Ok(Json(
-        tokio::task::spawn_blocking(move || compute(input))
+        tokio::task::spawn_blocking(move || compute(input, lib))
             .await
             .map_err(anyhow::Error::from)??,
     ))
 }
 
-fn compute(input: Input) -> Result<Value> {
+impl Input {
+    async fn load_interest(
+        &mut self,
+        source: &crate::workbench::tape::Source,
+        lib: &Library,
+    ) -> Result<()> {
+        let step = interval(&self.interval)?;
+        let exchange = self.exchange.as_deref().unwrap_or_default();
+        interest::supported(
+            matches!(source, crate::workbench::tape::Source::Public),
+            exchange,
+            lib,
+        )?;
+        let symbol = self.symbol.as_deref().unwrap_or_default();
+        let start = self.bars.first().unwrap().0;
+        let end = self
+            .bars
+            .last()
+            .unwrap()
+            .0
+            .saturating_add(i64::from(step))
+            .min(super::market::now());
+        ensure!(
+            self.bars.len() <= 8192
+                && self.offset <= self.bars.len()
+                && start >= 0
+                && end > start
+                && end - start <= 370 * 86400,
+            "持仓量图表范围无效，单次最多 370 天"
+        );
+        let inst = source.instrument(exchange, symbol).await?;
+        let history = lib.warmup() + lib.quota_history_secs().div_ceil(step as usize);
+        let needed = history.saturating_sub(self.offset);
+        let from = if self.prime && needed > 0 && matches!(step, 300 | 900 | 1800 | 3600) {
+            start.saturating_sub(needed as i64 * i64::from(step))
+        } else {
+            start
+        };
+        ensure!(
+            from >= 0 && (start - from) / i64::from(step) + self.bars.len() as i64 <= 8192,
+            "图表预热超过 8192 根，请缩短周期窗口或在回测中查看"
+        );
+        self.open_interest = interest::collect(source, &inst, lib, from, end, None).await?;
+        if from < start {
+            let history = source.bars(&inst, step, step, from, start).await?;
+            self.offset += history.len();
+            self.bars.splice(
+                0..0,
+                history.into_iter().map(|b| {
+                    (
+                        b.ts - i64::from(step),
+                        b.open,
+                        b.high,
+                        b.low,
+                        b.close,
+                        b.volume,
+                    )
+                }),
+            );
+        }
+        Ok(())
+    }
+}
+
+fn compute(input: Input, lib: Library) -> Result<Value> {
     let step = interval(&input.interval)?;
     ensure!(
         input.bars.len() <= 8192 && input.offset <= input.bars.len(),
         "图表范围超出限制"
     );
-    let lib = Library::compile(&input.indicator_library)?;
+    OpenInterest::validate(&input.open_interest)?;
     let slots = input
         .indicator_library
         .iter()
@@ -65,7 +149,7 @@ fn compute(input: Input) -> Result<Value> {
             }
         }
         prev = Some(bar.ts);
-        let values = track.sample(&lib, bar, true);
+        let values = track.sample_with_interest(&lib, bar, &input.open_interest, true);
         if i >= input.offset {
             times.push(start);
             for (col, &s) in cols.iter_mut().zip(&slots) {
@@ -79,5 +163,7 @@ fn compute(input: Input) -> Result<Value> {
         .map(|row| row.id)
         .zip(cols)
         .collect();
-    Ok(json!({"timestamps":times,"series":series,"warmup":lib.warmup()}))
+    Ok(
+        json!({"timestamps":times,"series":series,"warmup":lib.warmup()+lib.quota_history_secs().div_ceil(step as usize),"open_interest_delays":lib.interest_delays().collect::<Vec<_>>()}),
+    )
 }

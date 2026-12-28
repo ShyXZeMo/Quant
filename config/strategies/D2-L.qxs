@@ -1,0 +1,45 @@
+qxs 1
+strategy D2-L "D2-L · ETH 降风险回调对照（模拟研究）"
+symbol ETH_USDT
+period 15m
+set timing = intrabar
+set first = true
+set hedge = false
+set leverage = 2
+set max_adds = 0
+set warmup = 310
+set clean_warmup = 42
+set percentage_budget = true
+
+use ut_trail "UT 跟踪线"
+use ut_signal "UT 实体确认"
+use hull_ma
+use hull_signal "Hull 方向"
+use floor20
+use ceiling20
+use atr_value
+
+long = cur.ut_signal > 0
+long = cur.hull_signal > 0
+short = cur.ut_signal < 0
+short = cur.hull_signal < 0
+
+size = 75
+stop_long = MIN(IF(adds > 0, 5, 6.5), MAX(1.5, 100 * (entry - bar.floor20 + IF(adds > 0, 5, 9) * hour.atr_value) / entry))
+stop_short = MIN(IF(adds > 0, 5, 6.5), MAX(1.5, 100 * (bar.ceiling20 - entry + IF(adds > 0, 5, 9) * hour.atr_value) / entry))
+activation = IF(adds > 0, 1.8, 2.25)
+giveback = 55
+wick = deviation > 1
+set risk.trailing = true
+tighten age >= IF(adds > 0, 106, 144) => 4
+tighten age >= IF(adds > 0, 192, 262) => 3
+
+set replay.capital_usdt = 8.194162252502
+set replay.end_month = 202611
+set replay.fee_per_side_pct = 0.075
+set replay.maintenance_pct = 0.3
+set replay.normalized = false
+set replay.slippage_per_side_pct = 0.02
+set replay.spread_full_pct = 0.02
+set replay.start_month = 202212
+module execution = {"confirmation":{"breakout_atr":0.5,"confirmation_minutes":10,"rebound_atr":0.3,"recovery_atr":0.3,"retest_atr":0.2,"retest_minutes":15},"lots":{"add_interval_minutes":60,"add_max_hours":336,"add_partial_pct":50,"add_scale":0.5,"daily_cut_pct":1.5,"daily_lock_pct":99,"loss_limit":2,"loss_scale":0.75,"lot_risk_fraction":0.7,"max_hours":720,"partial_pct":0,"risk_pct":2},"setup":{"additional":"firm * aligned * (adx >= 20) * (vol_ratio >= 0.8) * (atr_pct < 0.55) * (rsi_bias < 20)","ema_period":20,"grade":"MIN(1, 0.8 + 0.1 * ((adx >= 25) + (vol_ratio >= 1.5) + burst))","lookback":30,"primary":"firm * aligned * (adx >= 20) * (vol_ratio >= 1.3) * (atr_pct < 0.34) * MAX(pullback * (room >= 1) * (votes >= 2), recent * (room > 1))"}}

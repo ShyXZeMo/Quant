@@ -47,6 +47,7 @@ async fn volume_gated_entries_on_completed_bars() -> anyhow::Result<()> {
         strategy: plan.strategy.clone(),
         basis: None,
         data: Dataset {
+            open_interest: vec![],
             ordered: None,
             replacements: vec![],
             cross: vec![],

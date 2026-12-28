@@ -3,6 +3,7 @@ use super::Store;
 use crate::{
     config::{JOB_FORMAT, Job},
     domain::{valid_id, valid_name},
+    market::OpenInterest,
     strategy::{Indicator, Library, Model, Plan, Strategy},
     workspace::Access,
 };
@@ -37,6 +38,33 @@ pub struct Change {
     pub content: Value,
 }
 
+// Keep the original document limit. A long OI tape is independently bounded
+// and type-checked, including for drafts. Bar data is archived separately.
+fn check_size(kind: &str, content: &Value) -> Result<()> {
+    const DOCUMENT: usize = 512 * 1024;
+    const OI_TAPE: usize = 8 * 1024 * 1024;
+    let total = serde_json::to_vec(content)?.len();
+    if total <= DOCUMENT {
+        return Ok(());
+    }
+    if kind == "strategy"
+        && content["format"] == JOB_FORMAT
+        && let Some(rows) = content["data"]["open_interest"].as_array()
+    {
+        ensure!(total <= DOCUMENT + OI_TAPE, "策略或持仓量快照过大");
+        let bytes = serde_json::to_vec(rows)?;
+        ensure!(bytes.len() <= OI_TAPE, "持仓量快照上限为 8 MiB");
+        ensure!(
+            total - bytes.len() + 2 <= DOCUMENT,
+            "除持仓量外的策略内容超过 512 KiB，请先将主行情归档"
+        );
+        let points: Vec<OpenInterest> = serde_json::from_slice(&bytes)?;
+        OpenInterest::validate(&points)?;
+        return Ok(());
+    }
+    bail!("资源超过 512 KiB。请先将主行情保存到行情中心，或减少内联的事件与联动数据。")
+}
+
 async fn validate(
     store: &Store,
     access: &Access,
@@ -53,10 +81,7 @@ async fn validate(
         matches!(kind, "strategy" | "indicators" | "model"),
         "无效资源类型"
     );
-    ensure!(
-        serde_json::to_vec(&change.content)?.len() <= 512 * 1024,
-        "资源超过 512 KiB。请先将主行情保存到行情中心，或减少内联的事件与联动数据。"
-    );
+    check_size(kind, &change.content)?;
     if draft {
         return Ok(());
     }
@@ -199,5 +224,34 @@ impl Store {
         .await?
         .rows_affected()
             == 1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn large_quantity_tapes_have_independent_limits_and_strict_validation() -> Result<()> {
+        let pts = (1..=20_000)
+            .map(|n| json!({"ts": n * 300, "value": 12000.001}))
+            .collect::<Vec<_>>();
+        let mut doc = json!({"format":JOB_FORMAT,"data":{"open_interest":pts}});
+        assert!(serde_json::to_vec(&doc)?.len() > 512 * 1024);
+        check_size("strategy", &doc)?;
+        assert!(check_size("indicators", &doc).is_err());
+        doc["data"]["open_interest"][1]["ts"] = json!(300);
+        assert!(check_size("strategy", &doc).is_err());
+        doc["data"]["open_interest"][1]["ts"] = json!(600);
+        doc["data"]["open_interest"][1]["payload"] = json!("unrelated");
+        assert!(check_size("strategy", &doc).is_err());
+        doc["data"]["open_interest"][1]
+            .as_object_mut()
+            .unwrap()
+            .remove("payload");
+        doc["name"] = json!("x".repeat(512 * 1024));
+        assert!(check_size("strategy", &doc).is_err());
+        Ok(())
     }
 }

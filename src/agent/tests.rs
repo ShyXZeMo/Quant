@@ -79,7 +79,7 @@ async fn access_and_permission_cannot_be_claimed_in_arguments() -> Result<()> {
     };
     assert_eq!(
         dispatch(&ctx, "strategy_list", json!({})).await?["total"],
-        14
+        16
     );
     assert!(dispatch(&ctx, "backtest_submit", batch()).await.is_err());
     assert!(

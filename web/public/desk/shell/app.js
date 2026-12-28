@@ -102,7 +102,7 @@ async function api(path, body, controller = new AbortController()) {
     options.headers["X-CSRF-Token"]=state.csrf;
   }
   if (body !== undefined) {
-    if(state.readOnly&&!["/api/login","/api/logout","/api/account/refresh","/api/user/login","/api/user/register","/api/user/logout","/api/terminal/preview","/api/event-study","/api/indicator-series","/api/terminal/history","/api/terminal/signals","/api/terminal/candidates"].includes(path)){
+    if(state.readOnly&&!["/api/login","/api/logout","/api/account/refresh","/api/user/login","/api/user/register","/api/user/logout","/api/terminal/preview","/api/event-study","/api/profiles/compile","/api/profiles/source","/api/indicator-series","/api/terminal/history","/api/terminal/signals","/api/terminal/candidates"].includes(path)){
       throw new Error("当前连接只读。请登录自己的工作台账号后操作。");
     }
     if (!state.csrf) throw new Error("本地会话尚未就绪，请刷新页面。");

@@ -195,6 +195,22 @@ pub fn import_strategy(bytes: &[u8]) -> Result<Imported> {
         "未支持的策略版本 {}",
         root["format"]
     );
+    if root["profile"]["rules"]["format"] == "gatequant.factors.v1"
+        && root["profile"]["rules"]["qxs"].is_string()
+    {
+        ensure!(
+            root.as_object().is_some_and(|m| m.len() == 2),
+            "策略封装包含未知字段"
+        );
+        let p = &root["profile"];
+        let symbol = p["rules"]["contract"].as_str().context("缺少合约")?;
+        let (plan, cost) = crate::workbench::profile::compile(p, symbol, &Default::default())?;
+        return Ok(Imported {
+            strategy: plan.strategy,
+            simulation: Some(cost),
+            notes: vec![],
+        });
+    }
     let env: Envelope = decode(bytes)?;
     ensure!(env.format == "gatequant.profile.v1", "封装格式错误");
     let parsed = lower_rules(env.profile)?;

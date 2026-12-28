@@ -1,0 +1,38 @@
+qxs 1
+strategy ETH-A1 "ETH A1 · UT + Hull 联动分仓（无校准）"
+symbol ETH_USDT
+period 15m
+set timing = intrabar
+set first = true
+set hedge = false
+set leverage = 200
+set max_adds = 0
+set warmup = 0
+set clean_warmup = 0
+
+use ut_trail_5 as ut_trail
+use ut_signal_5 as ut_signal
+use hull_ma_2 as hull_ma
+use hull_signal_3 as hull_signal
+use atr_pct as qx_metric_4 "5 分钟 ATR 占比"
+
+market = ((trend == 1) * (side > 0)) + ((trend == -1) * (side < 0))
+long = direction > 0
+short = direction < 0
+
+size = 100
+stop_long = atr_pct * 11.5
+stop_short = atr_pct * 11.5
+activation = 2
+giveback = 50
+wick = 0
+set risk.trailing = false
+
+set replay.capital_usdt = 2000
+set replay.fee_per_side_pct = 0.075
+set replay.maintenance_pct = 0.3
+set replay.slippage_per_side_pct = 0.02
+set replay.spread_full_pct = 0.02
+module scores = {"atr":"qx_metric_4","direction":{"components":[{"mapping":{"bounded":true,"expression":"100 * x","kind":"function"},"name":"UT Bot","output":"ut_signal","periods":[[900,1.0]],"weight":100.0}],"lower":-80.0,"upper":80.0},"regime":{"components":[{"mapping":{"bounded":true,"expression":"100 * x","kind":"function"},"name":"Hull MA","output":"hull_signal","periods":[[900,1.0]],"weight":100.0}],"lower":-40.0,"upper":40.0}}
+module execution_modules = {"allocation":{"addition":"low_vol","budget":3.0,"pilot":20,"pullback":0.007,"weighting":"model"},"context":{"atr_exits":{"stop":[1.2,3.98],"take":[0.32,1.8],"take_multiple":1},"atr_multiple":11.5,"cap":7500,"contract":"ETH_USDT","opposite":"ignore","reference":"BTC_USDT"},"entry":{"confirm":300,"entry":"adaptive"},"margin":{"initial_usdt":2000.0,"pct":10.0},"market":{"basis_flip":0.2,"direction":"both","filter":"basis","flip":0.1,"percentile":0.75,"relative_vol":0.5},"protection":{"failure":0.55,"harvest":"on","recovery":"on","reduce1":25,"reduce2":50,"reduce3":80,"rescue":"on","reverse_bps":15,"same_bps":25,"tail":"on","trail":0.24,"weak":"on"}}
+module performance_risk = {"decay_action":"warn"}

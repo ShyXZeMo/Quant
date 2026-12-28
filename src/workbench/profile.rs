@@ -43,6 +43,12 @@ pub(crate) fn compile(p: &Value, symbol: &str, settings: &Settings) -> Result<(P
     }
     let mut item = if p["rules"]["format"] == "gatequant.factors.v1" {
         let mut row = p.clone();
+        if let Some(text) = row["rules"].as_object_mut().and_then(|m| m.remove("qxs")) {
+            ensure!(
+                text.as_str().is_some_and(|s| s.len() <= 262144),
+                "策略源码格式无效"
+            );
+        }
         if let Some(object) = row.as_object_mut() {
             object.remove("execution_modules");
             object.remove("bitget_margin_mode");

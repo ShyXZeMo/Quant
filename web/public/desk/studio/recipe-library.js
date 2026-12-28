@@ -196,7 +196,7 @@ const RecipeLibrary=(()=>{
     // Validate the proposed composition before handing the detached draft
     // to the editor. A linked allocation can add even when rules.max_adds is 0.
     const issue=moduleIssue(out,m.contract);
-    if(issue)throw conflictAt(issue.message,issue.id==="execution-family"?"linked":null);
+    if(issue)throw conflictAt(issue.message,["execution-family","stage-reference"].includes(issue.id)?"linked":null);
     if(m.execution?.setup&&m.max_adds&&!m.execution.lots)
       throw conflictAt("多周期加仓需要逐笔分仓，请先移除独立追加或启用分仓管理。",m.allocation?"allocation":"lots");
     return {out,added};

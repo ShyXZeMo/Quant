@@ -117,6 +117,9 @@ impl Session {
     pub fn last(&self) -> i64 {
         self.image.state.last.expect("initialized").ts
     }
+    pub(crate) fn append_interest(&mut self, rows: Vec<crate::market::OpenInterest>) -> Result<()> {
+        crate::market::OpenInterest::append(&mut self.job.data.open_interest, rows)
+    }
     pub(crate) fn set_cross(&mut self, rows: Vec<crate::market::CrossClose>) {
         self.job.data.cross = rows;
     }

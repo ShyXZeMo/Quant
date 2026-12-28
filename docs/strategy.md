@@ -2,6 +2,8 @@
 
 主交易台的五步工作流和按账户运行见 [工作台使用说明](workbench.md)。本篇的草稿、完整任务与参数扫描操作位于 [研究工具 → 任务模板](http://127.0.0.1:8787/#tools/templates)，命令行示例使用相同的引擎。
 
+QXS 源码、因子库导入和完整的函数表见 [QXS 1 语言手册](qxs.md)。
+
 ## 输入文件
 
 先看 [9 根手算多头](../examples/rising.json)、[空头](../examples/falling.json)、[联动输入](../examples/linked.json) 和 [双均线趋势](../examples/trend.json)。任务格式为 `quantxzemo.job.v1`，由合约 `instrument`、策略 `strategy`、成本 `simulation` 和数据 `data` 组成。两种历史凯利还须携带 `basis` 回测样本。策略格式为 `quantxzemo.strategy.v1`。
@@ -87,12 +89,12 @@ ts,open,high,low,close,volume,liquidity_lots
 | `side * event_score > 0` | 筛选与最终入场方向相符的事件 |
 | `gain >= 4`、`age >= 24` | 持仓收益百分比或持仓小时数 |
 
-支持加减乘除、比较、`MIN`、`MAX`、`ABS`、`IF`、`AND`、`OR` 和 `NOT`。运算结果为有限数，布尔真值为 1。除零或缺少依赖会返回未知。不可执行脚本、导入模块或访问文件系统。每组最多 12 行，最多嵌套 5 层，总共不超过 160 项。指标最多 128 个，公共计算节点最多 2,048 个。
+支持加减乘除、比较、`MIN`、`MAX`、`ABS`、`IF`、`AND`、`OR` 和 `NOT`。运算结果为有限数，布尔真值为 1。除零或缺少依赖会返回未知。运行时只执行通过编译的策略，不允许加载外部程序或访问文件系统。每组最多 12 行，最多嵌套 5 层，总共不超过 160 项。指标最多 128 个，公共计算节点最多 2,048 个。
 
 | 指标族 | 写法 |
 |---|---|
-| 基础字段 | open、high、low、close、volume、tr，或 O、H、L、C、V |
-| 滚动计算 | SMA、EMA、RMA、WMA、STD、LLV、HHV、REF，传入序列和周期 |
+| 基础字段 | open、high、low、close、volume、tr，或 O、H、L、C、V，以及 TIME、BAR_INDEX、OI、MARK_PRICE、FUNDING_BPS |
+| 滚动计算 | SMA、EMA、RMA、WMA、STD、SUM、AVEDEV、LLV、HHV、REF，传入序列和周期 |
 | 波动与动量 | ATR(14)、RSI(close, 14)、HULL(55)、STDIR(12, 2.5) |
 | 方向与交叉 | UTTRAIL(2, 6)、UTCROSS(trail, 1)、CROSS(fast, slow)、CROSSUNDER(fast, slow) |
 | 其他 | STC(7, 4, 10, 0.5)、STCTURN(stc, 25, 75)、QQETRAIL(rel, 3) |

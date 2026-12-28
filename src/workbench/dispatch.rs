@@ -298,7 +298,7 @@ impl Runner<'_> {
                 }
                 Event::Close => {
                     ensure!(now() - cursor < 2 * step + 3, "出现过期行情，停止自动执行");
-                    let (mut bar, rows) = tokio::try_join!(
+                    let (mut bar, rows, interest) = tokio::try_join!(
                         quotes::closed(&contract, step as u32, cursor),
                         super::cross::collect(
                             &Source::Public,
@@ -306,8 +306,16 @@ impl Runner<'_> {
                             &session.job().strategy,
                             cursor,
                             cursor + step
+                        ),
+                        super::interest::next(
+                            session.job(),
+                            &contract,
+                            cursor,
+                            cursor + step,
+                            None
                         )
                     )?;
+                    session.append_interest(interest)?;
                     session.set_cross(rows);
                     let snapshot = self.snapshot().await?;
                     verify_inventory(&session, &receipts, &snapshot)?;

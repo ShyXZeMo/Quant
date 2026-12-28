@@ -29,6 +29,11 @@ pub(in crate::workbench) async fn activation_data(
     let anchor = (Utc::now().timestamp() - 4) / i64::from(step) * i64::from(step);
     run.from = anchor - 300;
     run.until = anchor;
+    crate::workbench::interest::supported(
+        matches!(source, Source::Public),
+        &contract.exchange,
+        &plan.library,
+    )?;
     let (first, warmup_5m) = run.warmup(source, plan, contract).await?;
     let linked = cross::collect(
         source,
@@ -45,6 +50,15 @@ pub(in crate::workbench) async fn activation_data(
         "预热缺少最新闭合行情"
     );
     Ok(Dataset {
+        open_interest: crate::workbench::interest::collect(
+            source,
+            contract,
+            &plan.library,
+            run.first(source, plan)?,
+            anchor,
+            None,
+        )
+        .await?,
         ordered: None,
         version: format!("{} / {step}s / {anchor}", contract.exchange),
         interval_secs: step,

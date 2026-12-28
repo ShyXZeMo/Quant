@@ -7,8 +7,10 @@ use history::Settlements;
 pub use history::{Basis, Sample, basis};
 mod report;
 pub mod scan;
+mod trace;
 pub(crate) use report::is_report_file;
 pub use report::{Manifest, Preview, Summary, verify};
+pub use trace::trace;
 
 use crate::{
     ENGINE_VERSION,
@@ -56,7 +58,7 @@ impl Checkpoint {
         ensure!(
             matches!(
                 manifest.engine_version.as_str(),
-                "0.1.0" | "0.2.0" | ENGINE_VERSION
+                "0.1.0" | "0.2.0" | "0.3.0" | ENGINE_VERSION
             ) && cp.scope == scope(job)?,
             "续算需要相同的引擎、策略、合约、成本与采样周期"
         );
@@ -67,7 +69,7 @@ impl Checkpoint {
         let last = cp.engine.last.context("检查点无最终行情")?;
         ensure!(
             cp.events == event_history(job, last.visible())?,
-            "历史可见事件或联动行情已修订，需全量重放"
+            "历史可见事件、持仓量或联动行情已修订，需全量重放"
         );
         Ok(cp)
     }

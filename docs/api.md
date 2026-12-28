@@ -2,7 +2,7 @@
 
 静态工作台和 `GET /health` 公开。以下路径以 `/api` 开头。注册与登录成功后，服务端通过 HttpOnly Cookie `qx_session` 维持 12 小时的登录状态。其他受保护请求使用同一 Cookie。所有写请求须带 `X-QuantXZeMo: 1`，浏览器还需同源。已登录请求可带 `X-Quant-Workspace` 检测其他标签页是否切换工作区。工作区由服务端会话确定。
 
-请求和响应主要为 JSON。账号相关请求体上限 4 KiB，其他接口上限 16 MiB，资产文档上限 512 KiB。
+请求和响应主要为 JSON。账号相关请求体上限 4 KiB，其他接口上限 16 MiB，资产文档上限 512 KiB，策略任务的 data.open_interest 通过独立校验后可额外使用 8 MiB。
 
 | 方法及相对路径 | 内容 |
 |---|---|
@@ -51,6 +51,9 @@
 |---|---|
 | GET /profiles | 当前可编辑配置、指标、分组和 revision，equivalent_profiles 将等价 ID 映射到列表代表。显式指定 revision 时返回该版原始快照 |
 | GET /profiles/templates | 可复用的内置策略模板，不写入当前工作区 |
+| POST /profiles/compile | 传入 source 源码和可选 parameters 对象。按当前因子库返回 profile、inputs 和 inspection，只编译，不保存 |
+| POST /profiles/source | 传入可编辑策略对象或工作台导出文件，校验后返回 source。生成规则见 [QXS 1](qxs.md) |
+| POST /indicator-series | 传入 indicator_library、interval、bars，可选 offset。每根为 [开盘秒,开,高,低,收,量]。可附 open_interest 数组。依赖 OI 且未提供时，需选择币安公开行情并传 symbol、exchange，prime 可补充预热 |
 | POST /profiles/normalize | 传入单条策略对象，转换并验证旧评分配置，返回可编辑策略。不保存、不启动 |
 | POST /profiles/save | revision、profile，可传 create_only。/profiles/a3/save 为相同入口 |
 | POST /profiles/activate、/profiles/delete | revision、id。/profiles/a3/delete 为删除别名 |
@@ -58,7 +61,6 @@
 | GET /profiles/versions?strategy_id=A3-1 | 在当前工作区的最近 100 个整库记录中，合并同一策略连续相同的快照，另列内置版本。返回 `revision`、`name` 和保存时间 `created`。`boundary=true` 表示窗口最早的快照，其原始保存时间可能更早。按 `GET /profiles?revision=N` 读取相应快照 |
 | POST /profiles/restore | revision、target，将原版本内容存成新版本 |
 | POST /indicators/save | revision、indicator_catalog、factor_groups，可带 renames 映射 |
-| POST /indicator-series | indicator_library、interval、bars，可选 offset。每根为 [开盘秒,开,高,低,收,量] |
 | GET /symbols、/overview | 合约列表、当前工作区总览 |
 | GET /terminal/candles、/terminal/overview | symbol、exchange、interval，按 before、after 等请求图表窗口 |
 | GET /terminal/live | symbol、exchange、interval，返回同源认证的 SSE 盘中行情。仅 public 与 sample 可用，归档不订阅 |

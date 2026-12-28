@@ -2,7 +2,7 @@
 
 function chartSeriesStyle(def,fallback){
   const expr=(def.expression||"").trim();
-  if(/^UTTRAIL\s*\(/i.test(expr))return {style:"trail",color:"#52dbad"};
+  if(/^(?:UTTRAIL|SUPERTREND)\s*\(/i.test(expr))return {style:"trail",color:"#52dbad"};
   if(/^HULL\s*\(/i.test(expr))return {style:"hull",color:"#8eb9ff"};
   if(/^UTCROSS\s*\(/i.test(expr)||/^hull_signal$/i.test(def.id))
     return {style:"signal",color:"#60d7ae"};
@@ -288,7 +288,7 @@ function createIndicatorChartLayers(pricePanel, redraw, requestHistory, bindNavi
     applyOrder();
     return true;
   }
-  function request(bars,first,end,interval,revision) {
+  function request(bars,first,end,interval,revision,symbol,exchange) {
     if(!library.length||first>=end)return;
     const from=Math.max(0,first-Math.max(180,warmup));
     const key=[interval,revision,from,first,end].join("/");
@@ -314,7 +314,7 @@ function createIndicatorChartLayers(pricePanel, redraw, requestHistory, bindNavi
     timer=setTimeout(async()=>{
       const current=new AbortController();controller=current;
       try{
-        const reply=await api("/api/indicator-series",{indicator_library:library,interval,offset:first-from,
+        const reply=await api("/api/indicator-series",{indicator_library:library,interval,symbol,exchange,offset:first-from,
           bars:input.map(b=>[b.ts,b.open,b.high,b.low,b.close,b.volume])},current);
         if(controller!==current||requestKey!==key)return;
         timestamps=new Map(reply.timestamps.map((ts,i)=>[ts,i]));values=reply.series;sourceBars=input;

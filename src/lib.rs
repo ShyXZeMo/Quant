@@ -22,4 +22,4 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Change when decision semantics or the saved state become incompatible.
 /// UI, authentication and packaging releases must not invalidate existing ledgers.
-pub const ENGINE_VERSION: &str = "0.3.0";
+pub const ENGINE_VERSION: &str = "0.4.0";

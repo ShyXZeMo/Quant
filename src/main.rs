@@ -118,6 +118,15 @@ async fn run(cli: Cli) -> Result<()> {
             let update = calibration::synchronize(v.get("profile").unwrap_or(&v), &input).await?;
             println!("{}", serde_json::to_string_pretty(&update)?);
         }
+        Command::Trace {
+            spec,
+            output,
+            all_samples,
+        } => {
+            let job: Job = read_json(&spec)?;
+            let n = backtest::trace(&job, &root, &output, all_samples)?;
+            println!("已导出 {n} 行因子跟踪 · {}", output.display());
+        }
         Command::Backtest {
             spec,
             offline: _,
@@ -163,14 +172,37 @@ async fn run(cli: Cli) -> Result<()> {
             let manifest = backtest::verify(&report)?;
             println!("校验通过 · {} 个文件", manifest.files.len());
         }
+        Command::Compile {
+            file,
+            param,
+            output,
+            native,
+            market,
+            factors,
+        } => cli::script::compile(file, param, output, native, market, factors)?,
+        Command::Source {
+            file,
+            preset,
+            output,
+            factors,
+        } => cli::script::source(file, preset, output, factors)?,
         Command::Import { file, output } => {
-            let result = import_strategy(&fs::read(file)?)?;
+            let result = if cli::script::is_script(&file) {
+                cli::script::load(&file, vec![], None)?.native()?
+            } else {
+                import_strategy(&fs::read(file)?)?
+            };
             if let Some(path) = output {
                 write_json(&path, &result)?;
             }
             println!("{}", serde_json::to_string_pretty(&result)?);
         }
         Command::Validate { strategy } => {
+            if cli::script::is_script(&strategy) {
+                let result = cli::script::load(&strategy, vec![], None)?;
+                println!("{}", serde_json::to_string_pretty(&result.inspection)?);
+                return Ok(());
+            }
             let bytes = fs::read(strategy)?;
             let input: serde_json::Value = decode(&bytes)?;
             let draft = input.get("profile").unwrap_or(&input);

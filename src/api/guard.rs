@@ -140,6 +140,8 @@ pub(super) async fn authorize(
                 | "/import"
                 | "/preview"
                 | "/desk/indicator-series"
+                | "/desk/profiles/compile"
+                | "/desk/profiles/source"
                 | "/desk/terminal/signals"
                 | "/desk/terminal/candidates"
                 | "/desk/backtest"

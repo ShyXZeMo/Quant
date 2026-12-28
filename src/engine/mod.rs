@@ -116,6 +116,11 @@ impl Engine {
         )
     }
 
+    pub(crate) fn current_factor(&self, slot: usize) -> Option<f64> {
+        use crate::strategy::{Clock, Frames};
+        self.market.value(Clock::Current, slot)
+    }
+
     pub fn advance(
         &mut self,
         job: &Job,

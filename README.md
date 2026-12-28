@@ -4,6 +4,12 @@
 
 [下载稳定版](https://github.com/ShyXZeMo/Quant/releases/latest) · [工作台](docs/workbench.md) · [安装与备份](docs/operations.md) · [软件更新](docs/updates.md) · [MCP 服务](docs/mcp-setup.md)
 
+## 0.4.0 · QXS 策略语言与共享因子库
+
+- [QXS 1 语言手册与示例](docs/qxs.md) 介绍策略源码、参数约束、函数、状态、多周期条件、仓位与退出。工作台和命令行使用同一 Rust 编译器。
+- 14 份原有模板改用 [QXS 源码](config/strategies) 引用共享因子。新工作区包含 102 个因子输出，并提供 [HS 优选 BTC](config/strategies/HS-OI-BTC-N.qxs) 和 [ETH](config/strategies/HS-OI-ETH-N.qxs) 两份基于历史样本的复原配置。旧工作区保留原有策略，新增文件可手动导入。
+- 币安 U 本位持仓量支持独立可见时间，可随离线任务、检查点和报告重放。用 `compile --market` 复用行情，`trace` 导出逐根因子。本次升级需要重启引擎，请在任务空闲时通过「账号设置 → 软件更新」备份并升级。
+
 ## 0.3.33
 
 - Gate 已结束月份优先读取[官方月档](https://www.gate.com/zh/developer/historical_quotes)，即使只选其中一天也适用。下载中断后按文件标识和字节范围续传。新回测会优先恢复月档已经覆盖的跨所补值。
@@ -155,11 +161,11 @@ cargo run --locked -- --data ./local/data web
 
 - 在 Windows 的开发环境运行 `powershell -File tools/build-windows.ps1`，或在 Linux 运行 `sh tools/build-linux.sh`。
 - 已构建时可执行 `python tools/notices.py` 和 `python tools/package.py windows` 或 `python tools/package.py linux`。运行 `python tools/package.py source` 可单独打包源码。打包工具只拷贝发布清单的资源。
-- 验证解压后的安装包可用 `python tools/smoke.py dist/QuantXZeMo-Windows-x64-v0.3.33`，Linux 换成对应目录。
+- 验证解压后的安装包可用 `python tools/smoke.py dist/QuantXZeMo-Windows-x64-v0.4.0`，Linux 换成对应目录。
 - [代码分层与扩展](docs/architecture.md) 说明从哪里添加函数、行情或新执行能力。依赖信息和随附声明见 `THIRD_PARTY_NOTICES.txt`。
 
 ### 兼容范围
 
-- 内置 13 份公式策略和 1 份联动分仓策略，支持评分、指标组合、条件分组、多周期确认、独立逐笔管理和通用分仓。部分模板仅供比较或曾在原回测中亏损，示例不代表收益承诺。旧版指标有对照测试，未承诺不同引擎的成交或收益逐笔一致。
+- 内置 15 份公式策略和 1 份联动分仓策略，支持评分、指标组合、条件分组、多周期确认、独立逐笔管理和通用分仓。部分模板仅供比较或曾在原回测中亏损，示例不代表收益承诺。旧版指标有对照测试，未承诺不同引擎的成交或收益逐笔一致。
 - 一般策略无需校准。公式主动引用 `model_score` 才需要绑定对应的历史模型。当前内置 ETH A1 只保留无校准联动分仓版。修改过的模板、副本、已保存的历史版本、回测和任务快照均保留。
 - 归档与公开行情有不同的数据覆盖。历史标记价、资金费或逐笔数据缺失时，请核对报告备注和模拟假设。当前 API 执行边界与验证范围见 [工作台说明](docs/workbench.md) 和 [验证记录](docs/verification.md)。

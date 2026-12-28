@@ -114,6 +114,7 @@ impl Export {
                 let added = part.bars.len() as u64;
                 writer.extend(part.bars.into_iter().map(Ok))?;
                 job.data.cross.extend(part.cross);
+                job.data.open_interest.extend(part.open_interest);
                 job.data.replacements.extend(part.changes);
                 completed.add(added, 0);
             }

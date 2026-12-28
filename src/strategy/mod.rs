@@ -17,8 +17,10 @@ pub mod layers;
 pub(crate) mod program;
 mod schema;
 mod scoring;
+pub mod script;
 pub use scoring::{Component, Layer, Mapping, ScorePlan, Scores};
 mod tracker;
+mod window;
 
 pub use compiler::{Inspection, Plan};
 pub use conditions::Conditions;

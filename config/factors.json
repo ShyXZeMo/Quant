@@ -1,0 +1,1182 @@
+{
+  "indicator_catalog": [
+    {
+      "id": "ema20",
+      "name": "EMA 20",
+      "expression": "EMA(close, 20)",
+      "pane": "price"
+    },
+    {
+      "id": "ut_trail",
+      "name": "UT Bot 跟踪线",
+      "expression": "UTTRAIL(2, 6)",
+      "pane": "price"
+    },
+    {
+      "id": "ut_signal",
+      "name": "UT Bot 交叉方向",
+      "expression": "UTCROSS(ut_trail, 1)",
+      "pane": "separate"
+    },
+    {
+      "id": "hull_ma",
+      "name": "Hull 均线",
+      "expression": "HULL(55)",
+      "pane": "price"
+    },
+    {
+      "id": "hull_signal",
+      "name": "Hull 价格方向",
+      "expression": "(close > hull_ma) - (close < hull_ma)",
+      "pane": "separate"
+    },
+    {
+      "id": "stc_line",
+      "name": "STC",
+      "expression": "STC(80, 27, 50, 0.5)",
+      "pane": "separate"
+    },
+    {
+      "id": "stc_signal",
+      "name": "STC 高低位方向",
+      "expression": "STCTURN(stc_line, 25, 75)",
+      "pane": "separate"
+    },
+    {
+      "id": "macd_line",
+      "name": "MACD 快慢线差",
+      "expression": "EMA(close, 12) - EMA(close, 26)",
+      "pane": "separate"
+    },
+    {
+      "id": "macd_signal",
+      "name": "MACD 信号线",
+      "expression": "EMA(macd_line, 9)",
+      "pane": "separate"
+    },
+    {
+      "id": "bb_mid",
+      "name": "布林中轨",
+      "expression": "SMA(close, 20)",
+      "pane": "price"
+    },
+    {
+      "id": "bb_upper",
+      "name": "布林上轨",
+      "expression": "bb_mid + 2 * STD(close, 20)",
+      "pane": "price"
+    },
+    {
+      "id": "bb_lower",
+      "name": "布林下轨",
+      "expression": "bb_mid - 2 * STD(close, 20)",
+      "pane": "price"
+    },
+    {
+      "id": "ut_trail_2",
+      "name": "UT 跟踪线",
+      "expression": "UTTRAIL(2, 6)",
+      "pane": "price"
+    },
+    {
+      "id": "ut_signal_2",
+      "name": "UT 实体确认",
+      "expression": "UTCROSS(ut_trail_2, 1)",
+      "pane": "separate"
+    },
+    {
+      "id": "hull_signal_2",
+      "name": "Hull 方向",
+      "expression": "(close > hull_ma) - (close < hull_ma)",
+      "pane": "separate"
+    },
+    {
+      "id": "atr_pct",
+      "name": "ATR 占比",
+      "expression": "100 * ATR(14) / close",
+      "pane": "separate"
+    },
+    {
+      "id": "price_close",
+      "name": "收盘价",
+      "expression": "close",
+      "pane": "separate"
+    },
+    {
+      "id": "floor48",
+      "name": "区间低点",
+      "expression": "LLV(low, 192)",
+      "pane": "separate"
+    },
+    {
+      "id": "ceiling48",
+      "name": "区间高点",
+      "expression": "HHV(high, 192)",
+      "pane": "separate"
+    },
+    {
+      "id": "atr_value",
+      "name": "波动距离",
+      "expression": "ATR(14)",
+      "pane": "separate"
+    },
+    {
+      "id": "floor20",
+      "name": "区间低点",
+      "expression": "LLV(low, 20)",
+      "pane": "separate"
+    },
+    {
+      "id": "ceiling20",
+      "name": "区间高点",
+      "expression": "HHV(high, 20)",
+      "pane": "separate"
+    },
+    {
+      "id": "sq_dir",
+      "name": "超级趋势方向",
+      "expression": "STDIR(10, 3)",
+      "pane": "separate"
+    },
+    {
+      "id": "sq_flip",
+      "name": "趋势翻转",
+      "expression": "(sq_dir != REF(sq_dir, 1)) * sq_dir",
+      "pane": "separate"
+    },
+    {
+      "id": "sq_rsi",
+      "name": "平滑 RSI",
+      "expression": "EMA(RSI(close, 6), 5)",
+      "pane": "separate"
+    },
+    {
+      "id": "sq_width",
+      "name": "QQE 波动",
+      "expression": "EMA(ABS(sq_rsi - REF(sq_rsi, 1)), 11)",
+      "pane": "separate"
+    },
+    {
+      "id": "sq_line",
+      "name": "主 QQE 线",
+      "expression": "QQETRAIL(sq_rsi, 3 * sq_width) - 50",
+      "pane": "separate"
+    },
+    {
+      "id": "sq_second",
+      "name": "次 QQE 线",
+      "expression": "QQETRAIL(sq_rsi, 1.61 * sq_width) - 50",
+      "pane": "separate"
+    },
+    {
+      "id": "sq_hist",
+      "name": "QQE 柱",
+      "expression": "sq_rsi - 50",
+      "pane": "separate"
+    },
+    {
+      "id": "sq_mid",
+      "name": "主线均值",
+      "expression": "SMA(sq_line, 50)",
+      "pane": "separate"
+    },
+    {
+      "id": "sq_dev",
+      "name": "主线带宽",
+      "expression": "0.35 * STD(sq_line, 50)",
+      "pane": "separate"
+    },
+    {
+      "id": "sq_mom",
+      "name": "QQE 动能方向",
+      "expression": "(sq_hist > MAX(3, sq_mid + sq_dev)) - (sq_hist < MIN(-3, sq_mid - sq_dev))",
+      "pane": "separate"
+    },
+    {
+      "id": "ut_trail_3",
+      "name": "UT 跟踪线",
+      "expression": "UTTRAIL(1, 6)",
+      "pane": "price"
+    },
+    {
+      "id": "ut_signal_3",
+      "name": "UT 实体确认",
+      "expression": "UTCROSS(ut_trail_3, 1)",
+      "pane": "separate"
+    },
+    {
+      "id": "hull_ma_2",
+      "name": "Hull 均线",
+      "expression": "HULL(144)",
+      "pane": "price"
+    },
+    {
+      "id": "atr_value_2",
+      "name": "ATR 14",
+      "expression": "ATR(14)",
+      "pane": "separate"
+    },
+    {
+      "id": "atr_pct_2",
+      "name": "ATR 占比",
+      "expression": "100 * atr_value_2 / close",
+      "pane": "separate"
+    },
+    {
+      "id": "last_close",
+      "name": "前收参考",
+      "expression": "close",
+      "pane": "separate"
+    },
+    {
+      "id": "prior_close",
+      "name": "再前一根收盘",
+      "expression": "REF(close, 1)",
+      "pane": "separate"
+    },
+    {
+      "id": "sq_reach",
+      "name": "实体与前收距离",
+      "expression": "ABS(close - REF(close, 1)) / MAX(0.000001, REF(ATR(10), 1))",
+      "pane": "separate"
+    },
+    {
+      "id": "sq_turns",
+      "name": "最近四小时翻转数",
+      "expression": "16 * SMA(ABS(sq_flip), 16)",
+      "pane": "separate"
+    },
+    {
+      "id": "sq_late",
+      "name": "翻转后最多等两根",
+      "expression": "IF(sq_flip != 0, sq_flip, IF(REF(sq_flip, 1) != 0, REF(sq_flip, 1) * (REF(sq_mom, 1) != sq_dir), REF(sq_flip, 2) * (REF(sq_mom, 1) != sq_dir) * (REF(sq_mom, 2) != sq_dir)))",
+      "pane": "separate"
+    },
+    {
+      "id": "mid20",
+      "name": "布林中轨",
+      "expression": "SMA(close, 20)",
+      "pane": "price"
+    },
+    {
+      "id": "dev20",
+      "name": "布林标准差",
+      "expression": "STD(close, 20)",
+      "pane": "separate"
+    },
+    {
+      "id": "rsi14",
+      "name": "相对强弱",
+      "expression": "RSI(close, 14)",
+      "pane": "separate"
+    },
+    {
+      "id": "ut_trail_4",
+      "name": "UT 跟踪线",
+      "expression": "UTTRAIL(3, 10)",
+      "pane": "price"
+    },
+    {
+      "id": "ut_signal_4",
+      "name": "UT 实体确认",
+      "expression": "UTCROSS(ut_trail_4, 1)",
+      "pane": "separate"
+    },
+    {
+      "id": "e96",
+      "name": "e96",
+      "expression": "EMA(close, 96)",
+      "pane": "price"
+    },
+    {
+      "id": "e12ago",
+      "name": "e12ago",
+      "expression": "REF(e96, 12)",
+      "pane": "price"
+    },
+    {
+      "id": "ut_trail_5",
+      "name": "UT Bot 跟踪线",
+      "expression": "UTTRAIL(1, 6)",
+      "pane": "price"
+    },
+    {
+      "id": "ut_signal_5",
+      "name": "UT Bot 交叉方向",
+      "expression": "UTCROSS(ut_trail_5, 1)",
+      "pane": "separate"
+    },
+    {
+      "id": "hull_signal_3",
+      "name": "Hull 价格方向",
+      "expression": "(close > hull_ma_2) - (close < hull_ma_2)",
+      "pane": "separate"
+    },
+    {
+      "id": "ma5",
+      "name": "MA 5",
+      "expression": "SMA(close, 5)",
+      "pane": "price"
+    },
+    {
+      "id": "ma10",
+      "name": "MA 10",
+      "expression": "SMA(close, 10)",
+      "pane": "price"
+    },
+    {
+      "id": "ma20",
+      "name": "MA 20",
+      "expression": "SMA(close, 20)",
+      "pane": "price"
+    },
+    {
+      "id": "ma60",
+      "name": "MA 60",
+      "expression": "SMA(close, 60)",
+      "pane": "price"
+    },
+    {
+      "id": "ema60",
+      "name": "EMA 60",
+      "expression": "EMA(close, 60)",
+      "pane": "price"
+    },
+    {
+      "id": "vol_ratio",
+      "name": "量比 20",
+      "expression": "volume / MAX(0.000001, SMA(volume, 20))",
+      "pane": "separate"
+    },
+    {
+      "id": "rsv9",
+      "name": "KDJ · RSV",
+      "expression": "100 * (close - LLV(low, 9)) / MAX(0.000001, HHV(high, 9) - LLV(low,9))",
+      "pane": "separate"
+    },
+    {
+      "id": "k9",
+      "name": "KDJ · K",
+      "expression": "RMA(rsv9, 3)",
+      "pane": "separate"
+    },
+    {
+      "id": "d9",
+      "name": "KDJ · D",
+      "expression": "RMA(k9, 3)",
+      "pane": "separate"
+    },
+    {
+      "id": "j9",
+      "name": "KDJ · J",
+      "expression": "3 * k9 - 2 * d9",
+      "pane": "separate"
+    },
+    {
+      "id": "atr14",
+      "name": "ATR 14",
+      "expression": "ATR(14)",
+      "pane": "separate"
+    },
+    {
+      "id": "macd_hist",
+      "name": "MACD 柱",
+      "expression": "2 * (macd_line - macd_signal)",
+      "pane": "separate"
+    },
+    {
+      "id": "st_line10",
+      "name": "Supertrend 轨道",
+      "expression": "SUPERTREND(10, 3)",
+      "pane": "price"
+    },
+    {
+      "id": "st_side10",
+      "name": "Supertrend 方向",
+      "expression": "ST_SIDE(10, 3)",
+      "pane": "separate"
+    },
+    {
+      "id": "oi_qty",
+      "name": "合约持仓量",
+      "expression": "OI_AT(0)",
+      "pane": "separate"
+    },
+    {
+      "id": "oi_lag5",
+      "name": "前 5 分钟持仓量",
+      "expression": "OI_AT(300)",
+      "pane": "separate"
+    },
+    {
+      "id": "oi_roc16",
+      "name": "持仓量变化率 (%)",
+      "expression": "ROC(OI_AT(0), 16)",
+      "pane": "separate"
+    },
+    {
+      "id": "oi_up16",
+      "name": "持仓量上升次数",
+      "expression": "COUNT(OI_AT(0) > OI_AT(0)[1], 16)",
+      "pane": "separate"
+    },
+    {
+      "id": "dm_plus14",
+      "name": "正向动向均值",
+      "expression": "RMA(IF(CHANGE(H, 1) > -CHANGE(L, 1), MAX(0, CHANGE(H, 1)), 0), 14)",
+      "pane": "separate"
+    },
+    {
+      "id": "dm_minus14",
+      "name": "负向动向均值",
+      "expression": "RMA(IF(-CHANGE(L, 1) > CHANGE(H, 1), MAX(0, -CHANGE(L, 1)), 0), 14)",
+      "pane": "separate"
+    },
+    {
+      "id": "di_plus14",
+      "name": "+DI 14",
+      "expression": "NZ(100 * dm_plus14 / ATR(14), IF(ATR(14) == 0, 0, dm_plus14))",
+      "pane": "separate"
+    },
+    {
+      "id": "di_minus14",
+      "name": "−DI 14",
+      "expression": "NZ(100 * dm_minus14 / ATR(14), IF(ATR(14) == 0, 0, dm_minus14))",
+      "pane": "separate"
+    },
+    {
+      "id": "dx14",
+      "name": "DX 14",
+      "expression": "IF(di_plus14 + di_minus14 == 0, 0, 100 * ABS(di_plus14 - di_minus14) / (di_plus14 + di_minus14))",
+      "pane": "separate"
+    },
+    {
+      "id": "adx14",
+      "name": "ADX 14",
+      "expression": "RMA(dx14, 14)",
+      "pane": "separate"
+    },
+    {
+      "id": "hlc3",
+      "name": "典型价格",
+      "expression": "(H + L + C) / 3",
+      "pane": "price"
+    },
+    {
+      "id": "cci20",
+      "name": "CCI 20",
+      "expression": "(hlc3 - SMA(hlc3, 20)) / (0.015 * AVEDEV(hlc3, 20))",
+      "pane": "separate"
+    },
+    {
+      "id": "vwap20",
+      "name": "滚动 VWAP 20",
+      "expression": "SUM(((H + L + C) / 3) * V, 20) / SUM(V, 20)",
+      "pane": "price"
+    },
+    {
+      "id": "vwma20",
+      "name": "VWMA 20",
+      "expression": "SUM(C * V, 20) / SUM(V, 20)",
+      "pane": "price"
+    },
+    {
+      "id": "obv_line",
+      "name": "OBV · 初值 0",
+      "expression": "REC(0, SELF + NZ(SIGN(CHANGE(C, 1)), 0) * V)",
+      "pane": "separate"
+    },
+    {
+      "id": "mfi_tp",
+      "name": "MFI 典型价格",
+      "expression": "(H + L + C) / 3",
+      "pane": "price"
+    },
+    {
+      "id": "money_up",
+      "name": "上涨资金流",
+      "expression": "SUM(IF(mfi_tp > mfi_tp[1], mfi_tp * V, 0), 14)",
+      "pane": "separate"
+    },
+    {
+      "id": "money_down",
+      "name": "下跌资金流",
+      "expression": "SUM(IF(mfi_tp < mfi_tp[1], mfi_tp * V, 0), 14)",
+      "pane": "separate"
+    },
+    {
+      "id": "mfi14",
+      "name": "MFI 14",
+      "expression": "IF(money_up + money_down == 0, 50, 100 * money_up / (money_up + money_down))",
+      "pane": "separate"
+    },
+    {
+      "id": "willr14",
+      "name": "Williams %R 14",
+      "expression": "-100 * (HHV(H, 14) - C) / (HHV(H, 14) - LLV(L, 14))",
+      "pane": "separate"
+    },
+    {
+      "id": "roc12",
+      "name": "ROC 12 (%)",
+      "expression": "ROC(C, 12)",
+      "pane": "separate"
+    },
+    {
+      "id": "mom10",
+      "name": "动量 10",
+      "expression": "CHANGE(C, 10)",
+      "pane": "separate"
+    },
+    {
+      "id": "bias20",
+      "name": "乖离率 20 (%)",
+      "expression": "100 * (C / SMA(C, 20) - 1)",
+      "pane": "separate"
+    },
+    {
+      "id": "price_z20",
+      "name": "标准分数 20",
+      "expression": "ZSCORE(C, 20)",
+      "pane": "separate"
+    },
+    {
+      "id": "dc_high20",
+      "name": "唐奇安上轨",
+      "expression": "HHV(H, 20)",
+      "pane": "price"
+    },
+    {
+      "id": "dc_low20",
+      "name": "唐奇安下轨",
+      "expression": "LLV(L, 20)",
+      "pane": "price"
+    },
+    {
+      "id": "dc_mid20",
+      "name": "唐奇安中轨",
+      "expression": "(dc_high20 + dc_low20) / 2",
+      "pane": "price"
+    },
+    {
+      "id": "kc_mid20",
+      "name": "肯特纳中线",
+      "expression": "EMA(C, 20)",
+      "pane": "price"
+    },
+    {
+      "id": "kc_high20",
+      "name": "肯特纳上轨",
+      "expression": "kc_mid20 + 2 * ATR(10)",
+      "pane": "price"
+    },
+    {
+      "id": "kc_low20",
+      "name": "肯特纳下轨",
+      "expression": "kc_mid20 - 2 * ATR(10)",
+      "pane": "price"
+    },
+    {
+      "id": "ema12",
+      "name": "EMA 12",
+      "expression": "EMA(C, 12)",
+      "pane": "price"
+    },
+    {
+      "id": "ema26",
+      "name": "EMA 26",
+      "expression": "EMA(C, 26)",
+      "pane": "price"
+    },
+    {
+      "id": "dema20",
+      "name": "DEMA 20",
+      "expression": "2 * EMA(C, 20) - EMA(EMA(C, 20), 20)",
+      "pane": "price"
+    },
+    {
+      "id": "tema20",
+      "name": "TEMA 20",
+      "expression": "3 * (EMA(C, 20) - EMA(EMA(C, 20), 20)) + EMA(EMA(EMA(C, 20), 20), 20)",
+      "pane": "price"
+    },
+    {
+      "id": "atr_rank96",
+      "name": "ATR 占比排名 (%)",
+      "expression": "PERCENTRANK(ATR(14) / C, 96)",
+      "pane": "separate"
+    },
+    {
+      "id": "vol_p90",
+      "name": "成交量 90% 分位",
+      "expression": "QUANTILE(V, 96, 0.9)",
+      "pane": "separate"
+    }
+  ],
+  "factor_groups": [
+    {
+      "id": "ema20",
+      "name": "EMA 20",
+      "kind": "ema",
+      "outputs": [
+        "ema20"
+      ]
+    },
+    {
+      "id": "ut_trail",
+      "name": "UT Bot",
+      "kind": "ut",
+      "outputs": [
+        "ut_trail",
+        "ut_signal"
+      ]
+    },
+    {
+      "id": "hull_ma",
+      "name": "Hull",
+      "kind": "hull",
+      "outputs": [
+        "hull_ma",
+        "hull_signal",
+        "hull_signal_2"
+      ]
+    },
+    {
+      "id": "stc_line",
+      "name": "STC",
+      "kind": "stc",
+      "outputs": [
+        "stc_line",
+        "stc_signal"
+      ]
+    },
+    {
+      "id": "macd_line",
+      "name": "MACD",
+      "kind": "macd",
+      "outputs": [
+        "macd_line",
+        "macd_signal"
+      ]
+    },
+    {
+      "id": "bb_mid",
+      "name": "布林带",
+      "kind": "boll",
+      "outputs": [
+        "bb_mid",
+        "bb_upper",
+        "bb_lower"
+      ]
+    },
+    {
+      "id": "ut_trail_2",
+      "name": "UT 跟踪线",
+      "kind": "ut",
+      "outputs": [
+        "ut_trail_2",
+        "ut_signal_2"
+      ]
+    },
+    {
+      "id": "atr_pct",
+      "name": "ATR 占比",
+      "kind": "custom",
+      "outputs": [
+        "atr_pct"
+      ]
+    },
+    {
+      "id": "price_close",
+      "name": "收盘价",
+      "kind": "custom",
+      "outputs": [
+        "price_close"
+      ]
+    },
+    {
+      "id": "floor48",
+      "name": "区间低点",
+      "kind": "custom",
+      "outputs": [
+        "floor48"
+      ]
+    },
+    {
+      "id": "ceiling48",
+      "name": "区间高点",
+      "kind": "custom",
+      "outputs": [
+        "ceiling48"
+      ]
+    },
+    {
+      "id": "atr_value",
+      "name": "波动距离",
+      "kind": "custom",
+      "outputs": [
+        "atr_value"
+      ]
+    },
+    {
+      "id": "floor20",
+      "name": "区间低点 · floor20",
+      "kind": "custom",
+      "outputs": [
+        "floor20"
+      ]
+    },
+    {
+      "id": "ceiling20",
+      "name": "区间高点 · ceiling20",
+      "kind": "custom",
+      "outputs": [
+        "ceiling20"
+      ]
+    },
+    {
+      "id": "sq_dir",
+      "name": "超级趋势方向",
+      "kind": "custom",
+      "outputs": [
+        "sq_dir"
+      ]
+    },
+    {
+      "id": "sq_flip",
+      "name": "趋势翻转",
+      "kind": "custom",
+      "outputs": [
+        "sq_flip"
+      ]
+    },
+    {
+      "id": "sq_rsi",
+      "name": "平滑 RSI",
+      "kind": "ema",
+      "outputs": [
+        "sq_rsi"
+      ]
+    },
+    {
+      "id": "sq_width",
+      "name": "QQE 波动",
+      "kind": "ema",
+      "outputs": [
+        "sq_width"
+      ]
+    },
+    {
+      "id": "sq_line",
+      "name": "主 QQE 线",
+      "kind": "custom",
+      "outputs": [
+        "sq_line"
+      ]
+    },
+    {
+      "id": "sq_second",
+      "name": "次 QQE 线",
+      "kind": "custom",
+      "outputs": [
+        "sq_second"
+      ]
+    },
+    {
+      "id": "sq_hist",
+      "name": "QQE 柱",
+      "kind": "custom",
+      "outputs": [
+        "sq_hist"
+      ]
+    },
+    {
+      "id": "sq_mid",
+      "name": "主线均值",
+      "kind": "custom",
+      "outputs": [
+        "sq_mid"
+      ]
+    },
+    {
+      "id": "sq_dev",
+      "name": "主线带宽",
+      "kind": "custom",
+      "outputs": [
+        "sq_dev"
+      ]
+    },
+    {
+      "id": "sq_mom",
+      "name": "QQE 动能方向",
+      "kind": "custom",
+      "outputs": [
+        "sq_mom"
+      ]
+    },
+    {
+      "id": "ut_trail_3",
+      "name": "UT 跟踪线 · ut_trail_3",
+      "kind": "ut",
+      "outputs": [
+        "ut_trail_3",
+        "ut_signal_3"
+      ]
+    },
+    {
+      "id": "hull_ma_2",
+      "name": "Hull · hull_ma_2",
+      "kind": "hull",
+      "outputs": [
+        "hull_ma_2",
+        "hull_signal_3"
+      ]
+    },
+    {
+      "id": "atr_value_2",
+      "name": "ATR 14",
+      "kind": "custom",
+      "outputs": [
+        "atr_value_2"
+      ]
+    },
+    {
+      "id": "atr_pct_2",
+      "name": "ATR 占比 · atr_pct_2",
+      "kind": "custom",
+      "outputs": [
+        "atr_pct_2"
+      ]
+    },
+    {
+      "id": "last_close",
+      "name": "前收参考",
+      "kind": "custom",
+      "outputs": [
+        "last_close"
+      ]
+    },
+    {
+      "id": "prior_close",
+      "name": "再前一根收盘",
+      "kind": "custom",
+      "outputs": [
+        "prior_close"
+      ]
+    },
+    {
+      "id": "sq_reach",
+      "name": "实体与前收距离",
+      "kind": "custom",
+      "outputs": [
+        "sq_reach"
+      ]
+    },
+    {
+      "id": "sq_turns",
+      "name": "最近四小时翻转数",
+      "kind": "custom",
+      "outputs": [
+        "sq_turns"
+      ]
+    },
+    {
+      "id": "sq_late",
+      "name": "翻转后最多等两根",
+      "kind": "custom",
+      "outputs": [
+        "sq_late"
+      ]
+    },
+    {
+      "id": "mid20",
+      "name": "布林中轨",
+      "kind": "custom",
+      "outputs": [
+        "mid20"
+      ]
+    },
+    {
+      "id": "dev20",
+      "name": "布林标准差",
+      "kind": "custom",
+      "outputs": [
+        "dev20"
+      ]
+    },
+    {
+      "id": "rsi14",
+      "name": "相对强弱",
+      "kind": "custom",
+      "outputs": [
+        "rsi14"
+      ]
+    },
+    {
+      "id": "ut_trail_4",
+      "name": "UT 跟踪线 · ut_trail_4",
+      "kind": "ut",
+      "outputs": [
+        "ut_trail_4",
+        "ut_signal_4"
+      ]
+    },
+    {
+      "id": "e96",
+      "name": "e96",
+      "kind": "ema",
+      "outputs": [
+        "e96"
+      ]
+    },
+    {
+      "id": "e12ago",
+      "name": "e12ago",
+      "kind": "custom",
+      "outputs": [
+        "e12ago"
+      ]
+    },
+    {
+      "id": "ut_trail_5",
+      "name": "UT Bot · ut_trail_5",
+      "kind": "ut",
+      "outputs": [
+        "ut_trail_5",
+        "ut_signal_5"
+      ]
+    },
+    {
+      "id": "ma5",
+      "name": "MA 5",
+      "kind": "custom",
+      "outputs": [
+        "ma5"
+      ]
+    },
+    {
+      "id": "ma10",
+      "name": "MA 10",
+      "kind": "custom",
+      "outputs": [
+        "ma10"
+      ]
+    },
+    {
+      "id": "ma20",
+      "name": "MA 20",
+      "kind": "custom",
+      "outputs": [
+        "ma20"
+      ]
+    },
+    {
+      "id": "ma60",
+      "name": "MA 60",
+      "kind": "custom",
+      "outputs": [
+        "ma60"
+      ]
+    },
+    {
+      "id": "ema60",
+      "name": "EMA 60",
+      "kind": "ema",
+      "outputs": [
+        "ema60"
+      ]
+    },
+    {
+      "id": "vol_ratio",
+      "name": "量比 20",
+      "kind": "custom",
+      "outputs": [
+        "vol_ratio"
+      ]
+    },
+    {
+      "id": "rsv9",
+      "name": "KDJ · RSV",
+      "kind": "custom",
+      "outputs": [
+        "rsv9"
+      ]
+    },
+    {
+      "id": "k9",
+      "name": "KDJ · K",
+      "kind": "custom",
+      "outputs": [
+        "k9"
+      ]
+    },
+    {
+      "id": "d9",
+      "name": "KDJ · D",
+      "kind": "custom",
+      "outputs": [
+        "d9"
+      ]
+    },
+    {
+      "id": "j9",
+      "name": "KDJ · J",
+      "kind": "custom",
+      "outputs": [
+        "j9"
+      ]
+    },
+    {
+      "id": "atr14",
+      "name": "ATR 14 · atr14",
+      "kind": "custom",
+      "outputs": [
+        "atr14"
+      ]
+    },
+    {
+      "id": "macd_hist",
+      "name": "MACD 柱",
+      "kind": "custom",
+      "outputs": [
+        "macd_hist"
+      ]
+    },
+    {
+      "id": "trend_st10",
+      "name": "Supertrend · 收盘确认",
+      "kind": "custom",
+      "outputs": [
+        "st_line10",
+        "st_side10"
+      ]
+    },
+    {
+      "id": "interest_qty",
+      "name": "合约持仓量 · OI",
+      "kind": "custom",
+      "outputs": [
+        "oi_qty",
+        "oi_lag5"
+      ]
+    },
+    {
+      "id": "interest_momentum",
+      "name": "持仓量 · 16 周期",
+      "kind": "custom",
+      "outputs": [
+        "oi_roc16",
+        "oi_up16"
+      ]
+    },
+    {
+      "id": "trend_dmi",
+      "name": "DMI / ADX · 14",
+      "kind": "custom",
+      "outputs": [
+        "dm_plus14",
+        "dm_minus14",
+        "di_plus14",
+        "di_minus14",
+        "dx14",
+        "adx14"
+      ]
+    },
+    {
+      "id": "price_typical",
+      "name": "典型价格与 CCI",
+      "kind": "custom",
+      "outputs": [
+        "hlc3",
+        "cci20"
+      ]
+    },
+    {
+      "id": "rolling_vwap",
+      "name": "成交量加权均价",
+      "kind": "custom",
+      "outputs": [
+        "vwap20",
+        "vwma20"
+      ]
+    },
+    {
+      "id": "balance_volume",
+      "name": "能量潮 OBV",
+      "kind": "custom",
+      "outputs": [
+        "obv_line"
+      ]
+    },
+    {
+      "id": "money_flow",
+      "name": "资金流量 MFI · 14",
+      "kind": "custom",
+      "outputs": [
+        "mfi_tp",
+        "money_up",
+        "money_down",
+        "mfi14"
+      ]
+    },
+    {
+      "id": "percent_range",
+      "name": "威廉指标 %R",
+      "kind": "custom",
+      "outputs": [
+        "willr14"
+      ]
+    },
+    {
+      "id": "momentum_close",
+      "name": "价格动量",
+      "kind": "custom",
+      "outputs": [
+        "roc12",
+        "mom10",
+        "bias20",
+        "price_z20"
+      ]
+    },
+    {
+      "id": "band_donchian",
+      "name": "唐奇安通道 · 20",
+      "kind": "custom",
+      "outputs": [
+        "dc_high20",
+        "dc_low20",
+        "dc_mid20"
+      ]
+    },
+    {
+      "id": "band_keltner",
+      "name": "肯特纳通道 · 20",
+      "kind": "custom",
+      "outputs": [
+        "kc_mid20",
+        "kc_high20",
+        "kc_low20"
+      ]
+    },
+    {
+      "id": "trend_average",
+      "name": "双重与三重指数均线",
+      "kind": "custom",
+      "outputs": [
+        "ema12",
+        "ema26",
+        "dema20",
+        "tema20"
+      ]
+    },
+    {
+      "id": "volatility_pct",
+      "name": "波动率与成交量分位",
+      "kind": "custom",
+      "outputs": [
+        "atr_rank96",
+        "vol_p90"
+      ]
+    }
+  ]
+}

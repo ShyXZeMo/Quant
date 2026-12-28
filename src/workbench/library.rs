@@ -9,6 +9,72 @@ use anyhow::{Context, Result, ensure};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
+const VERSION: &str = "native_factors_version";
+
+// One authoritative factor catalog for the compiler, UI and CLI. The previous
+// workspace file is only an upgrade boundary for existing definitions.
+fn registry() -> Result<LibraryUpdate> {
+    Ok(serde_json::from_str(include_str!(
+        "../../config/factors.json"
+    ))?)
+}
+
+pub(super) fn factory(catalog: &mut Catalog) -> Result<()> {
+    replace(catalog, registry()?)?;
+    catalog.options.insert(VERSION.into(), json!(1));
+    Ok(())
+}
+
+/// Add complete new groups once per workspace version. Never restore legacy
+/// groups that an existing workspace deleted, or overwrite its custom outputs.
+pub(super) fn install(catalog: &mut Catalog) -> Result<()> {
+    if catalog
+        .options
+        .get(VERSION)
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0)
+        >= 1
+    {
+        return Ok(());
+    }
+    let before = super::presets::original();
+    let bundled = registry()?;
+    let defs = index(&bundled.indicator_catalog);
+    for group in bundled.factor_groups {
+        if before
+            .factor_groups
+            .iter()
+            .chain(&catalog.factor_groups)
+            .any(|g| g.id.eq_ignore_ascii_case(&group.id))
+            || catalog.indicator_catalog.len() + group.outputs.len() > 128
+            || group.outputs.iter().any(|id| {
+                catalog
+                    .indicator_catalog
+                    .iter()
+                    .any(|d| d.id.eq_ignore_ascii_case(id))
+            })
+        {
+            continue;
+        }
+        let start = catalog.indicator_catalog.len();
+        for key in &group.outputs {
+            catalog.indicator_catalog.push(
+                (*defs
+                    .get(&key.to_ascii_lowercase())
+                    .context("新因子配置缺少输出")?)
+                .clone(),
+            );
+        }
+        if Library::compile(&catalog.indicator_catalog).is_err() {
+            catalog.indicator_catalog.truncate(start);
+            continue;
+        }
+        catalog.factor_groups.push(group);
+    }
+    catalog.options.insert(VERSION.into(), json!(1));
+    Ok(())
+}
+
 fn refs<'a>(
     def: &'a Indicator,
     ids: &'a BTreeMap<String, &Indicator>,
@@ -136,4 +202,55 @@ pub(super) fn replace(catalog: &mut Catalog, update: LibraryUpdate) -> Result<()
     catalog.indicator_catalog = defs;
     catalog.factor_groups = groups;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workbench::{catalog::Group, presets};
+    #[test]
+    fn complete_registry_is_canonical_but_upgrades_never_restore_removed_outputs() -> Result<()> {
+        let mut c = presets::original();
+        let old = c.indicator_catalog.clone();
+        let profiles = serde_json::json!([c.active, c.managed_profiles, c.factor_profiles]);
+        factory(&mut c)?;
+        assert_eq!(&c.indicator_catalog[..old.len()], &old);
+        assert_eq!(c.indicator_catalog.len(), 102);
+        assert_eq!(c.factor_groups.len(), 66);
+        assert_eq!(
+            profiles,
+            serde_json::json!([c.active, c.managed_profiles, c.factor_profiles])
+        );
+        let mut old = presets::original();
+        old.indicator_catalog.retain(|r| r.id != "ma5");
+        old.factor_groups.retain(|r| r.id != "ma5");
+        let replacement = Indicator {
+            id: "st_side10".into(),
+            name: "我的方向".into(),
+            expression: "SIGN(C-O)".into(),
+            pane: Default::default(),
+        };
+        old.indicator_catalog.push(replacement.clone());
+        old.factor_groups.push(Group {
+            id: "mine".into(),
+            name: "我的因子".into(),
+            kind: "custom".into(),
+            outputs: vec!["st_side10".into()],
+        });
+        install(&mut old)?;
+        assert_eq!(
+            old.indicator_catalog.iter().find(|d| d.id == "st_side10"),
+            Some(&replacement)
+        );
+        assert!(
+            !old.indicator_catalog
+                .iter()
+                .any(|d| matches!(d.id.as_str(), "ma5" | "st_line10"))
+        );
+        assert!(old.indicator_catalog.iter().any(|d| d.id == "oi_qty"));
+        old.indicator_catalog.retain(|d| d.id != "oi_qty");
+        install(&mut old)?;
+        assert!(!old.indicator_catalog.iter().any(|d| d.id == "oi_qty"));
+        Ok(())
+    }
 }
