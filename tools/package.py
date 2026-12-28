@@ -70,6 +70,7 @@ SOURCE = SHARED + (
     ".gitignore",
     ".github/workflows/verify.yml",
     "src/**/*.rs",
+    "src/storage/*.sql",
     "migrations/**/*.sql",
     "tests/**/*.rs",
     "tests/reference.py",

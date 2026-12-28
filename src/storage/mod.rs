@@ -3,6 +3,7 @@ pub mod assets;
 pub mod backup;
 pub(crate) mod columnar;
 pub mod database;
+pub(crate) mod upgrade;
 pub(crate) mod vault;
 pub use database::Store;
 

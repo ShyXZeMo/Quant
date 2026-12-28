@@ -238,16 +238,213 @@ pub async fn reconcile(db: &Store, a: &Access, q: Review) -> Result<Task> {
     api.verify_flat_orders().await?;
     save_snapshot(db, a, &account, &id, &snapshot).await?;
     let _guard = db.write_guard()?;
-    sqlx::query_as("UPDATE desk_tasks SET state='stopped',feed_state=NULL,generation=generation+1,touched=unixepoch(),error='已人工核对，原始回执保留'
-        WHERE workspace=? AND id=? AND generation=? AND state='reconcile' RETURNING *")
-        .bind(&a.workspace).bind(&q.task_id).bind(q.generation).fetch_optional(&db.app).await?.context("任务状态已变化")
+    record_review(db, a, &q, account.revision, &id, snapshot.checked_at).await
+}
+
+// Invoked only under the account lock after checking identity, flat exposure
+// and open orders. A partial write must never leave an unreviewed stopped task.
+async fn record_review(
+    db: &Store,
+    a: &Access,
+    q: &Review,
+    revision: i64,
+    identity: &str,
+    checked: i64,
+) -> Result<Task> {
+    let mut tx = db.app.begin_with("BEGIN IMMEDIATE").await?;
+    let stopped: Task = sqlx::query_as("UPDATE desk_tasks SET state='stopped',feed_state=NULL,generation=generation+1,touched=unixepoch(),error='已人工核对，原始回执保留'
+        WHERE workspace=? AND id=? AND generation=? AND state='reconcile' AND remote=1
+          AND EXISTS(SELECT 1 FROM desk_accounts a WHERE a.workspace=desk_tasks.workspace
+            AND a.id=desk_tasks.account_id AND a.revision=? AND a.retired=0 AND a.verified_id=?
+            AND json_type(a.snapshot,'$.positions')='array'
+            AND json_array_length(a.snapshot,'$.positions')=0
+            AND json_extract(a.snapshot,'$.checked_at')=?)
+        RETURNING *")
+        .bind(&a.workspace).bind(&q.task_id).bind(q.generation).bind(revision).bind(identity).bind(checked)
+        .fetch_optional(&mut *tx).await?.context("任务或账户核验状态已变化，请重新核对")?;
+    sqlx::query(
+        "INSERT INTO desk_reviewed_receipts
+        SELECT x.task_id,x.sequence,x.client_id,x.created,x.response,
+               t.generation,t.touched,t.workspace,t.account_id,t.source_id
+        FROM desk_dispatch x JOIN desk_tasks t ON t.id=x.task_id
+        WHERE x.task_id=? AND x.state='accepted' AND x.created<=? AND x.created<=t.touched
+          AND json_type(x.response,'$.exchange_order')='text'
+          AND length(trim(json_extract(x.response,'$.exchange_order')))>0",
+    )
+    .bind(&q.task_id)
+    .bind(checked)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(stopped)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::storage::upgrade::ensure_idle;
     use crate::workbench::{catalog::Catalog, profile};
     use serde_json::json;
+
+    async fn pending_fixture() -> Result<(tempfile::TempDir, Store, Access, Review)> {
+        let root = tempfile::tempdir()?;
+        let db = Store::open(root.path()).await?;
+        sqlx::raw_sql(
+            "INSERT INTO workspaces(id) VALUES('owner');
+             INSERT INTO desk_accounts(id,workspace,exchange,environment,label,verified_id,snapshot)
+             VALUES('a','owner','gate','live','fixture','verified',json_object('positions',json('[]'),'checked_at',200));
+             INSERT INTO desk_direct(id,workspace,account_id,revision,metadata,summary)
+             VALUES('d','owner','a',1,'{}',json_object('profile_id','D2-1'));
+             INSERT INTO desk_tasks(id,direct_id,workspace,account_id,symbol,state,follow,remote)
+             VALUES('t','d','owner','a','ETH_USDT','reconcile',1,1);
+             INSERT INTO desk_live_reviews(review,workspace,account_id,revision,source_id,task_id,generation,created)
+             VALUES('review','owner','a',1,'d','t',1,90);
+             INSERT INTO desk_dispatch(task_id,sequence,client_id,state,request,response,created)
+             VALUES('t',0,'client','accepted','{}',json_object('exchange_order','receipt'),100);")
+             .execute(&db.app).await?;
+        Ok((
+            root,
+            db,
+            Access {
+                workspace: "owner".into(),
+                role: "editor".into(),
+            },
+            Review {
+                task_id: "t".into(),
+                generation: 1,
+                confirmation: "已核对交易所:t".into(),
+            },
+        ))
+    }
+
+    #[tokio::test]
+    async fn review_links_only_the_observed_receipt_in_the_same_transaction() -> Result<()> {
+        let (_root, db, a, q) = pending_fixture().await?;
+        let mut cx = db.app.acquire().await?;
+        assert!(ensure_idle(&mut cx).await.is_err());
+        assert!(
+            record_review(&db, &a, &q, 2, "verified", 200)
+                .await
+                .is_err()
+        );
+        assert!(
+            record_review(&db, &a, &q, 1, "different", 200)
+                .await
+                .is_err()
+        );
+        assert!(
+            record_review(&db, &a, &q, 1, "verified", 199)
+                .await
+                .is_err()
+        );
+        sqlx::query("CREATE TRIGGER abort_review BEFORE INSERT ON desk_reviewed_receipts BEGIN SELECT RAISE(ABORT,'fixture'); END")
+            .execute(&mut *cx).await?;
+        assert!(
+            record_review(&db, &a, &q, 1, "verified", 200)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, String>("SELECT state FROM desk_tasks")
+                .fetch_one(&mut *cx)
+                .await?,
+            "reconcile"
+        );
+        sqlx::query("DROP TRIGGER abort_review")
+            .execute(&mut *cx)
+            .await?;
+        let stopped = record_review(&db, &a, &q, 1, "verified", 200).await?;
+        assert_eq!(stopped.state, "stopped");
+        assert_eq!(stopped.generation, 2);
+        assert!(
+            record_review(&db, &a, &q, 1, "verified", 200)
+                .await
+                .is_err()
+        );
+        ensure_idle(&mut cx).await?;
+        assert_eq!(
+            sqlx::query_scalar::<_, String>("SELECT state FROM desk_dispatch")
+                .fetch_one(&mut *cx)
+                .await?,
+            "accepted"
+        );
+        sqlx::query("UPDATE desk_accounts SET snapshot=NULL,revision=revision+1")
+            .execute(&mut *cx)
+            .await?;
+        ensure_idle(&mut cx).await?;
+        for sql in [
+            "UPDATE desk_dispatch SET state='unknown'",
+            "UPDATE desk_dispatch SET state='sending'",
+            "UPDATE desk_dispatch SET response='{}'",
+            "UPDATE desk_dispatch SET client_id='other'",
+            "UPDATE desk_tasks SET generation=3",
+            "UPDATE desk_tasks SET state='reconcile'",
+            "DELETE FROM desk_reviewed_receipts",
+            "INSERT INTO desk_dispatch(task_id,sequence,client_id,state,request) VALUES('t',1,'second','accepted','{}')",
+        ] {
+            let mut tx = db.app.begin().await?;
+            sqlx::query(sql).execute(&mut *tx).await?;
+            assert!(ensure_idle(&mut tx).await.is_err(), "{sql}");
+            tx.rollback().await?;
+        }
+        let catalog = Catalog::load(&db, &a, None).await?;
+        assert!(catalog.delete(&db, &a, 0, "D2-1").await?.is_some());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn previous_manual_review_requires_all_evidence_and_survives_restart() -> Result<()> {
+        let (root, db, _a, _q) = pending_fixture().await?;
+        let mut cx = db.app.acquire().await?;
+        sqlx::raw_sql(
+            "DROP TABLE desk_reviewed_receipts;
+            UPDATE desk_tasks SET state='stopped',generation=2,touched=210;",
+        )
+        .execute(&mut *cx)
+        .await?;
+        assert!(ensure_idle(&mut cx).await.is_err());
+        sqlx::query("UPDATE desk_tasks SET error='已人工核对，原始回执保留'")
+            .execute(&mut *cx)
+            .await?;
+        ensure_idle(&mut cx).await?;
+        for sql in [
+            "UPDATE desk_live_reviews SET revision=2",
+            "UPDATE desk_live_reviews SET source_id='other'",
+            "DELETE FROM desk_live_reviews",
+            "UPDATE desk_tasks SET generation=1",
+            "UPDATE desk_tasks SET remote=0",
+            "UPDATE desk_tasks SET touched=99",
+            "UPDATE desk_accounts SET snapshot=NULL",
+            "UPDATE desk_accounts SET snapshot=json_set(snapshot,'$.positions',json('[{}]'))",
+            "UPDATE desk_accounts SET snapshot=json_set(snapshot,'$.checked_at',99)",
+            "UPDATE desk_dispatch SET response='{}'",
+            "UPDATE desk_dispatch SET state='sending'",
+            "UPDATE desk_dispatch SET state='unknown'",
+        ] {
+            let mut tx = db.app.begin().await?;
+            sqlx::query(sql).execute(&mut *tx).await?;
+            assert!(ensure_idle(&mut tx).await.is_err(), "{sql}");
+            tx.rollback().await?;
+        }
+        drop(cx);
+        db.app.close().await;
+        let new = Store::open(root.path()).await?;
+        ensure_idle(&mut *new.app.acquire().await?).await?;
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM desk_reviewed_receipts")
+                .fetch_one(&new.app)
+                .await?,
+            1
+        );
+        sqlx::query("DELETE FROM desk_reviewed_receipts")
+            .execute(&new.app)
+            .await?;
+        new.app.close().await;
+        let again = Store::open(root.path()).await?;
+        assert!(ensure_idle(&mut *again.app.acquire().await?).await.is_err());
+        Ok(())
+    }
+
     #[test]
     fn exchange_eligibility_uses_compiled_rules_not_name_or_direction() -> Result<()> {
         let library = Catalog::default();

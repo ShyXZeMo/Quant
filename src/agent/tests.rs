@@ -83,6 +83,16 @@ async fn access_and_permission_cannot_be_claimed_in_arguments() -> Result<()> {
     );
     assert!(dispatch(&ctx, "backtest_submit", batch()).await.is_err());
     assert!(
+        dispatch(
+            &ctx,
+            "strategy_delete",
+            json!({"revision":0,"strategy_ids":["D2-1"]})
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(Catalog::load(&db, ctx.access(), None).await?.revision, 0);
+    assert!(
         dispatch(&ctx, "strategy_list", json!({"workspace":"two"}))
             .await
             .is_err()
@@ -92,7 +102,13 @@ async fn access_and_permission_cannot_be_claimed_in_arguments() -> Result<()> {
     let denied: i64 = sqlx::query_scalar("SELECT count(*) FROM ai_log WHERE status='denied'")
         .fetch_one(&db.auth)
         .await?;
-    assert_eq!(denied, 1);
+    assert_eq!(denied, 2);
+    let logged: String = sqlx::query_scalar(
+        "SELECT subject FROM ai_log WHERE status='denied' AND action='strategy_delete'",
+    )
+    .fetch_one(&db.auth)
+    .await?;
+    assert_eq!(logged.rsplit(" · ").next(), Some("D2-1"));
     sqlx::query("DELETE FROM mcp_grants")
         .execute(&db.auth)
         .await?;
@@ -136,6 +152,108 @@ async fn bitget_margin_can_be_configured_on_legacy_profiles_without_starting_a_t
         .await?,
         0
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn strict_daily_never_falls_back_to_another_source_or_follow() -> Result<()> {
+    let (_tmp, db, g) = fixture(Scope::Research).await?;
+    let ctx = Context {
+        db: &db,
+        grant: &g,
+        request: None,
+    };
+    let base = json!({"revision":0,"exchange":"binance","source":"public","require_daily":true,
+        "start":"2026-01-01","end":"2026-01-02","sample_seconds":60,"variants":[{"strategy_id":"D2-1"}]});
+    for (field, bad) in [
+        ("follow", json!(true)),
+        ("source", json!("sample")),
+        ("sample_seconds", json!(30)),
+        ("exchange", json!("gate")),
+        ("signal_source", json!("binance")),
+        ("all_history", json!(true)),
+    ] {
+        let mut q = base.clone();
+        q[field] = bad;
+        assert!(dispatch(&ctx, "backtest_submit", q).await.is_err());
+    }
+    assert!(db.jobs(ctx.access()).await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn batch_strategy_deletion_is_atomic_recoverable_and_keeps_the_default() -> Result<()> {
+    let (_tmp, db, g) = fixture(Scope::Research).await?;
+    let ctx = Context {
+        db: &db,
+        grant: &g,
+        request: None,
+    };
+    let before = Catalog::load(&db, ctx.access(), None).await?;
+    for (revision, id) in ["COPY-ONE", "COPY-TWO"].iter().enumerate() {
+        let input = json!({"strategy_id":"D2-1","target_id":id,"revision":revision});
+        dispatch(&ctx, "strategy_save", input).await?;
+    }
+    let del = json!({"revision":2,"strategy_ids":["COPY-ONE","COPY-TWO"]});
+    assert_eq!(subject(&del), "COPY-ONE · COPY-TWO");
+    for ids in [
+        json!([]),
+        json!(["COPY-ONE", "COPY-ONE"]),
+        json!(["COPY-ONE", "missing"]),
+        json!(["COPY-ONE", "baseline"]),
+        json!(["COPY-ONE", before.active["id"]]),
+        json!(["COPY-*"]),
+        json!(vec!["COPY-ONE"; 33]),
+    ] {
+        assert!(
+            dispatch(
+                &ctx,
+                "strategy_delete",
+                json!({"revision":2,"strategy_ids":ids})
+            )
+            .await
+            .is_err()
+        );
+    }
+    let mut stale = del.clone();
+    stale["revision"] = json!(1);
+    assert!(dispatch(&ctx, "strategy_delete", stale).await.is_err());
+    sqlx::raw_sql(
+        "INSERT INTO desk_accounts(id,workspace,exchange,environment,label)
+       VALUES('a','isolated','gate','paper','Test');
+       INSERT INTO desk_direct(id,workspace,account_id,revision,metadata,summary)
+       VALUES ('d','isolated','a',2,'{}',json_object('profile_id','COPY-TWO'));
+       INSERT INTO desk_tasks(id,direct_id,workspace,account_id,symbol,state,follow)
+       VALUES('t','d','isolated','a','ETH_USDT','running',1);",
+    )
+    .execute(&db.app)
+    .await?;
+    assert!(
+        dispatch(&ctx, "strategy_delete", del.clone())
+            .await
+            .is_err()
+    );
+    let current = Catalog::load(&db, ctx.access(), None).await?;
+    assert_eq!(current.revision, 2);
+    assert!(current.find("COPY-ONE").is_some() && current.find("COPY-TWO").is_some());
+    sqlx::query("UPDATE desk_tasks SET state='stopped' WHERE id='t'")
+        .execute(&db.app)
+        .await?;
+    let result = dispatch(&ctx, "strategy_delete", del.clone()).await?;
+    assert_eq!(result["source_revision"], 2);
+    assert_eq!(result["revision"], 3);
+    assert_eq!(result["active"], before.active["id"]);
+    assert_eq!(result["deleted"].as_array().unwrap().len(), 2);
+    assert!(dispatch(&ctx, "strategy_delete", del).await.is_err());
+    let after = Catalog::load(&db, ctx.access(), None).await?;
+    assert!(after.find("COPY-ONE").is_none() && after.find("COPY-TWO").is_none());
+    assert_eq!(after.active, before.active);
+    let restore =
+        json!({"strategy_id":"COPY-ONE","target_id":"COPY-ONE","revision":3,"source_revision":2});
+    dispatch(&ctx, "strategy_save", restore).await?;
+    let restored = Catalog::load(&db, ctx.access(), None).await?;
+    assert_eq!(restored.find("COPY-ONE"), current.find("COPY-ONE"));
+    assert!(restored.find("COPY-TWO").is_none());
     Ok(())
 }
 
@@ -376,6 +494,11 @@ fn remote_tool_table_separates_private_local_and_shared_operations() {
             assert!(!Scope::Read.permits(need) && !Scope::Research.permits(need));
             assert!(t.annotations.as_ref().unwrap().destructive_hint == Some(true));
         }
+        if t.name == "strategy_delete" {
+            assert!(audience == Audience::Owner && need == Scope::Research);
+            assert_eq!(t.annotations.as_ref().unwrap().destructive_hint, Some(true));
+            assert!(!Scope::Read.permits(need));
+        }
         if t.name.starts_with("demo_") {
             assert!(audience == Audience::Local);
         }
@@ -383,6 +506,6 @@ fn remote_tool_table_separates_private_local_and_shared_operations() {
             discovered += 1;
         }
     }
-    assert_eq!(discovered, 20);
+    assert_eq!(discovered, 21);
     assert!(policy("execution_status").unwrap().1 == Audience::Owner);
 }

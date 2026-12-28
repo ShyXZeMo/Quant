@@ -22,17 +22,7 @@ pub(super) struct Installation {
 }
 
 pub(super) async fn idle(db: &Store) -> Result<()> {
-    let busy: bool=sqlx::query_scalar(
-    "SELECT EXISTS(SELECT 1 FROM desk_tasks WHERE state IN('starting','running','reconcile'))
-         OR EXISTS(SELECT 1 FROM desk_dispatch WHERE state IN('sending','accepted','unknown'))
-         OR EXISTS(SELECT 1 FROM desk_live_reviews WHERE task_id IS NULL AND created>=unixepoch()-300)
-         OR EXISTS(SELECT 1 FROM jobs WHERE status IN('queued','running') OR lease_until>unixepoch())
-         OR EXISTS(SELECT 1 FROM desk_follows WHERE enabled=1 OR lease_until>unixepoch())")
-         .fetch_one(&db.app).await?;
-    ensure!(
-        !busy,
-        "有运行、待对账、排队、待启动或自动回测任务。请在空闲时更新"
-    );
+    crate::storage::upgrade::ensure_idle(&mut *db.app.acquire().await?).await?;
     let dir = db.root.join("execution");
     if dir.is_dir() {
         for entry in walkdir::WalkDir::new(dir) {

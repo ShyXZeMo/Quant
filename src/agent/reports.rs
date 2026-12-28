@@ -122,14 +122,30 @@ enum Section {
     Signals,
     Fills,
     Daily,
+    EntryReview,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct EntryModel {
+    /// 本次回测冻结的止损轨道因子 ID。
+    factor: String,
+    /// 每次入场独立核算的名义额，单位 USDT。
+    notional: f64,
+    /// 入场与止损按不利方向偏移的最小价格跳数。
+    slip_ticks: u16,
+    /// 止盈费率，单位基点。1.6 表示 0.016%。
+    target_fee_bps: f64,
 }
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Detail {
     job_id: String,
-    /// profile 是本次冻结配置，daily 是逐日盯市权益。
+    /// profile 是本次冻结配置，daily 是逐日盯市权益，entry_review 是逐次入场独立核算。
     section: Section,
+    /// 仅 entry_review 时提供。使用报告原始归档，不更改账户回测结果。
+    review: Option<EntryModel>,
     /// 上一页返回的 before。省略时从最新一页开始。
     before: Option<u64>,
     /// 1 至 50 条，信号证据最多 10 条。
@@ -137,6 +153,10 @@ pub(super) struct Detail {
 }
 
 pub(super) async fn detail(ctx: &Context<'_>, q: Detail) -> Result<Value> {
+    ensure!(
+        matches!(q.section, Section::EntryReview) == q.review.is_some(),
+        "仅逐次入场独立核算需要 review 参数"
+    );
     let run = research::run(ctx, &q.job_id).await?;
     if matches!(q.section, Section::Profile) {
         return Ok(
@@ -164,6 +184,25 @@ pub(super) async fn detail(ctx: &Context<'_>, q: Detail) -> Result<Value> {
         .context("找不到回测报告")?;
     let limit = q.limit.unwrap_or(10);
     ensure!((1..=50).contains(&limit), "每页读取 1 至 50 条");
+    if let Some(spec) = q.review {
+        let input = report::entry_review::Review {
+            id: q.job_id,
+            factor: spec.factor,
+            notional: spec.notional,
+            slip_ticks: spec.slip_ticks,
+            target_fee_bps: spec.target_fee_bps,
+        };
+        let root = ctx.db.workspace(&ctx.access().workspace).join("inputs");
+        let slot = report::entry_review::SLOTS
+            .try_acquire()
+            .context("正在复核其他报告，请稍后重试")?;
+        return tokio::task::spawn_blocking(move || {
+            let _slot = slot;
+            let data = report::entry_review::calculate(&dir, &root, &run, input)?;
+            review_page(data, q.before, limit)
+        })
+        .await?;
+    }
     tokio::task::spawn_blocking(move || match q.section {
         Section::Daily => report::pages::daily(&dir, &summary, q.before, limit),
         Section::Signals | Section::Fills => {
@@ -172,4 +211,38 @@ pub(super) async fn detail(ctx: &Context<'_>, q: Detail) -> Result<Value> {
         _ => unreachable!(),
     })
     .await?
+}
+
+fn review_page(mut data: Value, before: Option<u64>, limit: u32) -> Result<Value> {
+    let rows = data["rows"]
+        .as_array_mut()
+        .context("逐笔复核缺少入场记录")?;
+    let total = rows.len() as u64;
+    let end = before.unwrap_or(total);
+    ensure!(end <= total, "分页位置无效");
+    let start = end.saturating_sub(u64::from(limit));
+    rows.truncate(end as usize);
+    rows.drain(..start as usize);
+    data["total"] = json!(total);
+    data["before"] = json!(start);
+    Ok(data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn reviewed_entries_are_paged_without_changing_order_or_accounting() -> Result<()> {
+        let data = json!({"rows":[1,2,3,4,5],"archive":"immutable"});
+        let latest = review_page(data.clone(), None, 3)?;
+        assert_eq!(
+            latest,
+            json!({"rows":[3,4,5],"total":5,"before":2,"archive":"immutable"})
+        );
+        let first = review_page(data.clone(), latest["before"].as_u64(), 3)?;
+        assert_eq!(first["rows"], json!([1, 2]));
+        assert_eq!(first["before"], 0);
+        assert!(review_page(data, Some(6), 3).is_err());
+        Ok(())
+    }
 }

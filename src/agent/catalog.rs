@@ -411,6 +411,45 @@ pub(super) async fn save(ctx: &Context<'_>, q: Draft) -> Result<Value> {
     draft(ctx, q, true).await
 }
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Delete {
+    /// strategy_list 返回的当前版本，版本不匹配时整批取消。
+    revision: u64,
+    /// 1 到 32 个精确 ID。不支持模糊匹配、系统基线和默认策略。
+    strategy_ids: Vec<String>,
+}
+
+pub(super) async fn delete(ctx: &Context<'_>, q: Delete) -> Result<Value> {
+    let c = Catalog::load(ctx.db, ctx.access(), None).await?;
+    ensure!(c.revision == q.revision, "策略库版本已更新，请重新读取");
+    ensure!(
+        (1..=32).contains(&q.strategy_ids.len()),
+        "一次须指定 1 到 32 个策略 ID"
+    );
+    let mut ids = Vec::new();
+    let mut removed = Vec::new();
+    for id in &q.strategy_ids {
+        ensure!(
+            valid_id(id) && id.len() <= 48 && id != "baseline",
+            "策略 ID 无效"
+        );
+        ensure!(c.active["id"] != *id, "默认策略须先在工作台切换");
+        ensure!(!ids.contains(&id.as_str()), "策略 ID 重复");
+        let profile = c.find(id).context("当前版本没有该策略")?;
+        removed.push(brief(profile));
+        ids.push(id.as_str());
+    }
+    let saved = c
+        .delete_many(ctx.db, ctx.access(), q.revision, &ids)
+        .await?
+        .context("策略库版本已更新，请重新读取")?;
+    Ok(
+        json!({"revision": saved.revision, "source_revision": q.revision,
+              "active": saved.active["id"], "deleted": removed}),
+    )
+}
+
 pub(super) async fn indicators(ctx: &Context<'_>, q: Search) -> Result<Value> {
     let c = Catalog::load(ctx.db, ctx.access(), None).await?;
     let query = q.filter.unwrap_or_default().to_lowercase();

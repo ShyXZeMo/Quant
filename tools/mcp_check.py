@@ -282,7 +282,8 @@ def credentials(api, user, data):
     tokens = api.send("/oauth/token", fields=fields)
     api.send("/oauth/token", fields=fields, status=400)
     tools = api.tools(tokens)
-    assert "strategy_save" not in tools and "execution_status" in tools
+    assert "strategy_save" not in tools and "strategy_delete" not in tools
+    assert "execution_status" in tools
     assert tools["get_profile"]["_meta"]["openai/profile"] is True
     assert tools["get_profile"]["outputSchema"]["required"] == ["id"]
     identity = api.call(tokens, "get_profile")
@@ -320,7 +321,7 @@ def isolation(api, alice, bob):
     for name in ["demo_start", "demo_stop", "live_start", "live_stop"]:
         assert name not in names
         api.call(owner, name, denied=True)
-    assert "strategy_save" in names and "paper_start" in names
+    assert "strategy_save" in names and "strategy_delete" in names and "paper_start" in names
     api.call(personal, "workspace_status", {"request_pairing": True}, denied=True)
     api.call(personal, "strategy_list", {"workspace": alice.workspace}, denied=True)
     draft = {
@@ -361,6 +362,7 @@ def isolation(api, alice, bob):
     assert "strategy_list" in visible
     for name, args in [
         ("strategy_save", draft),
+        ("strategy_delete", {"revision": 1, "strategy_ids": ["D2-COPY"]}),
         ("execution_status", {}),
         ("backtest_cancel", {"job_id": job}),
         ("paper_account_create", {"label": "fixture"}),
@@ -388,6 +390,14 @@ def isolation(api, alice, bob):
     api.refresh(client, second, 400)
     assert api.call(personal, "strategy_list")["revision"] == 0
     assert api.call(owner, "backtest_cancel", {"job_id": job})["cancelled"]
+    deletion = {"revision": 1, "strategy_ids": ["D2-COPY"]}
+    receipt = api.call(owner, "strategy_delete", deletion)
+    assert receipt["revision"] == 2 and receipt["source_revision"] == 1
+    assert [p["id"] for p in receipt["deleted"]] == ["D2-COPY"]
+    api.call(owner, "strategy_delete", deletion, denied=True)
+    assert api.call(owner, "strategy_list", {"filter": "D2-COPY"})["total"] == 0
+    old = api.call(owner, "strategy_get", {"revision": 1, "strategy_id": "D2-COPY"})
+    assert old["profile"]["name"] == "isolated"
     _, req = api.authorize(client)
     code = api.consent(bob, req, workspace=alice.workspace)
     assert code

@@ -4,6 +4,11 @@
 
 [下载稳定版](https://github.com/ShyXZeMo/Quant/releases/latest) · [工作台](docs/workbench.md) · [安装与备份](docs/operations.md) · [软件更新](docs/updates.md) · [MCP 服务](docs/mcp-setup.md)
 
+## 0.4.4 · 升级检查与策略库批量操作
+
+- 保留交易所原始回执，单独记录通过人工核对、账户身份、空仓和无挂单检查的已接受委托。升级时分别提示待对账、未核对委托、待确认、后台回测和自动回测。旧站点请先查看[更新说明](docs/updates.md)。
+- 本人工作区的研究连接支持通过 MCP 按精确 ID 整批删除非默认策略并从历史找回。回测可指定只接受币安合约日档，1 分钟报告的独立核算支持分页读取。[接口说明](docs/mcp-setup.md)
+
 ## 0.4.3 · 工作台币安历史回测
 
 - 在「策略工作台」选择已保存的 BTC 或 ETH 收盘策略，点「币安历史回测」。可直接查看单次任务进度和报告。含持仓量的策略会一并读取同合约的 5 分钟持仓量。
@@ -178,7 +183,7 @@ cargo run --locked -- --data ./local/data web
 
 - 在 Windows 的开发环境运行 `powershell -File tools/build-windows.ps1`，或在 Linux 运行 `sh tools/build-linux.sh`。
 - 已构建时可执行 `python tools/notices.py` 和 `python tools/package.py windows` 或 `python tools/package.py linux`。运行 `python tools/package.py source` 可单独打包源码。打包工具只拷贝发布清单的资源。
-- 验证解压后的安装包可用 `python tools/smoke.py dist/QuantXZeMo-Windows-x64-v0.4.3`，Linux 换成对应目录。
+- 验证解压后的安装包可用 `python tools/smoke.py dist/QuantXZeMo-Windows-x64-v0.4.4`，Linux 换成对应目录。
 - [代码分层与扩展](docs/architecture.md) 说明从哪里添加函数、行情或新执行能力。依赖信息和随附声明见 `THIRD_PARTY_NOTICES.txt`。
 
 ### 兼容范围

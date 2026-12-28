@@ -60,6 +60,9 @@ pub(super) struct Batch {
     /// 历史采样为 1、5、10、30、60 或 300 秒。缺少逐笔数据时返回估算标记。
     sample_seconds: Option<u32>,
     runtime: Option<crate::market::policy::Runtime>,
+    /// 只接受币安合约已发布日档。须使用固定区间和 60 或 300 秒采样，不回退至实时接口。
+    #[serde(default)]
+    require_daily: bool,
     /// 仅单个方案可开启。首次完成后固定起点，后台只计算新增行情。
     #[serde(default)]
     follow: bool,
@@ -149,6 +152,21 @@ impl Batch {
     }
 }
 pub(super) async fn submit(ctx: &Context<'_>, q: Batch) -> Result<Value> {
+    if q.require_daily {
+        ensure!(
+            !q.follow
+                && !q.all_history
+                && q.source == "public"
+                && q.exchange.as_deref() == Some("binance")
+                && q.start.is_some()
+                && q.end.is_some()
+                && q.days.is_none()
+                && matches!(q.sample_seconds, Some(60 | 300))
+                && q.signal_source.is_none()
+                && q.trade_archive.is_none(),
+            "币安日档需要 public、binance、固定起止时间及 60 或 300 秒采样，不能开启自动回测或混用行情源"
+        );
+    }
     ensure!(
         (1..=32).contains(&q.variants.len()),
         "每批提交 1 至 32 个方案"
@@ -212,6 +230,11 @@ pub(super) async fn submit(ctx: &Context<'_>, q: Batch) -> Result<Value> {
         if !q.follow {
             run.select_daily_history(now)?;
         }
+        ensure!(
+            !q.require_daily || run.binance_daily(),
+            "第 {} 个策略或区间不适用币安合约日档，未提交整批回测",
+            i + 1
+        );
         runs.push(run);
     }
     // A linked contract may have a shorter history. All candidates in the

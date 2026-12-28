@@ -65,6 +65,7 @@ pub fn lock(root: &Path, exclusive: bool) -> Result<File> {
 async fn workbench(app: &SqlitePool) -> Result<()> {
     const SCHEMA: &str = include_str!("../../migrations/desk/workbench.sql");
     let mut tx = app.begin_with("BEGIN IMMEDIATE").await?;
+    let import_reviews = !super::upgrade::has_reviews(&mut tx).await?;
     let legacy:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pragma_table_info('desk_tasks')) AND NOT EXISTS(SELECT 1 FROM pragma_table_info('desk_tasks') WHERE name='direct_id')")
         .fetch_one(&mut *tx).await?;
     if legacy {
@@ -93,6 +94,13 @@ async fn workbench(app: &SqlitePool) -> Result<()> {
         sqlx::query("ALTER TABLE desk_tasks ADD COLUMN feed_state TEXT")
             .execute(&mut *tx)
             .await?;
+    }
+    if import_reviews {
+        let sql = format!(
+            "INSERT INTO desk_reviewed_receipts {}",
+            super::upgrade::LEGACY
+        );
+        sqlx::query(&sql).execute(&mut *tx).await?;
     }
     tx.commit().await?;
     Ok(())

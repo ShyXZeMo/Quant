@@ -15,14 +15,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::HashMap, fs::File, path::Path};
 
+pub(crate) static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Review {
     pub id: String,
-    factor: String,
-    notional: f64,
-    slip_ticks: u16,
-    target_fee_bps: f64,
+    pub factor: String,
+    pub notional: f64,
+    pub slip_ticks: u16,
+    pub target_fee_bps: f64,
 }
 
 struct Seed {

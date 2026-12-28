@@ -199,21 +199,37 @@ impl Catalog {
         expected: u64,
         changed: String,
     ) -> Result<Option<Self>> {
-        self.publish(db, a, expected, changed, None).await
+        self.publish(db, a, expected, changed, &[]).await
     }
 
     pub(crate) async fn delete(
-        mut self,
+        self,
         db: &Store,
         a: &Access,
         expected: u64,
         id: &str,
     ) -> Result<Option<Self>> {
+        self.delete_many(db, a, expected, &[id]).await
+    }
+
+    pub(crate) async fn delete_many(
+        mut self,
+        db: &Store,
+        a: &Access,
+        expected: u64,
+        ids: &[&str],
+    ) -> Result<Option<Self>> {
         if self.revision != expected {
             return Ok(None);
         }
-        self.remove(id)?;
-        self.publish(db, a, expected, format!("删除策略 {id}"), Some(id))
+        ensure!(
+            (1..=32).contains(&ids.len()),
+            "一次须指定 1 到 32 个策略 ID"
+        );
+        for id in ids {
+            self.remove(id)?;
+        }
+        self.publish(db, a, expected, format!("删除策略 {}", ids.join("、")), ids)
             .await
     }
 
@@ -223,7 +239,7 @@ impl Catalog {
         a: &Access,
         expected: u64,
         changed: String,
-        deletion: Option<&str>,
+        deletions: &[&str],
     ) -> Result<Option<Self>> {
         ensure!(a.can_write(), "当前工作区只读");
         let mut c = self;
@@ -241,24 +257,26 @@ impl Catalog {
         // Serialize the task check with launches. A stale UI, a hidden report
         // or a short task list must not bypass the account's in-use guard.
         let mut tx = db.app.begin_with("BEGIN IMMEDIATE").await?;
-        if let Some(id) = deletion {
-            let used: bool = sqlx::query_scalar(
-                "SELECT EXISTS (
+        for &id in deletions {
+            let query = format!(
+                "WITH checked_receipts AS (SELECT * FROM desk_reviewed_receipts), pending AS ({})
+                SELECT EXISTS (
                     SELECT 1 FROM desk_tasks t
                     LEFT JOIN desk_direct d ON d.id=t.direct_id AND d.workspace=t.workspace
                     LEFT JOIN desk_runs r ON r.job_id=t.job_id AND r.workspace=t.workspace
                     WHERE t.workspace=? AND (t.state IN ('starting','running','reconcile')
-                        OR EXISTS (SELECT 1 FROM desk_dispatch x WHERE x.task_id=t.id
-                                  AND x.state IN ('sending','accepted','unknown')))
+                        OR EXISTS (SELECT 1 FROM pending x WHERE x.task_id=t.id))
                     AND coalesce(json_extract(d.summary,'$.profile_id'),
                                  json_extract(d.metadata,'$.profile.id'),
                                  json_extract(r.metadata,'$.profile.id'))=?
                 )",
-            )
-            .bind(&a.workspace)
-            .bind(id)
-            .fetch_one(&mut *tx)
-            .await?;
+                crate::storage::upgrade::PENDING
+            );
+            let used: bool = sqlx::query_scalar(&query)
+                .bind(&a.workspace)
+                .bind(id)
+                .fetch_one(&mut *tx)
+                .await?;
             ensure!(
                 !used,
                 "该策略有启动中、运行中或待对账的任务，请先在运行页处理"

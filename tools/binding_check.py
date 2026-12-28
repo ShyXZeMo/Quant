@@ -139,6 +139,7 @@ def check(binary, web):
             paste(api, key, req, 400)
             tokens = finish(api, response, req, verifier)
             assert "strategy_save" in api.tools(tokens)
+            assert "strategy_delete" in api.tools(tokens)
             assert "live_start" not in api.tools(tokens)
             print(
                 "PASS single-use clipboard, atomic race, tamper rejection, PKCE, no plaintext storage"
@@ -200,6 +201,7 @@ def check(binary, web):
             )
             assert "execution_status" not in api.tools(target)
             api.call(target, "strategy_save", denied=True)
+            api.call(target, "strategy_delete", denied=True)
             pending = copy(api, viewer, "read", owner.workspace)
             api.web(owner, "auth/shares", share, 204, method="DELETE")
             api.web(owner, "auth/shares", share, 204)

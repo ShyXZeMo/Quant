@@ -179,14 +179,13 @@ pub(super) async fn entry_review(
     Extension(a): Extension<Access>,
     Query(q): Query<report::entry_review::Review>,
 ) -> Api<Json<Value>> {
-    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
     let run = metadata(&db, &a, &q.id).await?;
     let dir = db
         .report_path(&a, &q.id)
         .await?
         .ok_or_else(Failure::missing)?;
     let root = db.workspace(&a.workspace).join("inputs");
-    let permit = SLOTS.try_acquire().map_err(|_| {
+    let permit = report::entry_review::SLOTS.try_acquire().map_err(|_| {
         Failure(
             axum::http::StatusCode::TOO_MANY_REQUESTS,
             "正在复核其他报告，请稍后重试".into(),

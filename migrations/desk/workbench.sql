@@ -163,6 +163,23 @@ CREATE TABLE IF NOT EXISTS desk_dispatch(
     PRIMARY KEY(task_id,sequence)
 );
 
+-- A verified owner reconciliation is separate from the exchange's original
+-- accepted reply. Do not infer a fill, rejection or cancellation.
+CREATE TABLE IF NOT EXISTS desk_reviewed_receipts(
+    task_id TEXT NOT NULL,
+    sequence INTEGER NOT NULL,
+    client_id TEXT NOT NULL,
+    created INTEGER NOT NULL,
+    response TEXT NOT NULL CHECK(json_valid(response)),
+    generation INTEGER NOT NULL,
+    touched INTEGER NOT NULL,
+    workspace TEXT NOT NULL,
+    account_id TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    PRIMARY KEY(task_id,sequence),
+    FOREIGN KEY(task_id,sequence) REFERENCES desk_dispatch(task_id,sequence)
+) WITHOUT ROWID;
+
 -- One runner owns this data root. A stale heartbeat never authorizes a
 -- connected launch. The exclusive OS lease is authoritative for ownership.
 CREATE TABLE IF NOT EXISTS desk_runner(
