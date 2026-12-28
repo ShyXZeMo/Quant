@@ -92,9 +92,9 @@ test('订单逐笔取自各自的报告平台，切换时清空旧窗口并区�
   })
   await page.goto(base + '/research/#draft')
   await page.waitForFunction(() => state.revision != null && !!state.orders)
-  const attach = (exchange: string, source = 'public') =>
+  const attach = (exchange: string, source = 'public', publicHistory?: boolean) =>
     page.evaluate(
-      ({ exchange, source, ts }) => {
+      ({ exchange, source, publicHistory, ts }) => {
         localStorage.setItem('qx.tape.' + state.session.user.id, 'public')
         setTester(true, true)
         state.orders.attach({
@@ -102,6 +102,7 @@ test('订单逐笔取自各自的报告平台，切换时清空旧窗口并区�
           symbol: 'ETH_USDT',
           preview: true,
           source,
+          public_history: publicHistory,
           result: {
             start: ts - 1 - 36000,
             end: ts - 1 + 18000,
@@ -112,11 +113,23 @@ test('订单逐笔取自各自的报告平台，切换时清空旧窗口并区�
         })
         showReport('orders')
       },
-      { exchange, source, ts },
+      { exchange, source, publicHistory, ts },
     )
   const link = page.locator('.order-prints:visible').first()
   await attach('gate', 'sample')
   await expect(link).toBeDisabled()
+  // A private snapshot and a public factor replay use the same model hash.
+  const model = 'derived-' + 'a'.repeat(64)
+  await attach('gate', model, false)
+  await expect(link).toBeDisabled()
+  await attach('gate', model)
+  await expect(link).toBeDisabled()
+  await attach('gate', 'local', false)
+  await expect(link).toBeDisabled()
+  await attach('gate', 'public', false)
+  await expect(link).toBeDisabled()
+  await attach('gate')
+  await expect(link).toBeEnabled()
   const venues = [
     ['gate', 'Gate', '张'],
     ['bitget', 'Bitget', 'ETH'],
@@ -124,7 +137,8 @@ test('订单逐笔取自各自的报告平台，切换时清空旧窗口并区�
     ['binance', '币安', 'ETH'],
   ]
   for (const [venue, platform, unit] of venues) {
-    await attach(venue)
+    if (venue === 'gate') await attach(venue, model, true)
+    else await attach(venue)
     await expect(page.locator('#print-view')).toBeHidden()
     await link.click()
     await expect(page.locator('#print-order')).toContainText(platform + ' · ETH_USDT')

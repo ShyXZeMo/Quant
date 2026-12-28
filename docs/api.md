@@ -76,7 +76,7 @@
 | GET /follow?id=ID | 返回 follow。首轮完成后另含动态结果 job，job.follow_id 等于 ID，job.id 固定这次读取的收盘时刻，供依据分页查询 |
 | POST /follow/control | 传 id 和 action。pause 暂停续算，resume 沿用原进度，首轮失败或取消后重试会返回新的 id。save 返回固定回测报告 id |
 | GET /jobs?offset=0 | 每页 8 条，列表字段 research_jobs |
-| GET /job/status?id=ID、/job?id=ID | 分别返回轻量进度和完整报告，工作台的完成状态为 done。result.replacements 列明跨平台补行情的交易所、交易对、UTC 秒区间、采样与根数。`spot: true` 表示现货，缺省为永续。10 秒永续补齐的 `aggregation` 为 `trades` 时使用逐笔原始时间并核对分钟线，为 `active_seconds` 时使用已确认的连续秒线并跳过无成交秒定价。旧版补齐和常规同周期行情省略该字段。直接任务的 /job 返回策略快照，状态为 direct |
+| GET /job/status?id=ID、/job?id=ID | 分别返回轻量进度和完整报告，工作台的完成状态为 done。`public_history` 表示回测使用公开行情，适用于普通报告和使用公开行情的因子报告。工作区快照与公开回测可以有相同的 `source`，查看逐笔时应依据此标志和当前行情选择。result.replacements 列明跨平台补行情的交易所、交易对、UTC 秒区间、采样与根数。`spot: true` 表示现货，缺省为永续。10 秒永续补齐的 `aggregation` 为 `trades` 时使用逐笔原始时间并核对分钟线，为 `active_seconds` 时使用已确认的连续秒线并跳过无成交秒定价。旧版补齐和常规同周期行情省略该字段。直接任务的 /job 返回策略快照，状态为 direct |
 | GET /job/evidence?id=ID&before=N | 从信号序号 N 往前读取至多 100 条，下一次用返回的 before，0 表示已到起点 |
 | GET /job/signals?id=ID&start=T1&end=T2 | 从报告提取已记录的图表标记。按收盘秒 T1 < ts ≤ T2 查询，单次不超过 31 天及 50,000 个候选，包含方向、判断、价格和委托标记 |
 | POST /jobs/cancel、/jobs/delete | 传 id。删除将已结束的记录从工作台隐藏，正在运行或待对账的任务所引用的依据不可移除 |

@@ -201,7 +201,11 @@ const researchOrders=(()=>{
         "查看"+tradeType(row)+" "+localTime(row.fill.ts,offset())+" 前后最多各 2 分钟";
       const button=action("order-prints",title,()=>inspect(group&&byIndex.get(selected)?.group===row.group?
         byIndex.get(selected):row));
-      const supported=["gate","okx","bitget","binance"].includes(job?.exchange)&&job?.source==="public"&&QuantDesk.selected()==="public";
+      // A model version identifies both public replays and private snapshots.
+      // Older reports only identified a plain public feed by its source key.
+      const publicHistory=job?.public_history??(job?.source==="public");
+      const supported=publicHistory===true&&QuantDesk.selected()==="public"&&
+        ["gate","okx","bitget","binance"].includes(job?.exchange);
       button.textContent="查看逐笔";
       button.disabled=!supported;
       if(!supported)button.title="该报告或当前行情源不提供公开逐笔。可直接选择成交定位报告 K 线。";

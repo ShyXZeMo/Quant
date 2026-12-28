@@ -880,6 +880,7 @@ test('普通策略在更多设置独立选择逐笔归档、采样、评估和�
     sample_seconds: 5,
     trade_archive: 'Second',
   })
+  expect(job.public_history).toBe(false)
   expect(job.playback).toMatchObject({
     requested_seconds: 5,
     covered_windows: 1080,

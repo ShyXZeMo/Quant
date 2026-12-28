@@ -66,6 +66,7 @@ fn view(row: JobRow, meta: &Research) -> Value {
     json!({"id":row.id,"name":row.name,"status":status,"created_at":row.created,"completed_at":row.finished,
         "started_at":row.started,"completed_bars":row.done,"total_bars":row.total,"market":row.market,"progress":progress,"error":row.error,"cancellable":active,"external":false,
         "exchange":meta.exchange,"start":meta.start,"end":meta.end,"symbol":meta.symbol,"profile":meta.profile,"source":meta.source,
+        "public_history":meta.uses_public_history(),
         "sample_seconds":meta.sample_seconds,"trade_archive":meta.trade_archive(),"signal_source":meta.signal_source,"runtime":meta.runtime,"playback":meta.playback,"research_settings":meta.research_settings,"rolling_snapshot":meta.rolling_snapshot,
         "result":row.summary.as_ref().map(report::basic)})
 }

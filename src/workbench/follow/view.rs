@@ -203,6 +203,7 @@ pub(crate) async fn detail(db: &Store, a: &Access, id: &str) -> Result<Value> {
         let job=json!({
             "id":format!("auto-{}-{}",r.seed,r.cursor),"status":"done","name":r.name,
             "rolling_snapshot":true,"follow_id":r.seed,"symbol":run.symbol,"source":run.source,"exchange":run.exchange,
+            "public_history":run.uses_public_history(),
             "start":run.start,"end":run.end,"sample_seconds":run.sample_seconds,"runtime":run.runtime,"playback":run.playback,"profile":run.profile,
             "research_settings":run.research_settings,"completed_at":r.updated,"result":result
         });
