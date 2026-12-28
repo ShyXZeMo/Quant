@@ -235,18 +235,27 @@ mod tests {
             for response in responses {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let mut buf = [0; 2048];
-                let n = socket.read(&mut buf).await.unwrap();
+                let mut n = 0;
+                while !buf[..n].ends_with(b"\r\n\r\n") {
+                    let size = socket.read(&mut buf[n..]).await.unwrap();
+                    assert!(size > 0, "incomplete range request");
+                    n += size;
+                }
                 requests.push(String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase());
-                socket
-                    .write_all(format!("HTTP/1.1 {response}").as_bytes())
-                    .await
-                    .unwrap();
+                // This server serves exactly one response per accepted
+                // socket, including the 200 in the If-Range restart path.
+                // Make the client open a new connection even when the next
+                // request starts before it observes the previous FIN.
+                let (status, body) = response.split_once("\r\n").unwrap();
+                let reply = format!("HTTP/1.1 {status}\r\nConnection: close\r\n{body}");
+                socket.write_all(reply.as_bytes()).await.unwrap();
+                socket.shutdown().await.unwrap();
             }
             requests
         });
         let client = Client::builder()
             .no_proxy()
-            .timeout(Duration::from_secs(2))
+            .timeout(Duration::from_secs(10))
             .build()?;
         let result = download(&client, &url, file, |_, _| {}).await;
         let requests = tokio::time::timeout(Duration::from_secs(4), serve).await??;

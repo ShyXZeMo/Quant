@@ -805,6 +805,10 @@ impl Research {
         let open_interest =
             super::interest::collect(&source, &inst, &plan.library, start, until, cache.as_ref())
                 .await?;
+        if first < self.from {
+            let total = ((until - first) / i64::from(step)) as u64;
+            progress.activity("读取 K 线（含预热）", 0, total);
+        }
         let input = super::tape::Freeze {
             store: db,
             access: a,

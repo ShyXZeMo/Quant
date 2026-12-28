@@ -219,7 +219,9 @@ async fn tail(
     };
     db.check_basis(access, &job).await?;
     let root = tracker.scratch().context("预览目录不可用")?.to_owned();
-    tracker.activity("模拟撮合", 0, bars);
+    // The engine reports its own input size on the first callback. It
+    // may include warmup rows outside the requested trading window.
+    tracker.activity("模拟撮合", 0, 0);
     let stop = Arc::new(());
     let alive = Arc::downgrade(&stop);
     let result = tokio::task::spawn_blocking(move || {
@@ -229,13 +231,9 @@ async fn tail(
             &root.join("inputs"),
             &root.join("report"),
             None,
-            |done, _| {
+            |done, total| {
                 ensure!(alive.strong_count() > 0, "预览已取消");
-                tracker.change(|v| {
-                    if let Some(work) = &mut v.activity {
-                        work.done = done.min(work.total);
-                    }
-                });
+                tracker.matching(done, total, bars);
                 Ok(())
             },
             &mut |p, s| view.observe(p, s),

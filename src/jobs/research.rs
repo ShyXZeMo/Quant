@@ -84,6 +84,16 @@ impl Preparation {
             })
         });
     }
+    pub(super) fn matching(&self, done: u64, total: u64, trading: u64) {
+        // Preparation, trading and the engine's physical input can all
+        // have different lengths. Keep each numerator with its own total.
+        let label = if total > trading {
+            "模拟撮合（含预热）"
+        } else {
+            "模拟撮合"
+        };
+        self.activity(label, done.min(total), total);
+    }
     // Calibration scans the same observations counted during the public
     // download. Report its own progress without changing the market totals.
     pub(crate) fn scanned(&self, reused: u64, fetched: u64) {
@@ -103,6 +113,9 @@ impl Preparation {
         let mut p = self.0.lock().unwrap();
         p.reused += reused;
         p.fetched += fetched;
+        if let Some(work) = p.preview.as_mut().and_then(|v| v.activity.as_mut()) {
+            work.done = (work.done + reused + fetched).min(work.total);
+        }
     }
     pub(crate) fn snapshot(&self) -> MarketProgress {
         self.0.lock().unwrap().clone()

@@ -34,6 +34,29 @@ fn market_progress_does_not_count_a_signal_scan_twice() {
 }
 
 #[test]
+fn preheated_input_cannot_show_completed_progress_at_the_trading_window_size() {
+    let p = Preparation::default();
+    let trading = 8640;
+    let total = trading + 27990;
+    p.activity("读取 K 线（含预热）", 0, total);
+    p.add(8000, 640);
+    let work = p.snapshot().preview.unwrap().activity.unwrap();
+    assert_eq!((work.done, work.total), (trading, total));
+    p.matching(trading, total, trading);
+    let work = p.snapshot().preview.unwrap().activity.unwrap();
+    assert_eq!((work.done, work.total), (trading, total));
+    assert_eq!(work.label, "模拟撮合（含预热）");
+    p.matching(total, total, trading);
+    assert_eq!(p.snapshot().preview.unwrap().activity.unwrap().done, total);
+    p.matching(1, trading, trading);
+    let work = p.snapshot().preview.unwrap().activity.unwrap();
+    assert_eq!(work.label, "模拟撮合");
+    assert_eq!((work.done, work.total), (1, trading));
+    let market = p.snapshot();
+    assert_eq!((market.reused, market.fetched), (8000, 640));
+}
+
+#[test]
 fn tails_end_at_the_selected_close_and_work_is_bounded() {
     assert!(windows(0, 12 * 3600, 10).is_empty());
     assert_eq!(windows(0, DAY, 10), [18 * 3600]);
