@@ -1,5 +1,5 @@
 //! A deployment reuses the portable installer's signature, extraction, idle
-//! and compact-backup checks. Only the final pointer switch differs.
+//! and summary-backup checks. Only the final pointer switch differs.
 use super::super::{
     install::{self, Installation},
     manifest::{self, Release, Verified, version},
@@ -214,7 +214,7 @@ impl Layout {
         let path = self.downloads.join(&name);
         backup::before_update(&self.data, &path, guard)
             .await
-            .context("站点更新前精简备份校验失败")?;
+            .context("站点更新前汇总备份校验失败")?;
         File::open(&self.downloads)?.sync_all()?;
         println!("Backup verified: {name}");
         Ok(())

@@ -85,6 +85,9 @@ async fn workbench(app: &SqlitePool) -> Result<()> {
     }
     // The original index names become available after dropping the old tables.
     sqlx::raw_sql(SCHEMA).execute(&mut *tx).await?;
+    sqlx::raw_sql(include_str!("../../migrations/desk/summary_jobs.sql"))
+        .execute(&mut *tx)
+        .await?;
     sqlx::raw_sql(include_str!("../../migrations/desk/feeds.sql"))
         .execute(&mut *tx)
         .await?;

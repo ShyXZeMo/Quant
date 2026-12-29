@@ -168,3 +168,23 @@
   #research-divider button[aria-expanded=true] svg {transform:rotate(90deg)}
   #research-divider button[aria-expanded=false] svg {transform:rotate(-90deg)}
 }
+
+/* A restored summary has no replay chart. Leave saved split preferences untouched. */
+.replay-workspace #workstation.with-tester:has(#result .summary-note) {
+  display:block;
+  overflow:auto;
+}
+#workstation.with-tester:has(#result .summary-note) :is(#view-replay,#research-divider) {display:none}
+#workstation.with-tester:has(#result .summary-note) #view-backtest:not([hidden]) {
+  display:block;
+  width:100%;
+  overflow:visible;
+}
+#report-panel:has(#result .summary-note) {
+  width:100%;
+  max-width:980px;
+  margin-inline:auto;
+}
+#result .summary-note {margin:12px 0 8px;line-height:1.6}
+#result .summary-note + .replay-exports {margin:8px 0 18px;gap:8px}
+#result .summary-note + .replay-exports .button {padding-inline:12px}

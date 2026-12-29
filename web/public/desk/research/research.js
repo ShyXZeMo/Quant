@@ -32,6 +32,37 @@ function marketSummary(job){
   const {reused=0,fetched=0}=job.market||{};
   return "复用 "+number(reused,0)+" 根 · "+(job.source==="sample"?"生成 ":"新增 ")+number(fetched,0)+" 根";
 }
+function summaryActions(job){
+  state.orders?.attach(null);
+  if(state.section==="replay"&&state.tester){
+    window.GateIntraday?.open({archiveOmitted:true,summaryOnly:true,symbol:job.symbol,exchange:job.exchange});
+  }
+  $("status").textContent="历史汇总";
+  const actions=node("div",undefined,"replay-exports");
+  if(state.session?.can_write){
+    const again=node("button","按原配置重新回测","button primary");
+    again.type="button";
+    again.onclick=()=>mutate(async scope=>{
+      const selection=state.selection;
+      again.disabled=true;
+      try{
+        const next=await api("/api/job/rerun",{id:job.id});
+        if(state.scope!==scope||state.selection!==selection)return;
+        if(!next.id||next.id===job.id)throw new Error("未能生成新的回测任务。");
+        location.hash="#job="+next.id;
+        listJobs().catch(()=>{});
+      }finally{again.disabled=false;}
+    });
+    actions.append(again);
+  }
+  const save=node("button","下载汇总 JSON","button secondary");
+  save.type="button";
+  save.onclick=()=>downloadBlob(new Blob([JSON.stringify(job.result)],{type:"application/json"}),
+    (job.exchange||"gate")+"-"+job.symbol+"-"+job.id+"-summary.json");
+  actions.append(save);
+  const box=$("result");
+  box.insertBefore(actions,box.querySelector(".result-metrics"));
+}
 function renderJob(job){
   const entering=state.job?.id!==job.id;
   state.job=job;$("status").textContent=job.reused_report?"历史报告 · "+stamp(job.completed_at):titles[job.status]||job.status;
@@ -40,7 +71,8 @@ function renderJob(job){
   state.toolbar?.render(job,entering);
   if(job.status==="done"&&job.result){
     renderResult(job);
-    if(job.result.kind!=="intrabar_gap_v1"){
+    if(job.summary_only)summaryActions(job);
+    else if(job.result.kind!=="intrabar_gap_v1"){
       const actions=node("div",undefined,"replay-exports");
       const save=node("button","下载报告 JSON","button secondary");
       save.type="button";
@@ -76,7 +108,7 @@ function jobButton(row){
   const open=node("button",undefined,"job-row");
   open.type="button";open.classList.toggle("selected",row.id===state.selected);
   const label=node("span");
-  const tag=row.estimated_marks?"临时估算":row.revised_from?"官方重算":"";
+  const tag=row.summary_only?"仅汇总":row.estimated_marks?"临时估算":row.revised_from?"官方重算":"";
   label.append(node("b",(tag?tag+" · ":"")+(row.name||row.symbol)),node("small",row.symbol+QuantExecution.groupNote(row)+" · "+displayTime(row.start)+" → "+displayTime(row.end)+" 北京时间"));
   const metrics=row.result||row,completed=row.status==="done",hasReturn=completed&&Number.isFinite(metrics.return_pct);
   const value=node("strong",hasReturn?percent(metrics.return_pct):active(row)?jobPhase(row):titles[row.status]||row.status);

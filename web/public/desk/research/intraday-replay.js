@@ -1039,7 +1039,8 @@ window.GateIntraday=(()=>{
         }
         requested={symbol:ui.symbol.value,exchange:ui.venue.value,interval,offset:offset()};
         ui.quote.replaceChildren();ui.coverage.textContent="";
-        ui.empty.hidden=false;ui.empty.textContent=entry?.archiveOmitted?
+        ui.empty.hidden=false;ui.empty.textContent=entry?.summaryOnly?
+          "这里只保留历史回测汇总。按原配置重新回测后可查看图表和成交明细。":entry?.archiveOmitted?
           "精简备份未保存原始 K 线。重新导入对应行情归档后即可回放。":"正在读取报告行情…";
         status=entry?.archiveOmitted?"error":"loading";notify();paint();return;
       }

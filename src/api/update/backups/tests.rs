@@ -169,9 +169,9 @@ async fn first_upgrade_streams_compact_v2_and_retains_old_download_identity() ->
     let old = items.iter().find(|b| b.target == "0.4.6").unwrap();
     assert!(!old.compact && old.stored_bytes == old.bytes);
     let original = Archive::verified(older.clone()).await?;
-    let downloaded = Archive::transfer(older.clone(), compact_delivery(&old.target)).await?;
+    let downloaded = Archive::transfer(older.clone(), delivery(&old.target)).await?;
     assert!(export(&original, io::sink())?.proof == export(&downloaded, io::sink())?.proof);
-    let projected = Archive::transfer(upgrade.clone(), compact_delivery(&latest.target)).await?;
+    let projected = Archive::transfer(upgrade.clone(), delivery(&latest.target)).await?;
     let mut bytes = Vec::new();
     let received = export(&projected, &mut bytes)?;
     let unprojected = Archive::verified(upgrade.clone()).await?;
@@ -193,11 +193,63 @@ async fn first_upgrade_streams_compact_v2_and_retains_old_download_identity() ->
     // A manager restart discards in-memory receipts. The disk proof alone
     // must still match a regenerated projection of this specific backup.
     retire(
-        Archive::transfer(upgrade.clone(), true).await?,
+        Archive::transfer(upgrade.clone(), archive::Delivery::Compact).await?,
         received.proof,
         None,
     )?;
     assert!(!upgrade.exists());
     backup::verify(&older).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn first_summary_upgrade_repackages_only_its_own_snapshot_and_verifies_after_restart()
+-> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    let data = root.join("data");
+    let _db = Store::open(&data).await?;
+    let dir = root.join("downloads");
+    fs::create_dir(&dir)?;
+    let old = dir.join(format!("before-0.5.0-{}", "a".repeat(32)));
+    let next = dir.join(format!("before-0.5.1-{}", "b".repeat(32)));
+    let native = dir.join(format!("before-0.5.2-{}", "c".repeat(32)));
+    for path in [&old, &next] {
+        backup::compact_snapshot(&data, path, true).await?;
+    }
+    backup::summary_snapshot(&data, &native, true).await?;
+    let list = index(dir.clone())?;
+    assert_eq!(list.len(), 3);
+    assert!(list.iter().all(|v| v.summary_only == (v.target != "0.5.0")));
+    let mode = delivery("0.5.1");
+    let old_zip = Archive::verified(old.clone()).await?;
+    let downloaded = Archive::transfer(old.clone(), delivery("0.5.0")).await?;
+    assert!(export(&old_zip, io::sink())?.proof == export(&downloaded, io::sink())?.proof);
+    let original = Archive::verified(next.clone()).await?;
+    let mut buf = Vec::new();
+    let proof = export(&Archive::transfer(next.clone(), mode).await?, &mut buf)?.proof;
+    let first = export(&original, io::sink())?.proof;
+    assert!(first != proof);
+    assert!(retire(Archive::transfer(next.clone(), mode).await?, first, None).is_err());
+    let dest = root.join("from-browser");
+    zip::ZipArchive::new(Cursor::new(buf))?.extract(&dest)?;
+    let restored = root.join("restore");
+    let manifest = backup::restore(&dest, &restored).await?;
+    assert!(manifest.summary_only() && restored.join("SUMMARY_RESTORE").is_file());
+    assert!(
+        restored.join("auth/accounts.sqlite3").is_file()
+            && restored.join("TRADING_DISABLED").is_file()
+    );
+    let direct = Archive::transfer(native.clone(), mode).await?;
+    assert!(
+        export(&direct, io::sink())?.proof
+            == export(&Archive::verified(native.clone()).await?, io::sink())?.proof
+    );
+    // A new web process has no cached receipt. The regenerated ZIP must match.
+    retire(Archive::transfer(next.clone(), mode).await?, proof, None)?;
+    assert!(!next.exists());
+    assert_eq!(fs::read_dir(&dir)?.count(), 2);
+    assert!(!backup::verify(&old).await?.summary_only());
+    assert!(backup::verify(&native).await?.summary_only());
     Ok(())
 }

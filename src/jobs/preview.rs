@@ -267,7 +267,8 @@ pub(super) async fn prepare(
         OR EXISTS(SELECT 1 FROM desk_follows WHERE seed=?1)
         OR EXISTS(SELECT 1 FROM desk_runs d JOIN jobs j ON j.id=d.job_id
           WHERE d.workspace=?2 AND d.request_key=(SELECT request_key FROM desk_runs WHERE job_id=?1)
-            AND d.hidden=0 AND j.status='completed')",
+            AND d.hidden=0 AND j.status='completed'
+            AND NOT EXISTS(SELECT 1 FROM desk_summary_jobs a WHERE a.job_id=j.id))",
     )
     .bind(&lease.id)
     .bind(&lease.workspace)

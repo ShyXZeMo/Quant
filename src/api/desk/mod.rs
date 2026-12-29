@@ -42,6 +42,7 @@ pub(super) fn routes() -> Router<Store> {
         .route("/job/entry-review", get(research::entry_review))
         .route("/job/signals", get(research::markers))
         .route("/backtest", post(research::submit))
+        .route("/job/rerun", post(research::rerun))
         .route("/follows", get(follow::index))
         .route("/follow", get(follow::read).post(follow::start))
         .route("/follow/control", post(follow::change))

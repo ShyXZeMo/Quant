@@ -63,7 +63,7 @@ fn view(row: JobRow, meta: &Research) -> Value {
             100. * row.done as f64 / row.total.max(1) as f64
         )
     };
-    json!({"id":row.id,"name":row.name,"status":status,"created_at":row.created,"completed_at":row.finished,
+    json!({"id":row.id,"name":row.name,"status":status,"summary_only":row.summary_only,"created_at":row.created,"completed_at":row.finished,
         "started_at":row.started,"completed_bars":row.done,"total_bars":row.total,"market":row.market,"progress":progress,"error":row.error,"cancellable":active,"external":false,
         "exchange":meta.exchange,"start":meta.start,"end":meta.end,"symbol":meta.symbol,"profile":meta.profile,"source":meta.source,
         "public_history":meta.uses_public_history() || meta.binance_daily(),
@@ -111,9 +111,12 @@ async fn metadata(db: &Store, a: &Access, id: &str) -> Api<Research> {
 async fn load(db: &Store, a: &Access, id: &str) -> Api<Value> {
     let meta = metadata(db, a, id).await?;
     let row = db.job(a, id).await?.ok_or_else(Failure::missing)?;
-    let completed = row.status == "completed";
+    let completed = row.status == "completed" && !row.summary_only;
     let mut data = view(row, &meta);
-    if completed {
+    if data["summary_only"] == true {
+        data["result"]["summary_only"] = json!(true);
+        data["result"]["notes"] = json!([report::SUMMARY_NOTE]);
+    } else if completed {
         let dir = db.report_path(a, id).await?.context("回测报告不可用")?;
         data["result"] = tokio::task::spawn_blocking(move || report::detail(&dir, &meta))
             .await
@@ -299,6 +302,29 @@ pub(super) async fn submit(
     let id = db.reserve_research(&a, &data, reuse).await?;
     Ok(Json(load(&db, &a, &id).await?))
 }
+/// Use the server-side request saved with this summary. A newly selected
+/// strategy revision, chart or account must not change a historical rerun.
+pub(super) async fn rerun(
+    State(db): State<Store>,
+    Extension(a): Extension<Access>,
+    Json(q): Json<Id>,
+) -> Api<Json<Value>> {
+    if !a.can_write() {
+        return Err(Failure(
+            axum::http::StatusCode::FORBIDDEN,
+            "当前工作区为只读".into(),
+        ));
+    }
+    let run = metadata(&db, &a, &q.id).await?;
+    let row = db.job(&a, &q.id).await?.ok_or_else(Failure::missing)?;
+    if !row.summary_only {
+        return Err(anyhow::anyhow!("请选择从升级备份恢复的历史汇总").into());
+    }
+    crate::workbench::feeds::Plan::pinned(&db, &run, false).await?;
+    let id = db.reserve_research(&a, &run, false).await?;
+    Ok(Json(load(&db, &a, &id).await?))
+}
+
 pub(super) async fn cancel(
     State(db): State<Store>,
     Extension(a): Extension<Access>,

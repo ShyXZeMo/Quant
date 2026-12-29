@@ -121,6 +121,7 @@ pub(crate) async fn evidence(
         FROM desk_follows f JOIN jobs j ON j.id=f.seed JOIN desk_runs d ON d.job_id=f.seed
         LEFT JOIN desk_follow_parts p ON p.seed=f.seed AND p.until=?1
         WHERE f.workspace=?2 AND f.seed=?3 AND d.hidden=0 AND j.status='completed'
+            AND NOT EXISTS(SELECT 1 FROM desk_summary_jobs a WHERE a.job_id=j.id)
         AND (p.until IS NOT NULL OR json_extract(j.summary,'$.end')=?1)",
     )
     .bind(until)

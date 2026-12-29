@@ -2,6 +2,8 @@
 //! never session keys, WAL sidecars, logs, temporary attempts or lock files.
 pub(crate) mod archive;
 mod compact;
+mod journal;
+mod summary;
 #[cfg(test)]
 mod tests;
 mod validate;
@@ -185,7 +187,11 @@ async fn pending_markets(
     )
     .fetch_all(&mut *conn)
     .await?;
+    let archived = summary::archived(conn).await?;
     for (id, ws, status, sha, raw, source, settled) in rows {
+        if archived.contains(&id) {
+            continue;
+        }
         let run = crate::workbench::report::decode(&raw)?;
         ensure!(
             status != "completed"
@@ -245,10 +251,11 @@ async fn committed(root: &Path, compact: bool) -> Result<HashSet<String>> {
         sqlx::query_as("SELECT workspace,id,attempt,status FROM jobs")
             .fetch_all(&mut db)
             .await?;
+    let archived = summary::archived(&mut db).await?;
     let pending = pending_markets(&mut db).await?;
     db.close().await?;
     for (ws, id, attempt, status) in rows {
-        if pending.contains_key(&id) {
+        if archived.contains(&id) || pending.contains_key(&id) {
             continue;
         }
         let base = format!("workspaces/{ws}/runs/{id}");
@@ -358,7 +365,18 @@ pub async fn snapshot(root: &Path, output: &Path, include_accounts: bool) -> Res
     save(root, output, include_accounts, false).await
 }
 
-/// The CLI, site manager and portable updater use the same compact policy.
+/// Build the same summary-only backup used for upgrades.
+pub async fn summary_snapshot(
+    root: &Path,
+    output: &Path,
+    include_accounts: bool,
+) -> Result<Backup> {
+    ensure!(root.is_dir(), "数据目录不存在");
+    let _guard = lock(root, true).context("有写入事务，暂时无法取得一致快照")?;
+    summary::snapshot(root, output, include_accounts, None).await
+}
+
+/// Manual v2 backups retain complete immutable reports.
 pub async fn compact_snapshot(
     root: &Path,
     output: &Path,
@@ -375,7 +393,7 @@ async fn save(root: &Path, output: &Path, include_accounts: bool, compact: bool)
 
 /// The updater already holds the exclusive guard and keeps it across cutover.
 pub(crate) async fn before_update(root: &Path, output: &Path, _guard: &File) -> Result<Backup> {
-    snapshot_files(root, output, true, true, None).await
+    summary::snapshot(root, output, true, None).await
 }
 
 async fn snapshot_files(
@@ -496,6 +514,10 @@ async fn snapshot_files(
         created: SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64,
         files,
     };
+    publish(stage, output, manifest).await
+}
+
+async fn publish(stage: Staging, output: &Path, manifest: Backup) -> Result<Backup> {
     let meta = stage.path().join(MANIFEST);
     write_json(&meta, &manifest)?;
     fs::write(stage.path().join("backup.sha256"), hash_file(&meta)?)?;
@@ -540,7 +562,12 @@ pub async fn restore(source: &Path, output: &Path) -> Result<Backup> {
         stage.path().join("TRADING_DISABLED"),
         "Restored data. Verify the isolated paper ledger before starting.\n",
     )?;
-    if manifest.is_compact() {
+    if manifest.summary_only() {
+        fs::write(
+            stage.path().join("SUMMARY_RESTORE"),
+            "Historical backtests contain summaries only. Run a new backtest to regenerate detail.\n",
+        )?;
+    } else if manifest.is_compact() {
         fs::write(
             stage.path().join("COMPACT_RESTORE"),
             "Reports and account records restored without market archives. Reimport original data for replay.\n",

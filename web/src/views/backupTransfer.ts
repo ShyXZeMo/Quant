@@ -8,6 +8,7 @@ export interface Backup {
   created: number
   bytes: number
   compact?: boolean
+  summary_only?: boolean
   stored_bytes?: number
   groups?: Record<string, number>
 }

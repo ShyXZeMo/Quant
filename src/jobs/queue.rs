@@ -26,6 +26,9 @@ pub struct JobRow {
     pub market: Option<MarketProgress>,
     pub name: String,
     pub status: String,
+    /// A completed report restored from an upgrade summary, with no replay files.
+    #[serde(default)]
+    pub summary_only: bool,
     pub source_revision: Option<i64>,
     pub batch: Option<String>,
     #[sqlx(json(nullable))]
@@ -58,6 +61,7 @@ impl Lease {
 }
 
 const FIELDS: &str = "id,name,status,source_revision,batch,parameters,created,started,finished,done,total,error,summary,
+    (status='completed' AND EXISTS(SELECT 1 FROM desk_summary_jobs a WHERE a.job_id=jobs.id)) AS summary_only,
     (SELECT json_object('phase',m.phase,'reused',m.reused,'fetched',m.fetched,
       'preview',json((SELECT payload FROM desk_replay_progress p WHERE p.job_id=m.job_id
           AND p.attempt=jobs.attempt AND jobs.status='running' AND jobs.lease_until>unixepoch())))
@@ -109,7 +113,8 @@ impl Store {
 
     pub async fn report_path(&self, access: &Access, id: &str) -> Result<Option<PathBuf>> {
         let attempt: Option<String> = sqlx::query_scalar(
-            "SELECT attempt FROM jobs WHERE workspace=? AND id=? AND status='completed'",
+            "SELECT attempt FROM jobs WHERE workspace=? AND id=? AND status='completed' AND attempt IS NOT NULL
+                AND NOT EXISTS(SELECT 1 FROM desk_summary_jobs a WHERE a.job_id=jobs.id)",
         )
         .bind(&access.workspace)
         .bind(id)

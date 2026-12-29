@@ -40,13 +40,15 @@ async fn load_snapshot(dir: std::path::PathBuf, expected: String) -> Result<Job>
 
 impl Store {
     pub(crate) async fn job_snapshot(&self, a: &Access, id: &str) -> Result<Job> {
-        let expected =
-            sqlx::query_scalar("SELECT snapshot_sha256 FROM jobs WHERE workspace=? AND id=?")
-                .bind(&a.workspace)
-                .bind(id)
-                .fetch_optional(&self.app)
-                .await?
-                .context("找不到回测快照")?;
+        let expected = sqlx::query_scalar(
+            "SELECT snapshot_sha256 FROM jobs WHERE workspace=? AND id=?
+                 AND NOT EXISTS(SELECT 1 FROM desk_summary_jobs a WHERE a.job_id=jobs.id)",
+        )
+        .bind(&a.workspace)
+        .bind(id)
+        .fetch_optional(&self.app)
+        .await?
+        .context("找不到回测快照。如果已从汇总备份还原，请重新回测")?;
         load_snapshot(self.runs(&a.workspace).join(id), expected).await
     }
 }

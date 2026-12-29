@@ -16,7 +16,7 @@ export function learningRoot(workspace: string) {
     throw Error('Invalid test workspace')
   return join(root, 'workspaces', workspace, 'learning')
 }
-async function launch(mcpOrigin: string, restored = false) {
+async function launch(mcpOrigin: string, restored = false, worker = false) {
   server = spawn(
     bin,
     [
@@ -26,7 +26,8 @@ async function launch(mcpOrigin: string, restored = false) {
       '--web-dir',
       process.env.QX_WEB_DIR || resolve('dist'),
       '--no-open',
-      ...(restored ? ['--no-worker', '--no-runner'] : []),
+      ...(restored ? ['--no-runner'] : []),
+      ...(restored && !worker ? ['--no-worker'] : []),
       '--listen',
       '127.0.0.1:0',
     ],
@@ -63,15 +64,23 @@ export function startWorkspace(mcpOrigin = '') {
     if (scratch) rmSync(scratch, { recursive: true, force: true, maxRetries: 3 })
   })
 }
-export async function restartFromCompactBackup() {
+export async function restartFromCompactBackup(summaryOnly = false) {
   await stopServer()
   const run = (...args: string[]) => promisify(execFile)(bin, args, { windowsHide: true })
   const snapshot = join(scratch, 'snapshot')
-  await run('--data', root, 'backup', '--include-accounts', '--output', snapshot)
+  await run(
+    '--data',
+    root,
+    'backup',
+    '--include-accounts',
+    ...(summaryOnly ? ['--summary-only'] : []),
+    '--output',
+    snapshot,
+  )
   await run('check-backup', '--from', snapshot)
   root = join(scratch, 'recovered')
   await run('restore', '--from', snapshot, '--output', root)
-  await launch('', true)
+  await launch('', true, summaryOnly)
 }
 export const headers = { 'X-QuantXZeMo': '1' }
 export const password = 'Example-research-26'

@@ -29,6 +29,9 @@ pub enum Command {
         /// 在受保护的备份中包含账号、密码验证值和只读授权，始终排除登录会话
         #[arg(long)]
         include_accounts: bool,
+        /// 与升级备份相同，仅保留业务数据和回测汇总，排除行情、成交明细和曲线
+        #[arg(long, conflicts_with = "full")]
+        summary_only: bool,
         /// 保留独立行情、逐笔及预热归档，适合离线逐根复盘或活动任务
         #[arg(long)]
         full: bool,

@@ -37,6 +37,7 @@ pub async fn verify(source: &Path) -> Result<Backup> {
             safe(rel)
                 && allowed(rel)
                 && (!backup.is_compact() || compact::keep(rel))
+                && (!backup.summary_only() || super::summary::keep(rel))
                 && seen.insert(rel.to_ascii_lowercase())
                 && info.database == database_path(rel),
             "无效备份路径 {rel}"
@@ -52,6 +53,22 @@ pub async fn verify(source: &Path) -> Result<Backup> {
         );
         if info.database {
             integrity(&p).await?;
+            if backup.summary_only() && rel.starts_with("execution/") {
+                super::journal::check(&p).await?;
+            }
+        }
+    }
+    if backup.summary_only() {
+        for entry in walkdir::WalkDir::new(&root).follow_links(false) {
+            let e = entry?;
+            if e.file_type().is_dir() {
+                continue;
+            }
+            let name = super::relative(e.path().strip_prefix(&root)?)?;
+            ensure!(
+                e.file_type().is_file() && backup.files.contains_key(&name),
+                "回测汇总备份含清单外文件"
+            );
         }
     }
     verify_references(&root, &backup).await?;
@@ -180,6 +197,12 @@ pub(super) async fn verify_references(root: &Path, backup: &Backup) -> Result<()
             "缺少账户模拟账本"
         );
     }
+    if backup.summary_only() {
+        super::summary::check(&mut conn).await?;
+        conn.close().await?;
+        return Ok(());
+    }
+    let archived = super::summary::archived(&mut conn).await?;
     let inputs: Vec<(String, String, String)> = sqlx::query_as(
         "SELECT workspace, asset, json_extract(content, '$.data.archive') FROM versions
          WHERE kind='strategy' AND json_extract(content, '$.format')=?
@@ -218,6 +241,14 @@ pub(super) async fn verify_references(root: &Path, backup: &Backup) -> Result<()
     let pending = super::pending_markets(&mut conn).await?;
     conn.close().await?;
     for (ws, id, sha, attempt, status) in jobs {
+        if archived.contains(&id) {
+            ensure!(
+                attempt.is_none()
+                    && matches!(status.as_str(), "completed" | "cancelled" | "failed"),
+                "已归档的回测状态异常"
+            );
+            continue;
+        }
         if let Some(p) = pending.get(&id) {
             let available = match &p.input {
                 super::PendingInput::RequestOnly => true,

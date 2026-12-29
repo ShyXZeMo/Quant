@@ -63,32 +63,33 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Backup {
             output,
             include_accounts,
+            summary_only,
             full,
         } => {
             use quantxzemo::storage::backup;
-            let m = if full {
+            let m = if summary_only {
+                backup::summary_snapshot(&data_root, &output, include_accounts).await?
+            } else if full {
                 backup::snapshot(&data_root, &output, include_accounts).await?
             } else {
                 backup::compact_snapshot(&data_root, &output, include_accounts).await?
             };
             println!(
                 "{}备份已校验 · {} 个文件 · {}",
-                if m.is_compact() { "精简" } else { "完整" },
+                m.label(),
                 m.files.len(),
                 output.display()
             );
         }
         Command::CheckBackup { from } => {
             let m = quantxzemo::storage::backup::verify(&from).await?;
-            println!(
-                "{}备份校验通过 · {} 个文件",
-                if m.is_compact() { "精简" } else { "完整" },
-                m.files.len()
-            );
+            println!("{}备份校验通过 · {} 个文件", m.label(), m.files.len());
         }
         Command::Restore { from, output } => {
             let m = quantxzemo::storage::backup::restore(&from, &output).await?;
-            if m.is_compact() {
+            if m.summary_only() {
+                println!("历史回测已恢复汇总，重新回测可生成新的成交明细和图表。");
+            } else if m.is_compact() {
                 println!(
                     "精简备份不含独立行情归档。原报告可查阅，逐根回放或继续原账本前需补齐对应行情。"
                 );

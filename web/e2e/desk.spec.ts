@@ -1347,6 +1347,8 @@ test('绑定和登录自动核验，手动刷新只检查当前范围，错误�
   await expect(page.locator('#gate-refresh')).toBeEnabled()
   expect(calls.slice(5).sort()).toEqual([live.id, other.id].sort())
   await expect(page.locator('.wallet-total-line')).toHaveCount(0)
+  // Let the refresh triggered by verification finish before Playwright closes its response.
+  await page.unrouteAll({ behavior: 'wait' })
   expect(errors).toEqual([])
 })
 

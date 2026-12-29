@@ -395,6 +395,10 @@ function renderStrategyResult(job,heading){
   metric(metrics,"候选信号",number(r.raw_candidates,0));metric(metrics,"期末未平",number(r.open_at_end,0));
   metric(metrics,"估计强平",number(r.liquidations,0));
   box.append(metrics);
+  if(job.summary_only){
+    for(const note of r.notes||[])box.insertBefore(node("p",note,"form-note summary-note"),metrics);
+    return;
+  }
   if(r.scenarios?.length)box.append(renderScenarios(r.scenarios));
   appendRiskEvents(box,r);
   appendDrawdown(box,job);

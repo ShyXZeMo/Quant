@@ -241,6 +241,7 @@ async fn reserve(
             "SELECT j.id FROM jobs j JOIN desk_runs d ON d.job_id=j.id AND d.workspace=j.workspace
              LEFT JOIN desk_follows f ON f.seed=j.id
              WHERE j.workspace=? AND d.request_key=? AND d.hidden=0
+            AND NOT EXISTS(SELECT 1 FROM desk_summary_jobs a WHERE a.job_id=j.id)
              AND (j.status IN ('queued','running') OR (? AND j.status='completed'))
              AND (?4 IS NULL OR EXISTS (SELECT 1 FROM desk_follow_exports e WHERE e.job_id=j.id AND e.seed=?4))
              ORDER BY CASE WHEN ?5 THEN coalesce(f.enabled,-1) ELSE 0 END DESC,

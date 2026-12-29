@@ -107,6 +107,17 @@ impl Ledger {
         }
         let db = connect(&dir.join("ledger.sqlite3"), 1).await?;
         sqlx::migrate!("migrations/ledger").run(&db).await?;
+        let archived: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM machine
+            WHERE json_extract(state,'$.audit_only')=1)",
+        )
+        .fetch_one(&db)
+        .await?;
+        ensure!(
+            !archived,
+            "此账本来自汇总备份，仅供查询与对账。请使用新的执行账本"
+        );
+
         // No journal format change. A partial index avoids scanning a million
         // empty decisions every time the operator refreshes a quiet strategy.
         sqlx::query("CREATE INDEX IF NOT EXISTS desk_activity ON decisions(ts DESC)

@@ -181,3 +181,7 @@ cargo test --locked --lib history::cache::gate::tests -- --ignored --nocapture
 - 2025 年 12 月 ETH_USDT 10 秒归档有 267,641 行。与整月成交流核对后应获得 267,840 行。逐根核对原档，验证 198 根确实没有成交的空窗，以及一根实际有交易的缺失 K 线。
 - 核对 2019 年 12 月与 2020 年 1 月之间的编号缺口，以及 2020 年 7 月与 8 月连续编号覆盖的无成交窗口。
 - 校验一次下载后的逐笔查询能直接读到选中时点前后两笔真实交易，不能用补齐的 K 线虚构逐笔成交。
+
+## 升级备份和恢复
+
+运行 `cargo test --locked --lib backup` 和 `cargo test --locked --test backup`，覆盖非空闲拒绝、跨版本导出、本地校验凭证、账本及恢复查询。网页构建后，在 web 目录执行 `npx playwright test summary-restore.spec.ts compact-restore.spec.ts`。前者验证 v3 恢复后只展示历史汇总、按原配置重跑及历史记录不变，后者核对 v2 保留的成交和回撤。测试使用隔离目录与样本行情。

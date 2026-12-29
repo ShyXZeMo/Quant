@@ -200,9 +200,14 @@ function download(b: Backup) {
         <div>
           <b>升级至 v{{ b.target }} 前</b>
           <small>
-            {{ date(b.created) }} · {{ b.compact ? '精简备份' : '完整备份' }} · {{ size(b.bytes) }}
+            {{ date(b.created) }} ·
+            {{ b.summary_only ? '回测汇总备份' : b.compact ? '精简备份' : '完整备份' }} · 压缩前约
+            {{ size(b.bytes) }}
           </small>
-          <small v-if="b.compact">保留账号、策略、账本和回测结果。逐根回放需补回原始行情。</small>
+          <small v-if="b.summary_only">
+            保留账户、策略、因子库、系统设置、交易账本和回测汇总。恢复后重新回测可生成明细与图表。
+          </small>
+          <small v-else-if="b.compact">保留账号、策略、账本和回测结果。逐根回放需补回原始行情。</small>
           <small v-if="b.stored_bytes && b.stored_bytes > b.bytes">
             服务器暂存 {{ size(b.stored_bytes) }}，下载前已精简 {{ size(b.stored_bytes - b.bytes) }}。
           </small>

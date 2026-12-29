@@ -142,7 +142,8 @@ async fn reports(db: &Store, a: &Access, selected: Option<&str>) -> Result<Vec<V
     let records = sqlx::query_as::<_, (String, String)>(
         "SELECT d.job_id, d.metadata FROM desk_runs d
          JOIN jobs j ON j.workspace=d.workspace AND d.job_id=j.id
-         WHERE j.status='completed' AND d.workspace=? AND d.hidden=0 ORDER BY
+         WHERE j.status='completed' AND d.workspace=? AND d.hidden=0
+            AND NOT EXISTS(SELECT 1 FROM desk_summary_jobs a WHERE a.job_id=j.id) ORDER BY
          (d.job_id=?) DESC,
          EXISTS(SELECT 1 FROM desk_tasks p WHERE p.job_id=d.job_id AND p.workspace=d.workspace
                 AND p.state IN ('starting','running','reconcile')) DESC,

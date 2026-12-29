@@ -111,7 +111,8 @@ pub struct Stop {
 
 async fn research(c: &mut SqliteConnection, a: &Access, id: &str) -> Result<Research> {
     let raw:String=sqlx::query_scalar("SELECT d.metadata FROM desk_runs d JOIN jobs j ON j.id=d.job_id AND j.workspace=d.workspace
-        WHERE d.workspace=? AND d.job_id=? AND d.hidden=0 AND j.status='completed'")
+        WHERE d.workspace=? AND d.job_id=? AND d.hidden=0 AND j.status='completed'
+            AND NOT EXISTS(SELECT 1 FROM desk_summary_jobs a WHERE a.job_id=j.id)")
         .bind(&a.workspace).bind(id).fetch_optional(c).await?.context("请选择本工作区已完成的回测作为开仓依据")?;
     let run = report::decode(&raw)?;
     ensure!(

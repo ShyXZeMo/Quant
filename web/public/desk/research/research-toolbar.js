@@ -116,7 +116,7 @@ window.ResearchToolbar=(()=>{
         note.title=estimateRanges(r.mark_estimate);
         box.append(note);
       }else if(job.revised_from)box.append(node("small","已用官方 10 秒标记价重算"));
-      if(job.market?.reused||job.market?.fetched){
+      if(!job.summary_only&&(job.market?.reused||job.market?.fetched)){
         box.append(node("small",marketSummary(job),"bt-cached"));
       }
       if(job.rolling_snapshot&&Number.isFinite(r.net_pnl)){
@@ -167,7 +167,7 @@ window.ResearchToolbar=(()=>{
         $("status").title=$("status").textContent;
         $("status").textContent="历史报告";
       }else $("status").title="";
-      if(!running&&job.status==="done"&&state.tail&&!live()){
+      if(!running&&!job.summary_only&&job.status==="done"&&state.tail&&!live()){
         $("submit").hidden=false;$("submit").textContent=action="更新回测";
       }
       if(!running&&job.status!=="done"&&!live()){

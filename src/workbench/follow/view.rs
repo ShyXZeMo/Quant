@@ -36,6 +36,7 @@ struct Row {
     last_count: i64,
     busy: bool,
     status: String,
+    summary_only: bool,
     phase: Option<String>,
     reused: Option<i64>,
     fetched: Option<i64>,
@@ -47,7 +48,7 @@ struct Row {
 
 impl Row {
     fn describe(&self, run: &Research) -> Value {
-        let ready = self.status == "completed";
+        let ready = self.status == "completed" && !self.summary_only;
         let phase = match self.status.as_str() {
             "failed" | "cancelled" => self.status.as_str(),
             _ if !self.enabled => "paused",
@@ -64,7 +65,7 @@ impl Row {
             "next_at":self.next_at.max(self.cursor+i64::from(run.sample_seconds)+PUBLISH_DELAY),
             "sample_seconds":run.sample_seconds,"runtime":run.runtime,"playback":run.playback,"exchange":run.exchange,"symbol":run.symbol,
             "source":run.source,"added":self.added,"last_count":self.last_count,"error":self.error,
-            "failures":self.failures,"ready":ready,"reused":self.reused,"fetched":self.fetched,
+            "failures":self.failures,"ready":ready,"summary_only":self.summary_only,"reused":self.reused,"fetched":self.fetched,
             "return_pct":self.summary.as_ref().map(|s|s.return_pct),
             "trades":self.summary.as_ref().map(|s|s.closed_trades)})
     }
@@ -75,6 +76,7 @@ async fn rows(db: &Store, a: &Access, id: Option<&str>, head: bool) -> Result<Ve
         "SELECT f.seed,d.metadata,j.name,f.enabled,f.updated,f.cursor,f.next_at,
         f.failures,coalesce(f.error,j.error) AS error,f.added,f.last_count,
         coalesce(f.lease_until,0)>unixepoch() AS busy,j.status,m.phase,m.reused,m.fetched,
+        EXISTS(SELECT 1 FROM desk_summary_jobs a WHERE a.job_id=j.id) AS summary_only,
         CASE WHEN ?3 THEN f.state END AS state,f.state_hash,coalesce(f.summary,j.summary) AS summary
         FROM desk_follows f JOIN desk_runs d ON f.seed=d.job_id AND f.workspace=d.workspace
         JOIN jobs j ON f.seed=j.id AND f.workspace=j.workspace
@@ -114,7 +116,7 @@ pub(crate) async fn control(db: &Store, a: &Access, id: &str, enabled: bool) -> 
     if enabled {
         let r = get(db, a, id, false).await?;
         let run = report::decode(&r.metadata)?;
-        if matches!(r.status.as_str(), "failed" | "cancelled") {
+        if r.summary_only || matches!(r.status.as_str(), "failed" | "cancelled") {
             let new_id = db.reserve_run(a, &run, true, Reservation::Follow).await?;
             return fetch(db, a, &new_id).await;
         }
@@ -156,6 +158,7 @@ fn at_close(mut run: Research, cursor: i64) -> Result<Research> {
 pub(crate) async fn save(db: &Store, a: &Access, id: &str) -> Result<String> {
     ensure!(a.can_write(), "工作区只读");
     let r = get(db, a, id, true).await?;
+    ensure!(!r.summary_only, "{}", report::SUMMARY_NOTE);
     ensure!(r.status == "completed", "首份回测完成后才可保存");
     if r.added == 0 {
         return Ok(r.seed);
@@ -178,7 +181,7 @@ pub(crate) async fn detail(db: &Store, a: &Access, id: &str) -> Result<Value> {
     let mut r = get(db, a, id, true).await?;
     let base = report::decode(&r.metadata)?;
     let follow = r.describe(&base);
-    if r.status != "completed" {
+    if r.summary_only || r.status != "completed" {
         return Ok(json!({"follow":follow}));
     }
     let dir = db.report_path(a, id).await?.context("回测报告不可用")?;

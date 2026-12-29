@@ -4,6 +4,11 @@
 
 [下载稳定版](https://github.com/ShyXZeMo/Quant/releases/latest) · [工作台](docs/workbench.md) · [安装与备份](docs/operations.md) · [软件更新](docs/updates.md) · [MCP 服务](docs/mcp-setup.md)
 
+## 0.5.1 · 升级备份保留回测汇总
+
+- [升级备份](docs/updates.md#下载升级备份)保留账户、策略与版本、因子库、系统设置、交易账本和回测汇总。行情、回测成交明细、曲线和计算缓存不再随升级传输。升级不会删改在线报告。
+- 恢复后在回测记录中打开「仅汇总」，选择「按原配置重新回测」生成独立报告。手工保留报告或离线行情的方法见[目录与备份](docs/operations.md#目录与备份)。
+
 ## 0.5.0 · 独立行情来源与通用站点部署
 
 - 在[策略数据输入](docs/workbench.md#跟随行情与聚合持仓量)分开配置价格、成交量和持仓量。可独立多选，成交和资金风险留在账户市场。QXS、工作台和 MCP 共用 `data_sources`。
@@ -208,7 +213,7 @@ cargo run --locked -- --data ./local/data web
 
 - 在 Windows 的开发环境运行 `powershell -File tools/build-windows.ps1`，或在 Linux 运行 `sh tools/build-linux.sh`。
 - 已构建时可执行 `python tools/notices.py` 和 `python tools/package.py windows` 或 `python tools/package.py linux`。运行 `python tools/package.py source` 可单独打包源码。打包工具只拷贝发布清单的资源。
-- 验证解压后的安装包可用 `python tools/smoke.py dist/QuantXZeMo-Windows-x64-v0.5.0`，Linux 换成对应目录。
+- 验证解压后的安装包可用 `python tools/smoke.py dist/QuantXZeMo-Windows-x64-v0.5.1`，Linux 换成对应目录。
 - [代码分层与扩展](docs/architecture.md) 说明从哪里添加函数、行情或新执行能力。依赖信息和随附声明见 `THIRD_PARTY_NOTICES.txt`。
 
 ### 兼容范围

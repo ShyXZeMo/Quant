@@ -16,7 +16,12 @@ async fn fixture(scope: Scope) -> Result<(TempDir, Store, Grant)> {
         .await?;
     sqlx::query("INSERT INTO accounts(workspace,username,canonical,verifier) VALUES('isolated','a','a','test')")
         .execute(&db.auth).await?;
-    let raw = "a".repeat(64);
+    let grant = fixture_grant(&db, scope, "a").await?;
+    Ok((tmp, db, grant))
+}
+
+async fn fixture_grant(db: &Store, scope: Scope, secret: &str) -> Result<Grant> {
+    let raw = secret.repeat(64);
     let server = "http://127.0.0.1:8888";
     sqlx::query(
         "INSERT INTO mcp_clients(id,origin,redirect,confirmed) VALUES('client',?,'local',1)",
@@ -31,9 +36,8 @@ async fn fixture(scope: Scope) -> Result<(TempDir, Store, Grant)> {
             .execute(&db.auth)
             .await?;
     }
-    let verified = remote::identify(&db, server, &raw).await?.unwrap();
-    let grant = verified.into_grant();
-    Ok((tmp, db, grant))
+    let verified = remote::identify(db, server, &raw).await?.unwrap();
+    Ok(verified.into_grant())
 }
 
 fn batch() -> Value {
@@ -661,4 +665,68 @@ fn remote_tool_table_separates_private_local_and_shared_operations() {
     }
     assert_eq!(discovered, 21);
     assert!(policy("execution_status").unwrap().1 == Audience::Owner);
+}
+
+#[tokio::test]
+async fn restored_backtest_summaries_keep_metrics_without_reusing_archived_runs() -> Result<()> {
+    use crate::storage::backup;
+    let (tmp, db, g) = fixture(Scope::Research).await?;
+    let ctx = Context {
+        db: &db,
+        grant: &g,
+        request: None,
+    };
+    let mut request = batch();
+    request["variants"].as_array_mut().unwrap().truncate(1);
+    let original = dispatch(&ctx, "backtest_submit", request.clone()).await?;
+    let id = original["jobs"][0]["job_id"].as_str().unwrap();
+    assert!(crate::jobs::once(&db).await?);
+    let before = dispatch(&ctx, "backtest_results", json!({"job_ids":[id]})).await?;
+    assert_eq!(before["completed"], 1);
+    let folder = tempfile::tempdir()?;
+    let copy = folder.path().join("snapshot");
+    let restore = folder.path().join("isolated");
+    backup::summary_snapshot(tmp.path(), &copy, true).await?;
+    backup::restore(&copy, &restore).await?;
+    let recovered = Store::open(&restore).await?;
+    let invalid = Context {
+        db: &recovered,
+        grant: &g,
+        request: None,
+    };
+    assert!(
+        dispatch(&invalid, "backtest_results", json!({"job_ids":[id]}))
+            .await
+            .is_err()
+    );
+    let fresh = fixture_grant(&recovered, Scope::Research, "b").await?;
+    let context = Context {
+        db: &recovered,
+        grant: &fresh,
+        request: None,
+    };
+    let after = dispatch(&context, "backtest_results", json!({"job_ids":[id]})).await?;
+    assert_eq!(after["jobs"][0]["summary_only"], true);
+    assert_eq!(after["jobs"][0]["metrics"], before["jobs"][0]["metrics"]);
+    let inspect = |s: &str| json!({"job_id":id,"section":s});
+    let result = dispatch(&context, "backtest_detail", inspect("summary")).await?;
+    assert_eq!(result["summary_only"], true);
+    assert_eq!(
+        result["return_pct"],
+        after["jobs"][0]["metrics"]["return_pct"]
+    );
+    assert_eq!(
+        dispatch(&context, "backtest_detail", inspect("profile")).await?,
+        dispatch(&ctx, "backtest_detail", inspect("profile")).await?
+    );
+    for s in ["fills", "daily", "signals"] {
+        let err = dispatch(&context, "backtest_detail", inspect(s))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("重新回测"));
+    }
+    let next = dispatch(&context, "backtest_submit", request).await?;
+    assert_ne!(next["jobs"][0]["job_id"], id);
+    assert_eq!(next["jobs"][0]["created"], true);
+    Ok(())
 }

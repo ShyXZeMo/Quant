@@ -221,6 +221,9 @@ fn percentage(value: f64, base: f64) -> Option<f64> {
     }
 }
 
+pub(crate) const SUMMARY_NOTE: &str =
+    "从升级备份恢复的历史回测仅保留汇总。请重新回测生成成交明细和图表。";
+
 pub fn basic(s: &Summary) -> Value {
     json!({"kind":"strategy_replay_v1","engine":"quantxzemo","symbol":s.symbol,"state":"complete",
         "engine_label":"因子策略 · QuantXZeMo","start_ts":s.start,"end_ts":s.end,"capital":s.capital,"ending":s.equity,"cash":s.cash,

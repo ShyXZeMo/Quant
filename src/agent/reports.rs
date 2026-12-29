@@ -25,6 +25,7 @@ pub(super) struct Results {
 struct Row {
     id: String,
     status: String,
+    summary_only: bool,
     created: i64,
     done: i64,
     total: i64,
@@ -49,6 +50,7 @@ pub(super) async fn results(ctx: &Context<'_>, q: Results) -> Result<Value> {
     );
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT j.id,j.status,j.created,j.done,j.total,j.error,j.summary,
+            (j.status='completed' AND EXISTS(SELECT 1 FROM desk_summary_jobs a WHERE a.job_id=j.id)) AS summary_only,
             d.metadata,m.phase,m.reused,m.fetched
         FROM jobs j JOIN desk_runs d ON d.job_id=j.id AND d.workspace=j.workspace
         LEFT JOIN desk_market_jobs m ON m.job_id=j.id
@@ -96,7 +98,7 @@ pub(super) async fn results(ctx: &Context<'_>, q: Results) -> Result<Value> {
                 "fees":s.fees,"funding":s.funding,"unrealized":s.unrealized,"open_at_end":result["open_at_end"],
                 "liquidations":s.maintenance_calls,"tape_sha256":s.tape_sha256,"strategy_sha256":s.strategy_sha256})
         });
-        items.push(json!({"job_id":row.id,"strategy_id":run.profile["id"],"revision":run.revision,
+        items.push(json!({"job_id":row.id,"summary_only":row.summary_only,"strategy_id":run.profile["id"],"revision":run.revision,
             "source":run.source,"exchange":run.exchange,"symbol":run.symbol,"start":run.start,
             "end":run.end,"sample_seconds":run.sample_seconds,"signal_source":run.signal_source,"data_sources":run.data_sources,"resolved_sources":run.source_summary(),"aggregate_exchanges":run.aggregate_exchanges,"runtime":run.runtime,
             "market_sources":run.market_sources.as_ref().map(|m|m.label()),
@@ -170,17 +172,22 @@ pub(super) async fn detail(ctx: &Context<'_>, q: Detail) -> Result<Value> {
             "source":run.source,"exchange":run.exchange,"symbol":run.symbol,"start":run.start,"end":run.end}),
         );
     }
-    let summary = ctx
+    let row = ctx
         .db
         .job(ctx.access(), &q.job_id)
         .await?
-        .and_then(|r| r.summary)
-        .context("回测未完成")?;
+        .context("找不到回测记录")?;
+    let summary = row.summary.context("回测未完成")?;
     if matches!(q.section, Section::Summary) {
         let mut details = report::basic(&summary);
         details["playback"] = json!(run.playback);
+        details["summary_only"] = json!(row.summary_only);
+        if row.summary_only {
+            details["notes"] = json!([report::SUMMARY_NOTE]);
+        }
         return Ok(details);
     }
+    ensure!(!row.summary_only, "{}", report::SUMMARY_NOTE);
     let dir = ctx
         .db
         .report_path(ctx.access(), &q.job_id)

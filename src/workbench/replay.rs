@@ -1138,6 +1138,7 @@ impl Research {
     pub(crate) async fn matching(&self, db: &Store, a: &Access) -> Result<Option<String>> {
         Ok(sqlx::query_scalar("SELECT j.id FROM desk_runs d JOIN jobs j ON j.id=d.job_id AND j.workspace=d.workspace
             WHERE d.workspace=? AND d.request_key=? AND d.hidden=0 AND j.status IN ('completed','running','queued')
+            AND NOT EXISTS(SELECT 1 FROM desk_summary_jobs a WHERE a.job_id=j.id)
             ORDER BY j.created DESC,j.rowid DESC LIMIT 1").bind(&a.workspace).bind(self.key()?).fetch_optional(&db.app).await?)
     }
 
@@ -1176,6 +1177,7 @@ impl Research {
             LEFT JOIN desk_market_jobs m ON m.job_id=j.id
             WHERE d.workspace=? AND d.source=? AND d.hidden=0 AND m.phase IS NULL
             AND j.status IN ('completed','running','queued')
+            AND NOT EXISTS(SELECT 1 FROM desk_summary_jobs a WHERE a.job_id=j.id)
             AND json_extract(d.metadata,'$.symbol')=?
             AND coalesce(json_extract(d.metadata,'$.exchange'),'gate')=?
             AND json_extract(d.metadata,'$.sample_seconds')=?

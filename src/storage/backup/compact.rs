@@ -10,7 +10,7 @@ pub(super) const FORMAT: &str = "quantxzemo.backup.compact.v2";
 
 impl Backup {
     pub fn is_compact(&self) -> bool {
-        self.format == FORMAT
+        self.format == FORMAT || self.summary_only()
     }
 }
 

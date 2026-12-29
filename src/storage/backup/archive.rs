@@ -11,9 +11,17 @@ use std::{
 };
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum Delivery {
+    Full,
+    Compact,
+    Summary,
+}
+
 pub(crate) struct Summary {
     pub created: i64,
     pub compact: bool,
+    pub summary_only: bool,
     pub stored_bytes: u64,
     pub bytes: u64,
     pub groups: BTreeMap<&'static str, u64>,
@@ -34,7 +42,7 @@ fn category(name: &str) -> &'static str {
     }
 }
 
-pub(crate) fn summary(root: &Path, reduce: bool) -> Result<Summary> {
+pub(crate) fn summary(root: &Path, mode: Delivery) -> Result<Summary> {
     let m = validate::manifest(root)?;
     ensure!(m.files.contains_key(ACCOUNTS), "备份缺少账号");
     let stored_bytes = m
@@ -42,14 +50,18 @@ pub(crate) fn summary(root: &Path, reduce: bool) -> Result<Summary> {
         .values()
         .try_fold(0u64, |sum, f| sum.checked_add(f.bytes))
         .ok_or_else(|| anyhow::anyhow!("备份大小无效"))?;
-    let m = if reduce && !m.is_compact() {
+    let m = if mode == Delivery::Compact && !m.is_compact() {
         compact::project(&m)
     } else {
         m
     };
     let mut bytes = 0u64;
     let mut groups = BTreeMap::new();
+    let summary_only = m.summary_only() || mode == Delivery::Summary;
     for (name, entry) in &m.files {
+        if summary_only && !super::summary::keep(name) {
+            continue;
+        }
         bytes = bytes
             .checked_add(entry.bytes)
             .ok_or_else(|| anyhow::anyhow!("备份大小无效"))?;
@@ -57,7 +69,8 @@ pub(crate) fn summary(root: &Path, reduce: bool) -> Result<Summary> {
     }
     Ok(Summary {
         created: m.created,
-        compact: m.is_compact(),
+        compact: summary_only || m.is_compact(),
+        summary_only,
         stored_bytes,
         bytes,
         groups,
@@ -68,6 +81,7 @@ pub(crate) struct Archive {
     root: PathBuf,
     manifest: Backup,
     projection: Option<Backup>,
+    staged: Option<super::Staging>,
 }
 
 impl Archive {
@@ -78,12 +92,32 @@ impl Archive {
             root,
             manifest,
             projection: None,
+            staged: None,
         })
     }
 
-    pub(crate) async fn transfer(root: PathBuf, reduce: bool) -> Result<Self> {
+    pub(crate) async fn transfer(root: PathBuf, mode: Delivery) -> Result<Self> {
         let mut source = Self::verified(root).await?;
-        if reduce && !source.manifest.is_compact() {
+        if mode == Delivery::Summary && !source.manifest.summary_only() {
+            // A pre-v3 manager made the snapshot. Repackage the immutable
+            // snapshot, never the running site, with reproducible metadata.
+            let tmp = super::Staging::new(
+                &source
+                    .root
+                    .with_file_name(format!(".export-{}", uuid::Uuid::new_v4())),
+            )?;
+            let target = tmp.path().join("summary");
+            source.projection = Some(
+                super::summary::snapshot(
+                    &source.root.join("data"),
+                    &target,
+                    true,
+                    Some(&source.manifest),
+                )
+                .await?,
+            );
+            source.staged = Some(tmp);
+        } else if mode == Delivery::Compact && !source.manifest.is_compact() {
             let projected = compact::project(&source.manifest);
             validate::verify_references(&source.root.join("data"), &projected).await?;
             source.projection = Some(projected);
@@ -155,8 +189,13 @@ impl Archive {
             zip.start_file("backup.sha256", options)?;
             zip.write_all(hex::encode(Sha256::digest(bytes)).as_bytes())?;
         }
+        let exported = self
+            .staged
+            .as_ref()
+            .map(|s| s.path().join("summary"))
+            .unwrap_or_else(|| self.root.clone());
         let mut add = |name: &str, size: Option<u64>| -> Result<()> {
-            let path = self.root.join(name);
+            let path = exported.join(name);
             let meta = fs::symlink_metadata(&path)?;
             ensure!(
                 meta.is_file() && size.is_none_or(|n| n == meta.len()),
