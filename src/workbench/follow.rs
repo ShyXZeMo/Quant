@@ -97,12 +97,14 @@ async fn read_head(db: &Store, lease: &Lease, state: Option<Vec<u8>>) -> Result<
         return spawn_blocking(move || journal::load(&bytes, &digest, &seed, at, step)).await?;
     }
     let a = lease.access();
-    let job = db.job_snapshot(&a, &seed).await?;
+    let mut job = db.job_snapshot(&a, &seed).await?;
+    let root = db.archive_root(&a.workspace, job.data.archive.as_deref())?;
     let dir = db
         .report_path(&a, &seed)
         .await?
         .context("自动回测的首份报告不存在")?;
     spawn_blocking(move || {
+        job.load_signals(&root)?;
         let head = Head::open(&seed, job, &dir)?;
         head.validate(&seed, at, step)?;
         Ok(head)
@@ -110,10 +112,10 @@ async fn read_head(db: &Store, lease: &Lease, state: Option<Vec<u8>>) -> Result<
     .await?
 }
 
-async fn read_part(db: &Store, lease: &Lease, head: &Head, end: i64) -> Result<Part> {
+async fn read_part(db: &Store, lease: &Lease, head: &mut Head, end: i64) -> Result<Part> {
     let a = lease.access();
-    let key: String = sqlx::query_scalar(
-        "SELECT source FROM desk_runs WHERE job_id=? AND workspace=? AND hidden=0",
+    let (key, metadata): (String, String) = sqlx::query_as(
+        "SELECT source,metadata FROM desk_runs WHERE job_id=? AND workspace=? AND hidden=0",
     )
     .bind(&lease.seed)
     .bind(&a.workspace)
@@ -123,7 +125,26 @@ async fn read_part(db: &Store, lease: &Lease, head: &Head, end: i64) -> Result<P
         matches!(key.as_str(), "sample" | "public"),
         "自动回测的数据源不可更新"
     );
+    let run = super::report::decode(&metadata)?;
+    let routes = super::feeds::Plan::pinned(db, &run, false).await?;
     let source = Source::open(db, &a, &key)?;
+    let part = routes
+        .scope(Box::pin(read_market(db, lease, head, end, source)))
+        .await?;
+    if let Some(tag) = routes.interest_tag() {
+        super::feeds::merge_interest_tag(&mut head.job.data.version, &tag);
+    }
+    Ok(part)
+}
+
+async fn read_market(
+    db: &Store,
+    lease: &Lease,
+    head: &Head,
+    end: i64,
+    source: Source,
+) -> Result<Part> {
+    let a = lease.access();
     let start = lease.cursor;
     let inst = &head.job.instrument;
     let step = lease.step;
@@ -131,9 +152,15 @@ async fn read_part(db: &Store, lease: &Lease, head: &Head, end: i64) -> Result<P
         let contract = source.instrument(&inst.exchange, &inst.symbol).await?;
         ensure!(&contract == inst, "合约规格发生变化，请核对后新建自动回测");
         Some(
-            cache::Cache::open(db, &a)
-                .await?
-                .with_native_prices(!head.job.data.open_interest.is_empty()),
+            cache::Cache::open(db, &a).await?.with_native_prices(
+                !head.job.data.open_interest.is_empty()
+                    || head
+                        .job
+                        .data
+                        .data_sources
+                        .as_ref()
+                        .is_some_and(|s| s.custom_bars()),
+            ),
         )
     } else {
         None
@@ -156,8 +183,10 @@ async fn read_part(db: &Store, lease: &Lease, head: &Head, end: i64) -> Result<P
     .await?;
     cache::coalesce(&mut changes);
     let open_interest = super::interest::next(&head.job, inst, start, end, cache.as_ref()).await?;
+    let signal_bars = Box::pin(super::inputs::next(&head.job, start, end, cache.as_ref())).await?;
     Ok(Part {
         bars,
+        signal_bars,
         open_interest,
         cross,
         changes,
@@ -175,7 +204,7 @@ struct Append {
 async fn advance(db: &Store, lease: &Lease, mut head: Head, now: i64) -> Result<Append> {
     let w = i64::from(lease.step);
     let end = ((now - PUBLISH_DELAY) / w * w).min(lease.cursor + w * MAX_BARS);
-    let mut part = read_part(db, lease, &head, end).await?;
+    let mut part = read_part(db, lease, &mut head, end).await?;
     spawn_blocking(move || {
         let summary = head.advance(&mut part)?;
         ensure!(summary.end == end, "增量回测收盘时间错误");

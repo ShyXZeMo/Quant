@@ -298,7 +298,7 @@ impl Runner<'_> {
                 }
                 Event::Close => {
                     ensure!(now() - cursor < 2 * step + 3, "出现过期行情，停止自动执行");
-                    let (mut bar, rows, interest) = tokio::try_join!(
+                    let (mut bar, rows, interest, signals) = tokio::try_join!(
                         quotes::closed(&contract, step as u32, cursor),
                         super::cross::collect(
                             &Source::Public,
@@ -313,7 +313,13 @@ impl Runner<'_> {
                             cursor,
                             cursor + step,
                             None
-                        )
+                        ),
+                        Box::pin(super::inputs::next(
+                            session.job(),
+                            cursor,
+                            cursor + step,
+                            None
+                        ))
                     )?;
                     session.append_interest(interest)?;
                     session.set_cross(rows);
@@ -325,6 +331,15 @@ impl Runner<'_> {
                     }
                     ensure!(now() - bar.ts < step, "收盘数据已过期，停止自动执行");
                     bar.visible_at = Some(now().max(bar.ts));
+                    if session
+                        .job()
+                        .data
+                        .data_sources
+                        .as_ref()
+                        .is_some_and(|s| s.custom_bars())
+                    {
+                        session.set_signals(signals);
+                    }
                     let orders = session.advance(bar, std::mem::take(&mut receipts)).await?;
                     (orders, bar.close, true)
                 }

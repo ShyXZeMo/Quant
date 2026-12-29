@@ -103,6 +103,7 @@ impl Export {
         tokio::task::spawn_blocking(move || {
             let (head, parts) = self.inputs()?;
             head.check_origin(&job)?;
+            job.load_signals(&base)?;
             let step = job.data.interval_secs;
             let mut writer = archive::Writer::new(&dest, &job.instrument, step)?;
             let (count, rows) = backtest::source(&job, &base)?;
@@ -113,6 +114,7 @@ impl Export {
                 let part = part?;
                 let added = part.bars.len() as u64;
                 writer.extend(part.bars.into_iter().map(Ok))?;
+                job.data.signal_bars.append(part.signal_bars);
                 job.data.cross.extend(part.cross);
                 job.data.open_interest.extend(part.open_interest);
                 job.data.replacements.extend(part.changes);
@@ -136,7 +138,12 @@ impl Export {
                 step,
                 &archive.id[..12]
             );
+            crate::workbench::feeds::merge_interest_tag(
+                &mut job.data.version,
+                &head.job.data.version,
+            );
             job.data.archive = Some(archive.id);
+            job.data.signal_bars.freeze(&dest, &job.instrument, step)?;
             Ok((job, digest))
         })
         .await?

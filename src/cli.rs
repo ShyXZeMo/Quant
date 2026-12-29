@@ -19,6 +19,9 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Command {
+    /// 在 HTTPS 反向代理后托管站点、执行端与签名更新（Linux）
+    #[cfg(target_os = "linux")]
+    Deploy(quantxzemo::api::Deploy),
     /// 备份账号以外的工作区、策略、账本及回测结果，可选包含账号或全部行情
     Backup {
         #[arg(long)]

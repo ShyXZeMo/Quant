@@ -156,5 +156,21 @@ pub(super) async fn authorize(
     }
     request.extensions_mut().insert(user.access.clone());
     request.extensions_mut().insert(user);
+    if matches!(
+        request.uri().path().trim_start_matches("/api"),
+        "/desk/terminal/candles"
+            | "/desk/terminal/overview"
+            | "/desk/terminal/live"
+            | "/desk/terminal/preview"
+            | "/desk/terminal/signals"
+            | "/desk/terminal/candidates"
+            | "/desk/overview"
+            | "/desk/indicator-series"
+            | "/desk/event-study"
+            | "/desk/range"
+    ) {
+        let routes = crate::workbench::feeds::Plan::chart(&store).await?;
+        return Ok(routes.scope(next.run(request)).await);
+    }
     Ok(next.run(request).await)
 }

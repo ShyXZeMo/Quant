@@ -108,6 +108,9 @@ pub(in crate::workbench) async fn start_job(
                 bars.into_iter().map(Ok),
             )?;
             job.data.archive = Some(input.id);
+            job.data
+                .signal_bars
+                .freeze(&root, &job.instrument, job.data.interval_secs)?;
             job.compile()?;
             Ok(job)
         })

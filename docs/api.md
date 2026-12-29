@@ -59,7 +59,7 @@
 | GET /profiles/templates | 可复用的内置策略模板，不写入当前工作区 |
 | POST /profiles/compile | 传入 source 源码和可选 parameters 对象。按当前因子库返回 profile、inputs 和 inspection，只编译，不保存 |
 | POST /profiles/source | 传入可编辑策略对象或工作台导出文件，校验后返回 source。生成规则见 [QXS 1](qxs.md) |
-| POST /indicator-series | 传入 indicator_library、interval、bars，可选 offset。每根为 [开盘秒,开,高,低,收,量]。可附 open_interest 快照。依赖 OI 且未提供快照时，根据公开行情的 symbol、exchange 取数。prime 可补充预热，aggregate_exchanges 可加入其他交易所 |
+| POST /indicator-series | 传入 indicator_library、interval、bars，可选 offset。每根为 [开盘秒,开,高,低,收,量]。可附 open_interest 快照。依赖 OI 且未提供快照时，根据公开行情的 symbol、exchange 取数。prime 可补充预热，data_sources 可独立选择信号价格、成交量和持仓量 |
 | POST /profiles/normalize | 传入单条策略对象，转换并验证旧评分配置，返回可编辑策略。不保存、不启动 |
 | POST /profiles/save | revision、profile，可传 create_only。/profiles/a3/save 为相同入口 |
 | POST /profiles/activate、/profiles/delete | revision、id。/profiles/a3/delete 为删除别名 |
@@ -135,17 +135,24 @@
 
 若采集时公开接口仍缺少最后一根已收盘的持仓量，`open_interest_coverage.pending_at` 给出该时刻的 UTC 秒。它不计入内部缺口，完成补采后新增的观测不会追改旧信号。
 
-公开行情的主交易所由 `exchange` 指定。直接运行的 `signal_source` 默认是 `account`，按每个执行账户解析。若指定了信号交易所，持仓量跟随信号行情。公式只声明 `OI_AT` 及其延迟，编译器自动识别依赖。
-
-使用持仓量的策略可在配置顶层保存 `aggregate_exchanges`，元素为 `gate`、`binance`、`okx`、`bitget`。普通回测、区间查询、自动回测、信号图、指标预览及直接运行也可传该字段。例如以下两个字段表示 Gate 主行情和 Gate、币安两所持仓量。
+公开回测的成交市场由 `exchange` 指定。直接运行默认 `signal_source="account"`，按执行账户解析。普通策略可在顶层保存 `data_sources`，研究、区间查询、直接运行、信号图和指标预览也接受相同的对象。省略该对象继承策略配置，传入 `{}` 对本次请求恢复默认规则。
 
 ```json
-{"exchange":"gate","aggregate_exchanges":["binance"]}
+{
+  "exchange": "gate",
+  "data_sources": {
+    "price": {"mode": "custom", "exchanges": ["okx", "bitget"]},
+    "volume": {"mode": "account"},
+    "open_interest": {"mode": "custom", "exchanges": ["binance"]}
+  }
+}
 ```
 
-对依赖合约持仓量的公开行情任务，历史 K 线必须来自信号交易所。缓存中的跨所补价会触发同所重取。若仍缺失，任务返回主交易所、合约、时间和采样周期，不会把其他交易所的成交价写入回测。已有快照可按原样查看。
+例中按 OKX 与 Bitget 的均价判断信号，成交量来自 Gate，持仓量仅取币安，成交与风控使用 Gate。`custom.exchanges` 必须是非空的完整集合，支持 `gate`、`binance`、`okx`、`bitget`。各行自动去重。`account` 跟随成交市场，`volume` 和 `open_interest` 还可用 `follow_price` 或省略以跟随信号价格。仅在编译后的指标依赖持仓量时取数。
 
-主交易所始终计入，重复项去重。按策略提交时省略数组会继承策略配置，未配置则为单所。显式传入 `[]` 仅本次使用主行情。独立指标请求没有策略上下文，须自行传入需要的附加交易所。附加交易所只贡献持仓量，计算规则见[行情要求](qxs.md#行情要求)。组合参与任务复用和快照校验。显式 `open_interest` 快照、示例行情、本地归档、绑定模型与强制日档不能和在线聚合混用。指标响应与回测详情的 `result` 中，`open_interest_coverage` 记录有效点数 `points`、内部缺口数 `missing`、首个缺口的 UTC 秒 `first_gap` 和最后一个观测 `last`。
+自定义 K 线输入要求 60 或 300 秒完整收盘、K 线撮合，运行时 `signal_source` 设为 `account`。持仓量单独选源时也可使用其他原有时钟。`resolved_sources` 返回解析后的选择集合，预览尚未绑定账户时可为空。精简备份排除独立行情归档。离线任务可在 `data.signal_bars` 传入与成交行情完全同步的收盘数组，或传 `{"archive":"内容摘要"}` 引用同一私有行情目录中的归档。
+
+旧字段 `aggregate_exchanges` 只用于兼容既有附加列表，禁止与 `data_sources` 同传。配置参与任务复用和快照校验。显式 `open_interest` 快照、示例行情、本地快照、绑定模型与强制日档不能叠加在线选源。历史 K 线需要同所合约数据时，缓存中的跨所补价会触发同所重取。指标响应与回测详情的 `result` 中，`open_interest_coverage` 记录有效点数 `points`、内部缺口数 `missing`、首个缺口的 UTC 秒 `first_gap` 和最后一个观测 `last`。
 
 币安 BTC、ETH 的单次历史回测在符合[币安日档条件](workbench.md#币安历史回测)时返回 `source: "binance-daily"`。使用 `X-Quant-Tape: public`，向 `POST /api/desk/backtest` 提交 `require_daily: true` 可限定只用日档。这时必须提供已保存的 `strategy_id`、当前 `revision`、固定 UTC 时间 `start` 和 `end`，选择 `exchange: "binance"`，采样为 60 或 300 秒。不支持动态区间、自动回测或从日档报告启动账户。条件不符时直接拒绝，不切换行情源。
 

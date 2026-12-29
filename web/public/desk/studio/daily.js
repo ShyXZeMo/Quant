@@ -49,7 +49,7 @@ window.QuantDaily=(()=>{
     to.max=local(lastClose);
     from.max=local(lastClose-step);
     node("source").textContent="币安 USD-M 日档 · K 线"+(oi?"和合约持仓量":"")+"。"+
-      (oi&&chosen.profile.aggregate_exchanges?.length?"本次只使用币安日档，不聚合其他交易所。":"")+
+      (chosen.profile.data_sources||oi&&chosen.profile.aggregate_exchanges?.length?"本次只使用币安日档，不聚合其他交易所。":"")+
       "仅支持已发布的完整 UTC 日，遇到缺口将停止。最晚可选 "+to.max.replace("T"," ")+"。"+(step===60?"完成后可按分钟逐笔复核。":"如需逐笔复核，请选 1 分钟。");
   }
   function ready(){
@@ -139,7 +139,7 @@ window.QuantDaily=(()=>{
     const start=utc(from.value),end=utc(to.value),step=Number(sample.value);
     if(!(start<end)||start%step||end%step)return note("开始时间须早于结束时间，且均须对齐采样周期。","error");
     const {profile,revision,workspace}=chosen;
-    const body={exchange:"binance",symbol:profile.rules.contract,strategy_id:profile.id,revision,require_daily:true,aggregate_exchanges:[],
+    const body={exchange:"binance",symbol:profile.rules.contract,strategy_id:profile.id,revision,require_daily:true,data_sources:{},
       start:stamp(start),end:stamp(end),sample_seconds:step,runtime:{evaluation:"close",matching:"bars"},
       research_settings:{initial_usdt:capital.valueAsNumber,leverage:profile.rules.leverage}};
     reset();

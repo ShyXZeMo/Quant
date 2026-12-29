@@ -13,6 +13,7 @@ import {
   Check,
   ChevronRight,
   RefreshCw,
+  RadioTower,
 } from '@lucide/vue'
 import { api, notify } from '../api'
 import { endSession, user, writable, engineVersion, hasDeskEdits } from '../workspace'
@@ -21,12 +22,14 @@ import type { Space } from '../types'
 import SoftwareUpdate from './SoftwareUpdate.vue'
 import type { Software } from './useSoftwareUpdate'
 import Invitations from './Invitations.vue'
+import MarketSources from './MarketSources.vue'
 const admin = computed(
   () => user.value?.admin && writable.value && user.value?.workspace === user.value?.home,
 )
 const tabs = computed(() => [
   { id: 'spaces', text: '工作区与共享', icon: UsersRound },
   ...(admin.value ? [{ id: 'invitations', text: '邀请码', icon: Ticket }] : []),
+  ...(admin.value ? [{ id: 'feeds', text: '行情接口', icon: RadioTower }] : []),
   { id: 'password', text: '账号安全', icon: ShieldCheck },
   { id: 'software', text: '软件更新', icon: RefreshCw },
 ])
@@ -256,6 +259,7 @@ onMounted(load)
       </form>
     </div>
     <Invitations v-if="admin && section === 'invitations'" :site="software" />
+    <MarketSources v-if="admin && section === 'feeds'" />
     <SoftwareUpdate
       v-show="section === 'software'"
       :active="section === 'software'"

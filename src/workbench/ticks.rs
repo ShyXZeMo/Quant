@@ -662,6 +662,8 @@ mod tests {
         let mut job: crate::config::Job =
             crate::domain::decode(include_bytes!("../../examples/rising.json"))?;
         let mut run = Research {
+            market_sources: None,
+            data_sources: None,
             aggregate_exchanges: Default::default(),
             signal_version: None,
             signal_source: Default::default(),

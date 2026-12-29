@@ -31,6 +31,8 @@ pub(crate) struct Head {
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Part {
     pub bars: Vec<Bar>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub signal_bars: Vec<Bar>,
     pub cross: Vec<CrossClose>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub open_interest: Vec<crate::market::OpenInterest>,
@@ -95,6 +97,7 @@ impl Head {
             .data
             .open_interest
             .extend_from_slice(&part.open_interest);
+        self.job.data.signal_bars = part.signal_bars.clone().into();
         self.job.data.cross.extend_from_slice(&part.cross);
         let plan = self.job.compile()?;
         for &bar in &part.bars {
@@ -117,7 +120,8 @@ impl Head {
         ensure!(
             self.seed_scope == scope(job)?
                 && self.job.instrument == job.instrument
-                && self.job.data.archive == job.data.archive,
+                && self.job.data.archive == job.data.archive
+                && self.job.data.data_sources == job.data.data_sources,
             "原报告输入与自动回测检查点不符"
         );
         Ok(())
@@ -176,6 +180,7 @@ impl Head {
 }
 
 fn keep_last_link(job: &mut Job) {
+    job.data.signal_bars = Default::default();
     crate::market::OpenInterest::trim(&mut job.data.open_interest);
     if let Some(last) = job.data.cross.last().copied() {
         job.data.cross.clear();

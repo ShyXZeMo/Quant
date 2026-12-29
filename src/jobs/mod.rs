@@ -90,7 +90,7 @@ async fn execute(store: &Store, lease: &Lease) -> Result<Summary> {
             Ok(())
         };
         if let Some(pinned) = export {
-            pinned.publish(&job, &output, tick)
+            pinned.publish(job.with_signals(&root)?.as_ref(), &output, tick)
         } else {
             let mut view = preview::Snapshot::new(&job);
             let mut last = None;

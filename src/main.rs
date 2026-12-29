@@ -23,6 +23,8 @@ fn main() -> Result<()> {
 
 #[tokio::main(worker_threads = 2)]
 async fn run(cli: Cli) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    let explicit_data = cli.data.clone();
     let data_root = cli.data.unwrap_or_else(default_data);
     let root = data_root.join("market/parquet");
     match cli.command.unwrap_or(Command::Web {
@@ -49,6 +51,8 @@ async fn run(cli: Cli) -> Result<()> {
             )
             .await?;
         }
+        #[cfg(target_os = "linux")]
+        Command::Deploy(config) => Box::pin(config.serve(explicit_data)).await?,
         Command::Runner => {
             let db = Store::open(&data_root).await?;
             let owner = quantxzemo::workbench::supervisor::Supervisor::claim(db).await?;

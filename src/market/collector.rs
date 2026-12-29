@@ -187,6 +187,15 @@ pub(crate) async fn trade_day(url: &str, offset: u64) -> Result<reqwest::Respons
 }
 
 pub(crate) async fn get(client: &Client, url: &str) -> Result<Vec<u8>> {
+    let mib = if url == "https://fapi.binance.com/fapi/v1/exchangeInfo" {
+        8
+    } else {
+        2
+    };
+    get_bounded(client, url, mib).await
+}
+
+pub(crate) async fn get_bounded(client: &Client, url: &str, mib: usize) -> Result<Vec<u8>> {
     let endpoint = reqwest::Url::parse(url)?;
     let host = endpoint
         .host_str()
@@ -205,15 +214,11 @@ pub(crate) async fn get(client: &Client, url: &str) -> Result<Vec<u8>> {
     let response = request.send().await?;
     throttle::observe(&host, &response)?;
     let mut response = response.error_for_status()?;
+    ensure!(response.status().is_success(), "拒绝公开行情重定向");
     let mut bytes = Vec::new();
     while let Some(part) = response.chunk().await? {
         ensure!(
-            bytes.len() + part.len()
-                <= if url == "https://fapi.binance.com/fapi/v1/exchangeInfo" {
-                    8 * 1024 * 1024
-                } else {
-                    2 * 1024 * 1024
-                },
+            bytes.len() + part.len() <= mib.min(8) * 1024 * 1024,
             "公开行情响应超过单页上限"
         );
         bytes.extend_from_slice(&part);

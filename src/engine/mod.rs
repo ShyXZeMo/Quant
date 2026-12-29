@@ -128,7 +128,7 @@ impl Engine {
         bar: Bar,
         receipts: &[Receipt],
     ) -> Result<Step> {
-        self.advance_on(job, plan, bar, bar, receipts)
+        self.advance_on(job, plan, bar, job.data.signal(bar)?, receipts)
     }
 
     /// A signal venue supplies indicators only. Cash, sizing, stops and

@@ -42,6 +42,7 @@ pub struct Request {
     pub trade_archive: Option<String>,
     pub exchange: Option<String>,
     pub signal_source: Option<SignalSource>,
+    pub data_sources: Option<crate::market::sources::DataSources>,
     pub aggregate_exchanges: Option<MarketGroup>,
     pub symbol: String,
     pub start: String,
@@ -98,6 +99,12 @@ impl SignalSource {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Research {
+    /// Only the server resolves a route plan. Old snapshots, dedicated
+    /// archives and other offline datasets keep their original behaviour.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub market_sources: Option<super::feeds::Binding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_sources: Option<crate::market::sources::DataSources>,
     /// Resolved market group, frozen independently of future edits and
     /// never used for order routing or for replacing a missing price.
     #[serde(default, skip_serializing_if = "MarketGroup::is_empty")]
@@ -207,6 +214,9 @@ impl Research {
             || self.source == super::calibrated::SOURCE
     }
     pub(super) fn ordered(&self) -> bool {
+        if self.custom_bars() {
+            return false;
+        }
         self.source == "public"
             && self.signal_version.is_none()
             && (self.runtime.is_some()
@@ -219,7 +229,8 @@ impl Research {
         self.runtime.is_some_and(|r| {
             r.evaluation.intrabar() || r.matching == crate::market::policy::Matching::Trades
         }) || self.signal_exchange() != self.exchange
-            || !super::calibration::feed::native(&self.exchange, self.sample_seconds)
+            || (!self.exchange.is_empty()
+                && !super::calibration::feed::native(&self.exchange, self.sample_seconds))
     }
     pub(crate) fn signal_mode(&self) -> SignalSource {
         self.signal_source
@@ -251,17 +262,41 @@ impl Research {
         }
         Ok(())
     }
+    pub(crate) fn custom_bars(&self) -> bool {
+        self.data_sources.as_ref().is_some_and(|s| s.custom_bars())
+    }
+    pub(crate) fn selected(&self) -> Result<crate::market::sources::Resolved> {
+        crate::market::sources::Resolved::from_input(
+            self.data_sources.as_ref(),
+            self.exchange.parse()?,
+            self.signal_exchange().parse()?,
+            &self.aggregate_exchanges,
+        )
+    }
     pub(crate) fn market_label(&self) -> String {
-        let primary = self.signal_exchange();
-        std::iter::once(primary)
-            .chain(
-                self.aggregate_exchanges
-                    .iter()
-                    .map(|v| v.id())
-                    .filter(|&s| s != primary),
-            )
-            .collect::<Vec<_>>()
-            .join(" + ")
+        if self.data_sources.is_none() {
+            let primary = self.signal_exchange();
+            return std::iter::once(primary)
+                .chain(
+                    self.aggregate_exchanges
+                        .iter()
+                        .map(|v| v.id())
+                        .filter(|id| *id != primary),
+                )
+                .collect::<Vec<_>>()
+                .join(" + ");
+        }
+        self.selected()
+            .map(|r| crate::market::sources::Resolved::label(&r.open_interest))
+            .unwrap_or_else(|_| self.signal_exchange().to_owned())
+    }
+    pub(crate) fn source_summary(&self) -> Value {
+        if self.source != "public" || self.exchange.is_empty() {
+            return Value::Null;
+        }
+        self.selected()
+            .map(|s| serde_json::json!(s))
+            .unwrap_or(Value::Null)
     }
     pub(crate) fn execution_clock(
         &self,
@@ -280,7 +315,9 @@ impl Research {
             .unwrap_or_default()
             .resolve(old, if precise { M::Trades } else { M::Bars });
         if self.runtime.is_none_or(|r| r.evaluation == E::Auto)
-            && (self.source != "public" || strategy.timing != crate::strategy::Timing::Intrabar)
+            && (self.custom_bars()
+                || self.source != "public"
+                || strategy.timing != crate::strategy::Timing::Intrabar)
         {
             runtime.evaluation = E::Close;
         }
@@ -328,8 +365,22 @@ impl Research {
             serde_json::to_vec(&profile)?.len() <= 262144,
             "策略草稿过大"
         );
-        let mut aggregate_exchanges =
-            super::profile::interest_markets(&profile, request.aggregate_exchanges.take())?;
+        let (data_sources, mut aggregate_exchanges) = super::profile::selection(
+            &profile,
+            request.data_sources.take(),
+            request.aggregate_exchanges.take(),
+        )?;
+        if data_sources.is_some() {
+            ensure!(
+                (matches!(source, Source::Public) || request.signal_source.is_some())
+                    && !request.require_daily
+                    && request.trade_archive.is_none()
+                    && !request.workspace_snapshot
+                    && !super::calibration::selected(&profile)
+                    && !super::calibrated::selected(&profile),
+                "独立行情需要普通策略和公开行情，固定归档不能更换数据源"
+            );
+        }
         ensure!(
             aggregate_exchanges.is_empty()
                 || ((matches!(source, Source::Public) || request.signal_source.is_some())
@@ -372,6 +423,8 @@ impl Research {
                 parse(&request.start)?
             };
             let mut run = Self {
+                market_sources: None,
+                data_sources: None,
                 aggregate_exchanges: Default::default(),
                 exchange: request
                     .signal_source
@@ -426,6 +479,8 @@ impl Research {
                 parse(&request.start)?
             };
             let mut run = Self {
+                market_sources: None,
+                data_sources: None,
                 aggregate_exchanges: Default::default(),
                 exchange: request
                     .exchange
@@ -489,6 +544,8 @@ impl Research {
             aggregate_exchanges.remove(&exchange.parse::<Venue>()?);
         }
         let mut run = Self {
+            market_sources: None,
+            data_sources,
             aggregate_exchanges,
             exchange,
             profile,
@@ -508,9 +565,11 @@ impl Research {
             from,
             until,
         };
+        let routes = super::feeds::Plan::research(db, &run, false).await?;
+        run.market_sources = routes.binding();
         if request.all_history {
             let (plan, _) = run.compile()?;
-            let (earliest, latest) = run.coverage(source, &plan, now, true).await?;
+            let (earliest, latest) = routes.scope(run.coverage(source, &plan, now, true)).await?;
             // Local archives can have grids that the calendar cannot represent.
             let grid = if matches!(source, Source::File { .. }) {
                 minute_grid(step)
@@ -562,9 +621,23 @@ impl Research {
                     first = first.max(t);
                 }
             }
+            if self.custom_bars() {
+                for market in self.selected()?.candles() {
+                    if market != venue
+                        && let Some(t) = super::contracts::listed_at(
+                            market,
+                            &self.symbol,
+                            discover || market == Venue::Bitget,
+                        )
+                        .await?
+                    {
+                        first = first.max(t);
+                    }
+                }
+            }
             if discover && let Some(delay) = plan.library.interest_delays().max() {
                 let (limiting, at) =
-                    super::interest::earliest(venue, &self.aggregate_exchanges, &self.symbol, now)
+                    super::interest::earliest(&self.selected()?.open_interest, &self.symbol, now)
                         .await?;
                 // first() rounds the warm-up start down to the strategy
                 // period. The reader then asks for the next 5m close minus
@@ -666,6 +739,16 @@ impl Research {
         } else {
             fingerprint(&(key, "aggregate_exchanges", &self.aggregate_exchanges))?
         };
+        let key = if let Some(plan) = &self.data_sources {
+            fingerprint(&(key, "data-sources-v1", plan))?
+        } else {
+            key
+        };
+        let key = if let Some(binding) = &self.market_sources {
+            fingerprint(&(key, binding.key()))?
+        } else {
+            key
+        };
         // Rotate only public inputs. Explicit local snapshots and historical
         // reports remain usable with their original provenance.
         if self.uses_public_history() {
@@ -714,6 +797,30 @@ impl Research {
         let (plan, simulation) =
             super::profile::compile(&self.profile, &self.symbol, &self.research_settings)?;
         plan.validate_interval(self.sample_seconds)?;
+        if let Some(s) = &self.data_sources {
+            s.validate()?;
+            ensure!(
+                self.source == "public" && self.aggregate_exchanges.is_empty(),
+                "独立数据源只用于公开行情"
+            );
+            ensure!(
+                !s.custom_interest() || plan.library.uses_open_interest(),
+                "该策略没有使用持仓量"
+            );
+            ensure!(
+                s.price.is_none() || self.signal_mode() == SignalSource::Account,
+                "已指定策略价格来源，请将运行市场设为跟随账户"
+            );
+            if self.custom_bars() {
+                ensure!(
+                    matches!(self.sample_seconds, 60 | 300)
+                        && !self.requires_prints()
+                        && self.evaluation_ms.is_none()
+                        && self.signal_mode() == SignalSource::Account,
+                    "自定义信号价格或成交量请选择 1 或 5 分钟、收盘评估和 K 线撮合，成交市场跟随账户"
+                );
+            }
+        }
         Ok((plan, simulation))
     }
 
@@ -752,11 +859,16 @@ impl Research {
         } else {
             self.first(source, plan)?
         };
+        let group = if plan.library.uses_open_interest() {
+            self.selected()?.open_interest
+        } else {
+            Default::default()
+        };
         let open_interest = super::interest::collect(
             source,
             inst,
             &plan.library,
-            &self.aggregate_exchanges,
+            &group,
             start,
             self.until,
             cache,
@@ -772,6 +884,19 @@ impl Research {
                 cache.map(|c| (c, &mut replacements)),
             )
             .await?;
+        let signal_bars = if self.custom_bars() {
+            Box::pin(super::inputs::load(
+                &self.selected()?,
+                &self.symbol,
+                self.sample_seconds,
+                first,
+                self.until,
+                cache,
+            ))
+            .await?
+        } else {
+            vec![]
+        };
         let cross = super::cross::collect_research(
             source,
             inst,
@@ -784,6 +909,8 @@ impl Research {
         Ok((
             first,
             Dataset {
+                signal_bars: signal_bars.into(),
+                data_sources: self.data_sources.clone(),
                 aggregate_exchanges: self.aggregate_exchanges.clone(),
                 open_interest,
                 ordered: None,
@@ -832,6 +959,18 @@ impl Research {
         let boundary = (self.from - extra) / 300 * 300;
         if first >= boundary {
             return Ok((first, vec![]));
+        }
+        if self.custom_bars() {
+            let bars = Box::pin(super::inputs::load(
+                &self.selected()?,
+                &self.symbol,
+                300,
+                first,
+                boundary,
+                research.map(|(c, _)| c),
+            ))
+            .await?;
+            return Ok((boundary, bars));
         }
         let bars = match research {
             Some((cache, changes)) => {
@@ -887,6 +1026,23 @@ impl Research {
         source: Source,
         progress: &Preparation,
     ) -> Result<Job> {
+        let routes = super::feeds::Plan::pinned(db, self, false).await?;
+        let mut job = routes
+            .scope(Box::pin(self.prepare_scoped(db, a, source, progress)))
+            .await?;
+        if let Some(tag) = routes.interest_tag() {
+            super::feeds::merge_interest_tag(&mut job.data.version, &tag);
+        }
+        Ok(job)
+    }
+
+    async fn prepare_scoped(
+        &self,
+        db: &Store,
+        a: &Access,
+        source: Source,
+        progress: &Preparation,
+    ) -> Result<Job> {
         let (plan, simulation) = self.compile()?;
         super::interest::supported(matches!(source, Source::Public), &plan.library)?;
         if let Some(tape) = plan
@@ -925,7 +1081,7 @@ impl Research {
             Some(
                 super::history::cache::Cache::open(db, a)
                     .await?
-                    .with_native_prices(plan.library.uses_open_interest()),
+                    .with_native_prices(plan.library.uses_open_interest() || self.custom_bars()),
             )
         } else {
             None
@@ -954,6 +1110,21 @@ impl Research {
         super::history::cache::coalesce(&mut data.replacements);
         data.version = format!("{} / {}s / {}", inst.exchange, step, &meta.id[..12]);
         data.archive = Some(meta.id);
+        if self.custom_bars() {
+            let root = progress
+                .scratch()
+                .map(|p| p.to_owned())
+                .unwrap_or_else(|| db.workspace(&a.workspace))
+                .join("inputs");
+            let store = db.clone();
+            let contract = inst.clone();
+            data = tokio::task::spawn_blocking(move || -> Result<Dataset> {
+                let _guard = store.write_guard()?;
+                data.signal_bars.freeze(&root, &contract, step)?;
+                Ok(data)
+            })
+            .await??;
+        }
         Ok(Job {
             format: JOB_FORMAT.to_owned(),
             instrument: inst,
@@ -1028,13 +1199,16 @@ impl Research {
             let Ok((p, _)) = prior.compile() else {
                 continue;
             };
-            if prior.aggregate_exchanges != self.aggregate_exchanges
+            if prior.market_sources != self.market_sources
+                || prior.data_sources != self.data_sources
+                || prior.aggregate_exchanges != self.aggregate_exchanges
                 || prior.input_shape(source, &p)? != shape
             {
                 continue;
             }
             let old = db.job_snapshot(a, &id).await?;
-            if old.data.aggregate_exchanges != self.aggregate_exchanges
+            if old.data.data_sources != self.data_sources
+                || old.data.aggregate_exchanges != self.aggregate_exchanges
                 || plan.library.uses_open_interest() == old.data.open_interest.is_empty()
             {
                 continue;

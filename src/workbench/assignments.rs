@@ -61,6 +61,8 @@ impl Allocation {
 }
 #[derive(Serialize)]
 pub struct Prepared {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub market_sources: Option<String>,
     pub account_id: String,
     pub revision: i64,
     pub exchange: String,
@@ -166,11 +168,25 @@ pub async fn prepare(db: &Store, a: &Access, input: Prepare) -> Result<Vec<Prepa
     if report.is_none() {
         direct::supported(&plan.strategy)?;
     }
+    let (_, feeds) = super::feeds::Config::read(&mut c).await?;
     for target in input.targets {
         let account = Account::find(&mut c, a, &target.account_id).await?;
         selected.add(&account, Some(target.revision))?;
         let mut variant = original.clone();
         variant.bind_exchange(source.venue(Some(&account.exchange))?)?;
+        if report.is_none() || variant.market_sources.is_some() {
+            let routes = super::feeds::Plan::for_config(
+                db,
+                &variant,
+                account.environment != "paper",
+                &feeds,
+            )?;
+            if report.is_none() {
+                variant.market_sources = routes.binding();
+            } else {
+                routes.verify(&variant)?;
+            }
+        }
         ensure!(
             account.environment == "paper" || variant.source == "public",
             "交易所 API 账户只能使用公开行情"
@@ -228,9 +244,11 @@ pub async fn prepare(db: &Store, a: &Access, input: Prepare) -> Result<Vec<Prepa
     let mut out = vec![];
     let mut inputs = inputs::BatchInputs::open(db, a, original, job_id).await?;
     for (account, variant, strategy, sim) in variants {
+        let market_sources = variant.market_sources.as_ref().map(|plan| plan.label());
         let id = inputs.resolve(variant, strategy, sim).await?;
         let row = db.job(a, &id).await?.context("账户回测已不可用")?;
         out.push(Prepared {
+            market_sources,
             job_id: id,
             account_id: account.id,
             revision: account.revision,
@@ -292,6 +310,7 @@ pub(crate) async fn launch_reviewed(
         count + targets.len() as i64 <= 32,
         "同时运行的任务已达到上限"
     );
+    let mut feeds = None;
     for target in targets {
         let direct = target.job_id.starts_with("direct-");
         let r = source(&mut tx, a, &target).await?;
@@ -300,6 +319,7 @@ pub(crate) async fn launch_reviewed(
             &r.source,
             &r.signal_version,
             r.signal_mode(),
+            &r.data_sources,
             &r.symbol,
             r.from,
             r.until,
@@ -333,6 +353,16 @@ pub(crate) async fn launch_reviewed(
             !target.follow || matches!(r.source.as_str(), "public" | "sample"),
             "本地归档仅支持固定回放"
         );
+        // Recheck the reviewed public sources inside the same transaction
+        // that consumes approval. A stale selection must not create a task.
+        if r.market_sources.is_some() && (target.follow || account.environment != "paper") {
+            let config = match &mut feeds {
+                Some(cfg) => cfg,
+                None => feeds.insert(super::feeds::Config::read(&mut tx).await?.1),
+            };
+            super::feeds::Plan::for_config(db, &r, account.environment != "paper", config)?
+                .verify(&r)?;
+        }
         if target.follow {
             let (plan, _) = r.execution()?;
             ensure!(

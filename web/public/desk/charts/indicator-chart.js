@@ -292,7 +292,7 @@ function createIndicatorChartLayers(pricePanel, redraw, requestHistory, bindNavi
     if(!library.length||first>=end)return;
     const from=Math.max(0,first-Math.max(180,warmup));
     const extra=profile?QuantExecution.strategyMarkets(profile):QuantDesk.group();
-    const marketKey=[interval,exchange,symbol,extra.join(",")].join("/")+"/";
+    const marketKey=[interval,exchange,symbol,JSON.stringify(extra)].join("/")+"/";
     const key=[marketKey,revision,from,first,end].join("/");
     if(key===requestKey)return;
     requestKey=key;clearTimeout(timer);controller?.abort();controller=null;

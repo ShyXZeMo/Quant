@@ -69,6 +69,10 @@ impl Feed {
         })
     }
 
+    pub(crate) fn period(&self) -> &'static str {
+        self.period
+    }
+
     pub(crate) fn page_size(&self) -> i64 {
         match self.venue {
             Venue::Gate => 1800,

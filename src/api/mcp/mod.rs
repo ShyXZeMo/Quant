@@ -87,6 +87,14 @@ impl Site {
             resource,
         })))
     }
+    #[cfg(target_os = "linux")]
+    pub(super) fn origin(&self) -> &str {
+        &self.0.origin
+    }
+    #[cfg(target_os = "linux")]
+    pub(super) fn authority(&self) -> &str {
+        &self.0.host
+    }
     pub(super) fn valid(&self, h: &HeaderMap, require_origin: bool) -> bool {
         let single = |key| h.get_all(key).iter().count() == 1;
         single(header::HOST)

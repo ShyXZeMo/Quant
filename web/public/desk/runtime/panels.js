@@ -190,7 +190,8 @@ const QuantTerminal = (()=>{
       start:Date.parse(m.job.start+(m.job.start.includes("T")?"Z":"T00:00Z"))/1000,end:until}:null;
     const reportEnd=historical?(m.task?.follow&&m.activity?.view?.last_ts||until||null):null;
     const extra=m.job?.aggregate_exchanges??r?.aggregate_exchanges;
-    const profile=p&&Array.isArray(extra)?{...p,aggregate_exchanges:extra}:p;
+    const sources=m.job?.data_sources??r?.data_sources;
+    const profile=p&&(sources||Array.isArray(extra))?{...p,data_sources:sources||undefined,aggregate_exchanges:sources?undefined:extra}:p;
     window.GateTerminalChart.update({active:true,exchange,symbol,reportEnd,frozen,symbols:[...state.symbols],running:m.active,profile,
       taskScope:scope,replayScope:scope,indicator_library:inputs(p).indicator_library||p?.indicator_library||[],
       chartSources:m.chartProfiles.map(q=>({id:q.id,name:q.name,profile:q,library:inputs(q).indicator_library||q.indicator_library||[]})),

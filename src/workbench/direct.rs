@@ -35,6 +35,8 @@ pub struct Direct {
     pub(crate) signal_source: super::replay::SignalSource,
     #[serde(default)]
     pub(crate) aggregate_exchanges: Option<crate::exchange::venue::MarketGroup>,
+    /// 独立信号价格、成交量、持仓量。custom.exchanges 只包含选中的交易所。不能与旧版附加列表并用。
+    pub(crate) data_sources: Option<crate::market::sources::DataSources>,
 }
 
 impl Direct {
@@ -85,16 +87,18 @@ impl Direct {
             .clone();
         // The account fixes the venue during preparation. Only the execution
         // worker decides the warm-up boundary, after accepting a launch.
-        let aggregate_exchanges =
-            super::profile::interest_markets(&profile, self.aggregate_exchanges)?;
+        let (data_sources, aggregate_exchanges) =
+            super::profile::selection(&profile, self.data_sources, self.aggregate_exchanges)?;
         ensure!(
-            aggregate_exchanges.is_empty()
+            (aggregate_exchanges.is_empty() && data_sources.is_none())
                 || (self.source == "public"
                     && !super::calibration::selected(&profile)
                     && !super::calibrated::selected(&profile)),
             "行情聚合需要使用公开行情的普通策略"
         );
         let mut run = Research {
+            market_sources: None,
+            data_sources,
             aggregate_exchanges,
             signal_version: None,
             signal_source: None,
@@ -165,7 +169,12 @@ fn describe(
             "sizing":s.sizing,"position_mode":PositionMode::required(s.hedge).name(),"exchange_block":run.exchange_block(s)}});
     view["runtime"] = json!(run.execution_clock(s));
     view["result"]["signal_source"] = json!(run.signal_mode());
+    view["result"]["data_sources"] = json!(run.data_sources);
+    view["result"]["resolved_sources"] = run.source_summary();
     view["result"]["aggregate_exchanges"] = json!(run.aggregate_exchanges);
+    if let Some(plan) = &run.market_sources {
+        view["result"]["market_sources"] = json!(plan.label());
+    }
     view["result"]["signal_exchange"] =
         if account.is_some() || run.signal_mode() != super::replay::SignalSource::Account {
             json!(run.signal_exchange())
@@ -211,6 +220,7 @@ pub(super) async fn freeze(
             .execute(&mut *tx).await?;
         ensure!(inserted.rows_affected() == 1, "账户已变化，请重新选择");
         out.push(Prepared {
+            market_sources: run.market_sources.as_ref().map(|plan| plan.label()),
             account_id: account.id,
             revision: account.revision,
             exchange: account.exchange,

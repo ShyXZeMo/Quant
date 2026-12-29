@@ -66,7 +66,7 @@ impl Release {
         );
         Ok(data)
     }
-    fn verified(bytes: &[u8]) -> Result<Self> {
+    pub(super) fn verified(bytes: &[u8]) -> Result<Self> {
         Self::parse(bytes, &B64.decode(PUBLIC.trim())?)
     }
     pub(super) fn native(&self) -> Result<(&'static str, &Asset)> {

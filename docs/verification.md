@@ -26,9 +26,30 @@ python tools/mcp_check.py --binary target/debug/quantxzemo --web web/dist
 python tools/binding_check.py --binary target/debug/quantxzemo --web web/dist
 ```
 
+## 验证行情接口
+
+在临时工作区按[行情接口使用说明](market-sources.md)测试。执行 `cargo test --locked --lib workbench::feeds::` 核对接口顺序、私网和凭证拒绝、并发版本、原生返回 451 时的行为、快照时间边界、收盘确认、持仓量缺项与来源标记。构建服务和前端后，在 web 下运行 `npx playwright test market-sources.spec.ts`，覆盖管理员设置、权限、组合结果显示、桌面与手机布局和精简备份恢复。组合面板的自动化展示测试使用固定响应，真实连通性请在目标站点另行验证。
+
+检查「从服务器测试」和「验证组合」的区别。先单测各接口，再启用相同合约的备用配置，等待至少一个收盘周期并刷新采集记录。联合测试需核对每家交易所的来源、时间、基础币数。任一来源无效时合计应为空。关闭使用范围开关并确认原有交易所任务配置和下单路径未改变。
+
+## 验证免密钥行情
+
+在需要核实网络连通性的机器上，用 Node.js 22 或更高版本运行独立检查。只读取公开数据，不读取工作区或交易账户，不写入策略行情。第一条命令用固定输入测试，第二条等到下一次有至少 30 秒准备时间的 5 分钟收盘，输出一行 JSON。
+
+```sh
+node --test tools/binance_public_check.test.mjs
+node tools/binance_public_check.mjs
+```
+
+加 `--watch` 可以逐个收盘检查，遇到缺失或请求失败会以非零状态退出。运行结果仅能证明当前机器的连通性。
+
+- K 线取币安 USDⓈ-M 官方 WebSocket。核对合约、5 分钟窗口、最终确认和交易所事件时间，等本机时钟越过收盘和事件时间才输出。
+- 币安持仓量取 [LiquidVision 的免费实时快照](https://liquidvision.app/api/v1/oi)，按交易所和合约过滤，仅使用单边原币数量 `oi`。Gate 取公开合约的单边 `position_size × quanto_multiplier`。同币种两边都有效时才显示 `sampled_total`。
+- 检查用的时间限制为币安快照距收盘最多 120 秒，Gate 响应距收盘最多 25 秒，两个响应都须在收盘前至少 2 秒收到。Gate 这里只记录接收时间。两份快照采样时间可能不同，合计值只用于评估误差。它不会替代按同一时刻合计的 `OI_AT`，也无法补齐采集前或断线时的历史。
+
 ## 重点检查
 
-- 持仓量默认取当前信号行情的交易所。在测试工作区选择 Gate，再增加 Binance，核对同一时刻的持仓量总和、来源去重、报告重开和缺口提示。保留 Gate 账户的执行来源。可运行 `cargo test --locked --test interest` 复核固定输入。联网环境可另跑 `cargo test --locked --lib workbench::interest::tests::public_ -- --ignored --test-threads=1` 核对公开数据，无需交易所账户。
+- 用 Gate 作为回测成交市场，信号价格选择 OKX 和 Bitget，成交量只选 Gate，持仓量只选 Binance。核对持仓量没有混入其他交易所。再同时选择 Gate 和 Binance，核对同一时刻的持仓量总和、来源去重、报告重开和缺口提示。两次都保留 Gate 成交。可运行 `cargo test --locked --test interest` 复核固定输入。联网环境可另跑 `cargo test --locked --lib workbench::interest::tests::public_ -- --ignored --test-threads=1` 核对公开数据，无需交易所账户。
 - 运行 `cargo test --locked --lib -- independent_clocks_share ordinary_tape_clocks evaluation_never_changes historical_mark_grids missing_tail_estimates`。覆盖四种评估频率、两种模拟撮合、完整与缺失的归档窗口、尾部无交易和部分成交。
 - 使用临时工作区选择同一平台的本机逐笔归档和公开 K 线，检查报告分别保留所选来源。切换到仅有分钟线的公开历史时，确认秒级请求显示实际可用周期和估算标记。重新打开报告核对来源与选择项。
 - 运行模式切到交易所时检查撮合锁定为交易所回执，不提交订单。用合成行情测试边界标记价、同毫秒不同成交和已结束窗口的迟到消息。

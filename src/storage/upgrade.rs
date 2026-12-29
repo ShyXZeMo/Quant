@@ -1,5 +1,5 @@
-//! Shared by the web updater and the independent, read-only site launcher.
-//! The launcher may still be reading an installation from before 0.4.4.
+//! Shared by the web updater and the read-only preflight in Quant deployment.
+//! An existing installation can still predate 0.4.4.
 use anyhow::{Result, bail};
 use sqlx::SqliteConnection;
 

@@ -112,6 +112,8 @@ pub(crate) fn run_observed(
             observe,
         );
     }
+    let loaded = job.with_signals(archives)?;
+    let job = loaded.as_ref();
     let plan = job.compile()?;
     let (total, rows) = source(job, archives)?;
     let cp = resume.map(|p| Checkpoint::load(p, job)).transpose()?;

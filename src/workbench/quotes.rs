@@ -1,5 +1,5 @@
-//! Unauthenticated, read-only market data. No caller-supplied host, path,
-//! credentials or account is forwarded to a venue.
+//! Unauthenticated, read-only market data. Strategy inputs never supply a
+//! host or credentials. Administrator endpoints use feeds::public separately.
 use crate::{
     domain::{Bar, Instrument},
     exchange::public::Feed,
@@ -309,7 +309,26 @@ pub(super) async fn checked_close(
     ensure!(chrono::Utc::now().timestamp() >= end, "K 线尚未收盘");
     let feed = Feed::new(inst, interval)?;
     let key = crate::domain::fingerprint(&(inst, interval, start))?;
-    cache_close(key, fetch_close(inst, &feed, interval, start, end), check).await
+    let key = super::feeds::cache_key(key)?;
+    cache_close(
+        key,
+        async {
+            let native = async { Ok(vec![fetch_close(inst, &feed, interval, start, end).await?]) };
+            Box::pin(super::feeds::candles(
+                &feed,
+                inst,
+                interval,
+                start,
+                end,
+                Box::pin(native),
+            ))
+            .await?
+            .pop()
+            .context("缺少已收盘 K 线")
+        },
+        check,
+    )
+    .await
 }
 
 // A reader with a complete tape may discover a provisional close cached by
@@ -355,6 +374,7 @@ pub(super) async fn recent(
     end: i64,
 ) -> Result<Vec<Bar>> {
     pages(
+        inst,
         Feed::new(inst, interval)?,
         interval,
         start,
@@ -371,6 +391,7 @@ pub(super) async fn historical(
     end: i64,
 ) -> Result<Vec<Bar>> {
     pages(
+        inst,
         Feed::history(inst, interval)?,
         interval,
         start,
@@ -394,6 +415,7 @@ pub(super) async fn replay(
     end: i64,
 ) -> Result<Vec<Bar>> {
     pages(
+        inst,
         Feed::history(inst, interval)?,
         interval,
         start,
@@ -430,7 +452,14 @@ pub(super) async fn historical_page<T, F: Future<Output = Result<T>>>(
     read().await
 }
 
-async fn pages(feed: Feed, interval: u32, start: i64, end: i64, mode: Read) -> Result<Vec<Bar>> {
+async fn pages(
+    inst: &Instrument,
+    feed: Feed,
+    interval: u32,
+    start: i64,
+    end: i64,
+    mode: Read,
+) -> Result<Vec<Bar>> {
     let mut cursor = start;
     let mut output = vec![];
     let page = feed.page_size() * i64::from(interval);
@@ -442,15 +471,27 @@ async fn pages(feed: Feed, interval: u32, start: i64, end: i64, mode: Read) -> R
     while cursor < end {
         let stop = (cursor + page).min(end);
         let read = || window(feed.url(cursor, stop), stop);
-        let result = if mode == Read::Replay {
-            historical_page(read).await
-        } else {
-            read().await
+        let native = async {
+            let body = if mode == Read::Replay {
+                historical_page(read).await
+            } else {
+                read().await
+            }?;
+            feed.decode(&body, cursor, stop)
         };
+        let result = Box::pin(super::feeds::candles(
+            &feed,
+            inst,
+            interval,
+            cursor,
+            stop,
+            Box::pin(native),
+        ))
+        .await;
         match result {
-            Ok(body) => {
+            Ok(rows) => {
                 unavailable = 0;
-                output.extend(feed.decode(&body, cursor, stop)?);
+                output.extend(rows);
             }
             Err(e) if mode != Read::Recent && missing(&e) => unavailable = 0,
             Err(e) if mode == Read::Replay && temporary(&e) => {
@@ -599,7 +640,7 @@ mod tests {
         })
         .await?;
         assert_eq!((reads, found), (3, 123));
-        for status in [401, 403, 404, 418, 429] {
+        for status in [401, 403, 404, 418, 429, 451] {
             let mut reads = 0;
             let failure = historical_page(|| {
                 reads += 1;

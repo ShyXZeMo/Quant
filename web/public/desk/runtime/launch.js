@@ -211,11 +211,17 @@ const QuantLaunch=(()=>{
     const accountInfo=el("small",QuantDesk.platform(a.exchange)+" · "+(reason||(local()?"本地模拟":!fresh?"核对时刷新账户":modeName(a.snapshot.mode))));
     text.append(accountInfo);
     const extra=r.aggregate_exchanges||report.aggregate_exchanges||[];
-    if(!reason&&report.source==="public"&&(r.realtime||r.signal_source&&r.signal_source!=="account"||extra.length)){
+    const sources=r.data_sources||report.data_sources;
+    const usesInterest=!!sources?.open_interest||!!r.open_interest_coverage?.points||
+      QuantExecution.needsInterest(QuantExecution.signalRule(detail.profile));
+    if(!reason&&report.source==="public"&&(r.realtime||r.signal_source&&r.signal_source!=="account"||extra.length||sources||usesInterest)){
       const market=r.signal_source&&r.signal_source!=="account"?r.signal_exchange:a.exchange;
       const fill=market===a.exchange?"":" · 成交 "+QuantDesk.platform(a.exchange);
       const group=extra.length?" · 持仓量 "+QuantExecution.marketLabel(market,extra):"";
-      text.append(el("span","信号 · "+QuantDesk.platform(market)+fill+group,"batch-signal-market"));
+      const overview=sources||usesInterest&&!extra.length?
+        QuantExecution.describe({data_sources:sources},QuantDesk.platform(market),usesInterest,QuantDesk.platform(a.exchange))+" · 成交 "+QuantDesk.platform(a.exchange):
+        "信号 · "+QuantDesk.platform(market)+fill+group;
+      text.append(el("span",overview,"batch-signal-market"));
     }
     title.append(check,QuantVisual.venue(a),text);box.append(title);
     const budget=!local()&&!resume()&&!direct()?r.strategy_capital??r.capital:r.capital;
@@ -549,6 +555,8 @@ const QuantLaunch=(()=>{
           el("b",(local()?"期初资金 ":"预算 ")+item.capital.value+" USDT · "+item.leverage.value+"×"+(item.cap.value?" · 名义上限 "+item.cap.value+" USDT":"")+(item.fixed?" · 每笔 "+item.fixed.value+" USDT":"")));
         const signal=item.accountInfo.parentElement.querySelector(".batch-signal-market");
         if(signal)line.append(el("small",signal.textContent));
+        const sources=jobs.find(job=>job.account_id===item.a.id)?.market_sources||detail.result?.market_sources||detail.market_sources;
+        if(sources)line.append(el("small","自定义行情接口 · "+sources));
         plan().append(line);
       }
       if(!local()&&list.some(t=>marginCode(t.a.exchange)!=="isolated")){

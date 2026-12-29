@@ -5,7 +5,10 @@ mod events;
 mod frames;
 pub mod policy;
 mod references;
+mod signals;
+pub mod sources;
 pub(crate) use references::Publications;
+pub use signals::SignalTape;
 
 use crate::{
     domain::{Bar, valid_name},
@@ -94,6 +97,12 @@ pub struct CrossClose {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Dataset {
+    /// Immutable strategy input policy. Execution and settlement stay with the account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_sources: Option<sources::DataSources>,
+    /// Independent, synchronized signal tape, only for configured OHLC/volume.
+    #[serde(default, skip_serializing_if = "SignalTape::is_empty")]
+    pub signal_bars: SignalTape,
     /// Extra public markets frozen with the observed prefix. The signal
     /// instrument supplies the primary venue, including on a cross-venue run.
     #[serde(
@@ -132,6 +141,27 @@ pub struct Dataset {
 }
 
 impl Dataset {
+    pub(crate) fn signal(&self, bar: Bar) -> Result<Bar> {
+        if !self
+            .data_sources
+            .as_ref()
+            .is_some_and(sources::DataSources::custom_bars)
+        {
+            return Ok(bar);
+        }
+        let i = self
+            .signal_bars
+            .rows()
+            .binary_search_by_key(&bar.ts, |v| v.ts)
+            .map_err(|_| anyhow::anyhow!("指定信号行情缺少 {} 的收盘数据", bar.ts))?;
+        let mut signal = self.signal_bars.rows()[i];
+        ensure!(
+            signal.visible() <= bar.visible(),
+            "该信号行情在当前时刻尚不可见"
+        );
+        signal.visible_at = bar.visible_at;
+        Ok(signal)
+    }
     pub(crate) fn verify_boundary(&self, first: i64) -> Result<()> {
         if let Some(tail) = self.warmup_5m.last() {
             ensure!(
@@ -149,6 +179,39 @@ impl Dataset {
             "策略使用持仓量，离线回放缺少 data.open_interest。工作台可从所选交易所的公开行情获取"
         );
         OpenInterest::validate(&self.open_interest)?;
+        if let Some(s) = &self.data_sources {
+            s.validate()?;
+            ensure!(
+                self.aggregate_exchanges.is_empty(),
+                "数据快照同时含有新旧数据源"
+            );
+        }
+        self.signal_bars.validate()?;
+        if self
+            .data_sources
+            .as_ref()
+            .is_some_and(sources::DataSources::custom_bars)
+        {
+            ensure!(
+                !self.signal_bars.is_empty()
+                    && self.ordered.is_none()
+                    && plan.strategy.calibrated.is_none(),
+                "独立价格或成交量需要对应的信号收盘行情"
+            );
+        }
+        if !self.signal_bars.is_empty() {
+            ensure!(
+                self.data_sources
+                    .as_ref()
+                    .is_some_and(sources::DataSources::custom_bars),
+                "独立信号行情缺少来源"
+            );
+            let mut prior = None;
+            for &bar in self.signal_bars.rows() {
+                validate_next(prior, bar, self.interval_secs)?;
+                prior = Some(bar);
+            }
+        }
         if let Some(clock) = &self.ordered {
             ensure!(
                 self.archive.is_some()

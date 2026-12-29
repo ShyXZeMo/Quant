@@ -132,9 +132,24 @@ impl Task {
         Ok(changed.rows_affected() == 1)
     }
     pub(super) async fn run(&self, db: &Store) -> Result<()> {
+        let metadata: String = sqlx::query_scalar(if self.direct {
+            "SELECT metadata FROM desk_direct WHERE workspace=? AND id=?"
+        } else {
+            "SELECT metadata FROM desk_runs WHERE workspace=? AND job_id=? AND hidden=0"
+        })
+        .bind(&self.workspace)
+        .bind(&self.job_id)
+        .fetch_one(&db.app)
+        .await?;
+        let run = report::decode(&metadata)?;
+        let plan = if self.follow || self.remote {
+            super::feeds::Plan::pinned(db, &run, self.remote).await?
+        } else {
+            super::feeds::Plan::default()
+        };
         // Pin one account's execution once. Avoid copying both broker
         // futures into the cancellation selector on every worker stack.
-        let execution = Box::pin(self.execute(db));
+        let execution = Box::pin(plan.scope(self.execute(db)));
         if self.remote {
             let _lease = super::connected::lock(db, &self.account_id)?;
             if !self.current(db).await? {
@@ -296,19 +311,21 @@ impl Task {
                         Source::File { .. } => anyhow::bail!("固定归档不能跟随"),
                     }
                 };
-                let (bars, rows, interest) = tokio::try_join!(
+                let (bars, rows, interest, signals) = tokio::try_join!(
                     primary,
                     linked,
-                    super::interest::next(job, &job.instrument, cursor, end, None)
+                    super::interest::next(job, &job.instrument, cursor, end, None),
+                    Box::pin(super::inputs::next(job, cursor, end, None))
                 )?;
                 check_range(&bars, step as u32, cursor, end)?;
-                Ok::<_, anyhow::Error>((bars, rows, interest))
+                Ok::<_, anyhow::Error>((bars, rows, interest, signals))
             }
             .await;
             let bars = match input {
-                Ok((bars, rows, interest)) => {
+                Ok((bars, rows, interest, signals)) => {
                     stream.append_interest(interest)?;
                     stream.set_cross(rows);
+                    stream.set_signals(signals);
                     bars
                 }
                 Err(e) if e.is::<quotes::Unpublished>() || quotes::temporary(&e) || tries < 3 => {

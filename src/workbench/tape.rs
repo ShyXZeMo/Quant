@@ -60,6 +60,20 @@ impl Source {
             Self::Public => (1_514_764_800, now),
         }
     }
+    // A chart only needs the USD-M base-volume convention. A regional
+    // failure of exchangeInfo must not block rendering confirmed prices.
+    // Never use this path for sizing, launching an account or a new job.
+    pub(crate) async fn chart_instrument(&self, venue: &str, symbol: &str) -> Result<Instrument> {
+        if matches!(self, Self::Public)
+            && venue == "binance"
+            && super::feeds::configured(crate::exchange::venue::Venue::Binance, symbol, false)
+            && let Some(inst) = super::binance_daily::instrument(symbol)
+        {
+            return Ok(inst);
+        }
+        self.instrument(venue, symbol).await
+    }
+
     pub async fn instrument(&self, venue: &str, symbol: &str) -> Result<Instrument> {
         ensure!(quotes::symbol_ok(symbol), "合约代码无效");
         if let Self::File { archive, .. } = self {

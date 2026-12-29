@@ -9,6 +9,49 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 
+/// A missing request inherits the saved policy. A supplied new policy is
+/// complete. Old additive inputs remain readable without changing old jobs.
+pub(crate) fn data_sources(p: &Value) -> Result<Option<crate::market::sources::DataSources>> {
+    let Some(value) = p.get("data_sources") else {
+        return Ok(None);
+    };
+    ensure!(
+        p.get("aggregate_exchanges").is_none(),
+        "请只保留一种行情配置"
+    );
+    let spec: crate::market::sources::DataSources =
+        serde_json::from_value(value.clone()).context("数据源配置格式错误")?;
+    spec.validate()?;
+    ensure!(
+        !super::calibration::selected(p) && !super::calibrated::selected(p),
+        "已绑定快照的模型使用原始数据源"
+    );
+    Ok(Some(spec))
+}
+
+pub(crate) fn selection(
+    p: &Value,
+    request: Option<crate::market::sources::DataSources>,
+    legacy: Option<MarketGroup>,
+) -> Result<(Option<crate::market::sources::DataSources>, MarketGroup)> {
+    let saved = data_sources(p)?;
+    if let Some(settings) = request {
+        ensure!(
+            legacy.is_none(),
+            "不能同时传入 data_sources 和 aggregate_exchanges"
+        );
+        settings.validate()?;
+        return Ok((
+            (settings != Default::default()).then_some(settings),
+            MarketGroup::new(),
+        ));
+    }
+    if legacy.is_some() && saved.is_some() {
+        anyhow::bail!("策略已经使用独立行情配置，请改用 data_sources")
+    }
+    Ok((saved, interest_markets(p, legacy)?))
+}
+
 /// Only new requests inherit the strategy default. Stored jobs always keep
 /// their own resolved set, including an intentionally empty one.
 pub(crate) fn interest_markets(p: &Value, selected: Option<MarketGroup>) -> Result<MarketGroup> {
@@ -28,6 +71,7 @@ pub(crate) fn interest_markets(p: &Value, selected: Option<MarketGroup>) -> Resu
 }
 
 pub(crate) fn validate(p: &Value) -> Result<()> {
+    data_sources(p)?;
     if super::calibration::selected(p) || super::calibrated::selected(p) {
         interest_markets(p, None)?;
     }
@@ -54,9 +98,11 @@ pub(crate) fn compile(p: &Value, symbol: &str, settings: &Settings) -> Result<(P
         "精细撮合请从已保存的策略直接运行，或使用对应数据源回测"
     );
     let mut base = p.clone();
+    let sources = data_sources(p)?;
     let markets = interest_markets(p, None)?;
     if let Some(object) = base.as_object_mut() {
         object.remove("aggregate_exchanges");
+        object.remove("data_sources");
     }
     let components = base.as_object_mut().and_then(|m| m.remove("components"));
     let p = &base;
@@ -143,7 +189,8 @@ pub(crate) fn compile(p: &Value, symbol: &str, settings: &Settings) -> Result<(P
     }
     let plan = Plan::compile(&item.strategy)?;
     ensure!(
-        markets.is_empty() || plan.library.uses_open_interest(),
+        (markets.is_empty() && !sources.as_ref().is_some_and(|s| s.custom_interest()))
+            || plan.library.uses_open_interest(),
         "该策略没有使用持仓量，请移除附加交易所"
     );
     let mut sim = item.simulation.context("缺少成本与期初资金")?;

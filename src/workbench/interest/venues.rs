@@ -2,7 +2,6 @@
 //! crossing the API boundary. A lot increment is not a contract multiplier.
 use super::{Cache, DAY, STEP, interest, quotes};
 use crate::{
-    domain::Instrument,
     exchange::venue::Venue,
     market::OpenInterest,
     workbench::{contracts, replay::readable},
@@ -46,7 +45,12 @@ fn point(ts: i64, field: &Value, scale: f64) -> Result<OpenInterest> {
     })
 }
 
-fn binance_rows(data: &Value, symbol: &str, lo: i64, hi: i64) -> Result<Vec<OpenInterest>> {
+pub(in crate::workbench) fn binance_rows(
+    data: &Value,
+    symbol: &str,
+    lo: i64,
+    hi: i64,
+) -> Result<Vec<OpenInterest>> {
     let items = data.as_array().context("币安持仓量历史响应无效")?;
     ensure!(items.len() <= 500, "币安持仓量响应超出范围");
     let mut rows = Vec::with_capacity(items.len());
@@ -70,34 +74,61 @@ pub(super) async fn binance(
     cache: Option<&Cache>,
 ) -> Result<Vec<OpenInterest>> {
     let contract = Venue::Binance.contract(symbol)?;
-    // Full days are immutable, verified and reusable across charts and
-    // jobs. Reserve REST for yesterday, today and unpublished recent files.
-    let cut = (now / DAY - 1) * DAY;
+    binance_window(
+        lo,
+        hi,
+        now,
+        |day| interest::day(cache, &contract, day),
+        |from, until| {
+            Box::pin(crate::workbench::feeds::interest(
+                Venue::Binance,
+                symbol,
+                from,
+                until,
+                Box::pin(binance_rest(&contract, from, until)),
+            ))
+        },
+    )
+    .await
+}
+
+async fn binance_window<D, R>(
+    lo: i64,
+    hi: i64,
+    now: i64,
+    archive: impl Fn(i64) -> D + Sync,
+    recent: impl Fn(i64, i64) -> R + Sync,
+) -> Result<Vec<OpenInterest>>
+where
+    D: Future<Output = Result<Vec<OpenInterest>>>,
+    R: Future<Output = Result<Vec<OpenInterest>>>,
+{
+    // Yesterday's metrics become available partway through the next UTC
+    // day. Use them as soon as published. An observation at 00:00 belongs
+    // to the new metrics file, unlike a candle closing at that instant.
+    let cut = now.div_euclid(DAY) * DAY;
     let mut rows = vec![];
     if lo < cut {
         let days = (lo / DAY..=hi.min(cut - 1) / DAY).map(|i| i * DAY);
-        let contract = &contract;
         let mut pending = stream::iter(days)
-            .map(|day| async move {
-                match interest::day(cache, contract, day).await {
-                    Err(e) if day >= (now / DAY - 27) * DAY && quotes::missing(&e) => {
-                        binance_rest(contract, day.max(lo), (day + DAY - STEP).min(hi)).await
-                    }
-                    result => result.with_context(|| {
-                        format!("读取 {contract} 的持仓量日归档 {}", readable(day))
-                    }),
+            .map(async |day| match archive(day).await {
+                Err(e) if day >= cut - 27 * DAY && quotes::missing(&e) => {
+                    recent(day.max(lo), (day + DAY - STEP).min(hi)).await
                 }
+                result => result.with_context(|| format!("读取币安持仓量日归档 {}", readable(day))),
             })
             .buffered(3);
         while let Some(block) = pending.try_next().await? {
             rows.extend(block.into_iter().filter(|v| (lo..=hi).contains(&v.ts)))
         }
     }
-    rows.extend(binance_rest(&contract, lo.max(cut), hi).await?);
+    if hi >= cut {
+        rows.extend(recent(lo.max(cut), hi).await?);
+    }
     Ok(rows)
 }
 
-pub(super) async fn binance_rest(
+pub(in crate::workbench) async fn binance_rest(
     contract: &str,
     mut start: i64,
     hi: i64,
@@ -139,17 +170,18 @@ fn gate_rows(data: &Value, size: f64, span: i64, lo: i64, hi: i64) -> Result<Vec
     Ok(rows)
 }
 
-pub(super) async fn gate(
-    inst: &Instrument,
+pub(in crate::workbench) async fn gate(
+    symbol: &str,
+    gate_size: Option<f64>,
     lo: i64,
     hi: i64,
     now: i64,
 ) -> Result<Vec<OpenInterest>> {
-    let name = Venue::Gate.contract(&inst.symbol)?;
-    let size = if inst.exchange == Venue::Gate.id() {
-        inst.contract_size
+    let name = Venue::Gate.contract(symbol)?;
+    let size = if let Some(size) = gate_size {
+        size
     } else {
-        contracts::instrument(Venue::Gate, &inst.symbol)
+        contracts::instrument(Venue::Gate, symbol)
             .await?
             .contract_size
     };
@@ -195,7 +227,7 @@ fn okx_rows(data: &Value, lo: i64, hi: i64) -> Result<Vec<OpenInterest>> {
     Ok(out)
 }
 
-pub(super) async fn okx(symbol: &str, lo: i64, hi: i64) -> Result<Vec<OpenInterest>> {
+pub(in crate::workbench) async fn okx(symbol: &str, lo: i64, hi: i64) -> Result<Vec<OpenInterest>> {
     let id = Venue::Okx.contract(symbol)?;
     let mut end = hi;
     let mut out = vec![];
@@ -260,7 +292,11 @@ pub(super) async fn bitget_window(symbol: &str, hi: i64) -> Result<Vec<OpenInter
     bitget_rows(&data, &id)
 }
 
-pub(super) async fn bitget(symbol: &str, lo: i64, hi: i64) -> Result<Vec<OpenInterest>> {
+pub(in crate::workbench) async fn bitget(
+    symbol: &str,
+    lo: i64,
+    hi: i64,
+) -> Result<Vec<OpenInterest>> {
     bitget_range(bitget_window(symbol, hi).await?, lo, hi)
 }
 
@@ -268,6 +304,70 @@ pub(super) async fn bitget(symbol: &str, lo: i64, hi: i64) -> Result<Vec<OpenInt
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn binance_uses_published_yesterday_and_never_carries_it_into_today() -> Result<()> {
+        let today = 20000 * DAY;
+        let now = today + 3600;
+        let qty = |ts| OpenInterest {
+            ts,
+            value: 12.,
+            visible_at: None,
+        };
+        let yesterday = |day| {
+            assert_eq!(day, today - DAY);
+            std::future::ready(Ok(vec![qty(day), qty(today - STEP)]))
+        };
+        let blocked = |_, _| std::future::ready(Err(anyhow::anyhow!("HTTP 451")));
+        let last = today - STEP;
+        let rows = binance_window(last, last, now, yesterday, blocked).await?;
+        assert_eq!(rows, [qty(last)]);
+        let mixed = binance_window(last, today, now, yesterday, |from, to| {
+            assert_eq!((from, to), (today, today));
+            std::future::ready(Ok(vec![qty(today)]))
+        })
+        .await?;
+        assert_eq!(mixed, [qty(last), qty(today)]);
+        let denied = binance_window(last, today, now, yesterday, blocked)
+            .await
+            .unwrap_err();
+        assert_eq!(denied.to_string(), "HTTP 451");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn binance_only_substitutes_a_missing_recent_file_with_the_same_contract_api() {
+        let now = 20000 * DAY;
+        let yesterday = now - DAY;
+        let older = now - 28 * DAY;
+        for (status, day, fallback) in [
+            (404, yesterday, true),
+            (404, older, false),
+            (451, yesterday, false),
+            (429, yesterday, false),
+        ] {
+            let result = binance_window(
+                day,
+                day + STEP,
+                now,
+                |_| {
+                    let r: reqwest::Response = axum::http::Response::builder()
+                        .status(status)
+                        .body("")
+                        .unwrap()
+                        .into();
+                    std::future::ready(Err(r.error_for_status_ref().unwrap_err().into()))
+                },
+                |start, end| {
+                    assert!(fallback);
+                    assert_eq!((start, end), (day, day + STEP));
+                    std::future::ready(Ok(vec![]))
+                },
+            )
+            .await;
+            assert_eq!(result.is_ok(), fallback);
+        }
+    }
 
     #[test]
     fn binance_uses_quantity_and_checks_symbol_and_clock() -> Result<()> {

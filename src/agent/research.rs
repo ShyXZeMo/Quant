@@ -55,9 +55,11 @@ pub(super) struct Batch {
     end: Option<String>,
     /// 可指定 Gate、Bitget、OKX 或 Binance 作为公开行情来源。
     signal_source: Option<crate::workbench::replay::SignalSource>,
-    /// 省略时沿用各策略的持仓量设置。传 [] 仅用主行情，或传 ["binance","okx"] 临时加总，价格仍来自主行情。
+    /// 兼容旧版附加交易所列表。新配置使用 data_sources。
     #[serde(default)]
     aggregate_exchanges: Option<crate::exchange::venue::MarketGroup>,
+    /// 独立信号价格、成交量、持仓量。custom.exchanges 只包含选中的交易所。不能与旧版附加列表并用。
+    data_sources: Option<crate::market::sources::DataSources>,
     /// 普通策略使用工作区逐笔归档时指定数据集 ID，和 signal_source 互斥。
     trade_archive: Option<String>,
     /// 历史采样为 1、5、10、30、60 或 300 秒。缺少逐笔数据时返回估算标记。
@@ -167,6 +169,9 @@ pub(super) async fn submit(ctx: &Context<'_>, q: Batch) -> Result<Value> {
                 && matches!(q.sample_seconds, Some(60 | 300))
                 && q.signal_source.is_none()
                 && q.aggregate_exchanges.as_ref().is_none_or(|g| g.is_empty())
+                && q.data_sources
+                    .as_ref()
+                    .is_none_or(|s| s == &Default::default())
                 && q.trade_archive.is_none(),
             "币安日档需要 public、binance、固定起止时间及 60 或 300 秒采样，不能开启自动回测或混用行情源"
         );
@@ -226,6 +231,8 @@ pub(super) async fn submit(ctx: &Context<'_>, q: Batch) -> Result<Value> {
             sample_seconds: Some(step),
             runtime: q.runtime,
             signal_source: q.signal_source,
+            data_sources: q.data_sources.clone(),
+            require_daily: q.require_daily,
             aggregate_exchanges: q.aggregate_exchanges.clone(),
             trade_archive: q.trade_archive.clone(),
             all_history: q.all_history,
@@ -278,7 +285,7 @@ pub(super) async fn submit(ctx: &Context<'_>, q: Batch) -> Result<Value> {
         .reserve_group(ctx.access(), &runs, true, purpose)
         .await?;
     let jobs:Vec<_>=result.into_iter().zip(&runs).enumerate().map(|(index,((id,created),run))|
-        json!({"index":index,"job_id":id,"strategy_id":run.profile["id"],"symbol":run.symbol,"exchange":run.exchange,"source":run.source,"signal_source":run.signal_source,"aggregate_exchanges":run.aggregate_exchanges,"trade_archive":run.trade_archive(),"sample_seconds":run.sample_seconds,"playback":run.playback,"created":created})).collect();
+        json!({"index":index,"job_id":id,"strategy_id":run.profile["id"],"symbol":run.symbol,"exchange":run.exchange,"source":run.source,"signal_source":run.signal_source,"data_sources":run.data_sources,"resolved_sources":run.source_summary(),"aggregate_exchanges":run.aggregate_exchanges,"trade_archive":run.trade_archive(),"sample_seconds":run.sample_seconds,"playback":run.playback,"created":created})).collect();
     Ok(
         json!({"revision":c.revision,"source":runs[0].source,"exchange":runs[0].exchange,"start":runs[0].start,"end":runs[0].end,"timezone":"UTC",
         "sample_seconds":runs[0].sample_seconds,"requested_seconds":step,"follow":q.follow,"jobs":jobs,"next":"backtest_results"}),

@@ -274,6 +274,63 @@ async fn saved_interest_group_is_per_strategy_and_unset_is_different_from_empty(
     )
     .await?;
     assert_eq!(old["aggregate_exchanges"], json!(["binance"]));
+    let policy = json!({
+        "price":{"mode":"custom","exchanges":["okx","binance"]},
+        "volume":{"mode":"account"},
+        "open_interest":{"mode":"custom","exchanges":["binance"]}
+    });
+    let save = json!({"revision":2,"strategy_id":"OI-SET","target_id":"OI-SET","replace":true,
+        "changes":{"/data_sources":policy}});
+    let mut bad = save.clone();
+    bad["changes"]["/data_sources"]["open_interest"]["exchanges"] = json!([]);
+    assert!(dispatch(&ctx, "strategy_save", bad).await.is_err());
+    let saved = dispatch(&ctx, "strategy_save", save).await?;
+    assert_eq!(saved["revision"], 3);
+    let read = dispatch(
+        &ctx,
+        "strategy_get",
+        json!({"strategy_id":"OI-SET","path":"/data_sources"}),
+    )
+    .await?;
+    assert_eq!(read["profile"], policy);
+    let mut request = batch();
+    request["revision"] = json!(3);
+    request["source"] = json!("public");
+    request["sample_seconds"] = json!(60);
+    request["exchange"] = json!("gate");
+    request["runtime"] = json!({"evaluation":"close","matching":"bars"});
+    request["variants"] = json!([{"strategy_id":"OI-SET"}]);
+    let fresh = dispatch(&ctx, "backtest_submit", request.clone()).await?;
+    let spec = &fresh["jobs"][0];
+    assert_eq!(spec["data_sources"], policy);
+    assert_eq!(
+        spec["resolved_sources"],
+        json!({"price":["okx","binance"],"volume":["gate"],"open_interest":["binance"]})
+    );
+    let detail = dispatch(
+        &ctx,
+        "backtest_detail",
+        json!({"job_id":spec["job_id"],"section":"profile"}),
+    )
+    .await?;
+    assert_eq!(detail["resolved_sources"], spec["resolved_sources"]);
+    assert_ne!(first["job_id"], spec["job_id"]);
+    request["data_sources"] =
+        json!({"open_interest":{"mode":"custom","exchanges":["okx","bitget"]}});
+    let one_off = dispatch(&ctx, "backtest_submit", request.clone()).await?;
+    assert_eq!(
+        one_off["jobs"][0]["resolved_sources"],
+        json!({"price":["gate"],"volume":["gate"],"open_interest":["bitget","okx"]})
+    );
+    request["aggregate_exchanges"] = json!(["gate"]);
+    assert!(dispatch(&ctx, "backtest_submit", request).await.is_err());
+    let read = dispatch(
+        &ctx,
+        "strategy_get",
+        json!({"strategy_id":"OI-SET","path":"/data_sources"}),
+    )
+    .await?;
+    assert_eq!(read["profile"], policy);
     Ok(())
 }
 

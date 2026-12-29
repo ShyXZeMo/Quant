@@ -61,7 +61,7 @@ fn brief(p: &Value) -> Value {
     } else {
         rules["hedge"].as_bool()
     };
-    json!({"id":p["id"],"name":p["name"],"kind":kind,"symbol":symbol(p),"minutes":rules["minutes"],"hedge":hedge})
+    json!({"id":p["id"],"name":p["name"],"data_sources":p.get("data_sources"),"aggregate_exchanges":p.get("aggregate_exchanges"),"kind":kind,"symbol":symbol(p),"minutes":rules["minutes"],"hedge":hedge})
 }
 pub(super) async fn list(ctx: &Context<'_>, q: Search) -> Result<Value> {
     let c = Catalog::load(ctx.db, ctx.access(), None).await?;
@@ -124,7 +124,10 @@ pub(super) async fn get(ctx: &Context<'_>, q: Read) -> Result<Value> {
     let margin = crate::exchange::private::MarginMode::from_profile(p)?;
     let fallback = json!(margin.code());
     let markets;
-    let content = if path == "/aggregate_exchanges" {
+    let source_default = json!({});
+    let content = if path == "/data_sources" {
+        p.get("data_sources").unwrap_or(&source_default)
+    } else if path == "/aggregate_exchanges" {
         markets = json!(crate::workbench::profile::interest_markets(p, None)?);
         &markets
     } else if path == "/bitget_margin_mode" {
@@ -270,7 +273,27 @@ pub(super) fn edit(base: &Value, changes: &Changes) -> Result<Value> {
                 "不能同时覆盖父字段及其子字段"
             );
         }
+        if path == "/data_sources" {
+            ensure!(
+                !changes.contains_key("/aggregate_exchanges"),
+                "不能同时修改新旧行情来源"
+            );
+            let obj = p.as_object_mut().context("策略格式无效")?;
+            obj.remove("aggregate_exchanges");
+            let spec: crate::market::sources::DataSources = serde_json::from_value(value.clone())?;
+            spec.validate()?;
+            if spec == Default::default() {
+                obj.remove("data_sources");
+            } else {
+                obj.insert("data_sources".into(), json!(spec));
+            }
+            continue;
+        }
         if path == "/aggregate_exchanges" {
+            ensure!(
+                p.get("data_sources").is_none(),
+                "请通过 /data_sources 修改独立行情配置"
+            );
             p["aggregate_exchanges"] = value.clone();
             let group = crate::workbench::profile::interest_markets(&p, None)?;
             if group.is_empty() {

@@ -64,6 +64,8 @@ impl<'a> BatchInputs<'a> {
                     && job.data.archive == prior.data.archive
                     && job.data.warmup_5m == prior.data.warmup_5m
                     && job.data.cross == prior.data.cross
+                    && job.data.signal_bars == prior.data.signal_bars
+                    && job.data.data_sources == prior.data.data_sources
                     && job.data.aggregate_exchanges == prior.data.aggregate_exchanges
                     && job.data.open_interest == prior.data.open_interest
             }) {

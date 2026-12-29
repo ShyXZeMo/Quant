@@ -9,9 +9,17 @@ const QuantDesk = (() => {
     return Object.hasOwn(venues,saved)?saved:"gate";
   };
   const venue=()=>archive?.instrument.exchange||preferred();
-  const group=()=>network()==="mainnet"?(localStorage.getItem("qx.aggregate."+current)||"")
-    .split(",").filter(v=>Object.hasOwn(venues,v)&&v!==preferred()):[];
-  const groupParams=(selected=group())=>selected.length?{aggregate_exchanges:selected}:{};
+  const group=()=>{
+    if(network()!=="mainnet")return {};
+    const stored=localStorage.getItem("qx.sources."+current);
+    if(stored)try{
+      const row=JSON.parse(stored);
+      if(row&&typeof row==="object"&&!Array.isArray(row))return row;
+    }catch{}
+    const old=(localStorage.getItem("qx.aggregate."+current)||"").split(",").filter(v=>Object.hasOwn(venues,v)&&v!==preferred());
+    return old.length?{aggregate_exchanges:old}:{};
+  };
+  const groupParams=(selected=group())=>selected;
   const platform=key=>venues[key||venue()]||key||venue();
   function refreshTape(){
     // Reopen only the selected saved strategy after a market change.
@@ -23,7 +31,7 @@ const QuantDesk = (() => {
     QuantSession.refresh();
   }
   window.addEventListener("storage",event=>{
-    if(current&&["qx.tape."+current,"qx.venue."+current,"qx.aggregate."+current].includes(event.key))refreshTape();
+    if(current&&["qx.tape."+current,"qx.venue."+current,"qx.sources."+current].includes(event.key))refreshTape();
   });
   const json = (body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"Content-Type":"application/json"}});
   const context=()=>document.body.classList.contains("research-page")?"research":"terminal";
@@ -31,9 +39,9 @@ const QuantDesk = (() => {
   const network=()=>selected()==="public"?"mainnet":selected()==="sample"?"sample":"archive";
   const label=()=>({mainnet:"公开行情",sample:"示例行情",archive:"本地归档"})[network()];
   const onTape=(id,platform=preferred(),extra=group())=>{
-    const combined=Object.keys(venues).filter(v=>v!==platform&&extra.includes(v)).join(",");
-    if(id===selected()&&platform===preferred()&&(id!=="public"||combined===group().join(",")))return;
-    if(id==="public")localStorage.setItem("qx.aggregate."+current,combined);
+    const combined=JSON.stringify(extra);
+    if(id===selected()&&platform===preferred()&&(id!=="public"||combined===JSON.stringify(group())))return;
+    if(id==="public")localStorage.setItem("qx.sources."+current,combined);
     if(["public","sample"].includes(id)&&Object.hasOwn(venues,platform))
       localStorage.setItem("qx.venue."+current,platform);
     localStorage.setItem("qx.tape."+current,id);

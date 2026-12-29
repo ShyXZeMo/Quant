@@ -1668,7 +1668,7 @@ dependencies = [
 
 [[package]]
 name = "quantxzemo"
-version = "0.4.8"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "argon2",
@@ -1681,6 +1681,7 @@ dependencies = [
  "fs2",
  "futures-util",
  "hex",
+ "hyper-util",
  "keyring",
  "parquet",
  "rand_core 0.6.4",
@@ -1688,6 +1689,7 @@ dependencies = [
  "ring",
  "rmcp",
  "roxmltree",
+ "rustix",
  "schemars",
  "serde",
  "serde_json",

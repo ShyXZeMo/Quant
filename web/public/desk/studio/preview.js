@@ -74,11 +74,12 @@ async function fetchRuleFeed(){
       bars:bars.map(b=>[b.ts,b.open,b.high,b.low,b.close,b.volume]),offset:Math.max(0,bars.length-3)});
     if(!active())return;
     const val=i=>Object.fromEntries(m.indicator_library.map(d=>[d.id,res.series[d.id]?.at(i)??null]));
-    const closed=val(page.forming?-2:-1);
+    const forming=page.forming&&res.timestamps.at(-1)===bars.at(-1).ts;
+    const closed=val(forming?-2:-1);
     if(unit===interval){
       ruleSeries.prev=ruleSeries.bar=closed;
-      ruleSeries.cur=ruleTiming()!=="close"&&page.forming?val(-1):closed;
-      if(ruleTiming()==="close"||!page.forming)ruleSeries.prev=val(page.forming?-3:-2);
+      ruleSeries.cur=ruleTiming()!=="close"&&forming?val(-1):closed;
+      if(ruleTiming()==="close"||!forming)ruleSeries.prev=val(forming?-3:-2);
       ruleStamp=page.as_of;
       ruleSeries.interestNote=QuantExecution.interestNote(res.open_interest_coverage);
     }
@@ -295,8 +296,7 @@ function syncFormulaScenes(model,selected=$("formula-scene").value){
 }
 function factorControls(){
   const locked=state.readOnly||!!state.profileBusy||!state.csrf;
-  strategyInterest.draw("strategy",!StrategyComponents.precise()&&QuantExecution.needsInterest(factorEdit));
-  for(const button of strategyInterest.box.querySelectorAll("button"))button.disabled=locked;
+  strategyInterest.draw("strategy",!StrategyComponents.precise(),undefined,QuantExecution.needsInterest(factorEdit),locked);
   $("scene-directions").hidden=!modulesOn();
   if(modulesOn()){
     syncFormulaScenes(factorEdit);

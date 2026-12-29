@@ -56,6 +56,7 @@ fn convert(p: &Value, fallback: &str) -> Result<Value> {
     }
     result["rules"] = rules;
     for key in [
+        "data_sources",
         "aggregate_exchanges",
         "performance_risk",
         "components",

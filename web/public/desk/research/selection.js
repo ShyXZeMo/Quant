@@ -394,7 +394,7 @@ function useMarketAndDates(symbol,start,end,sample,job){
       p?.projection?job.signal_source||"workspace":job.source==="sample"?"sample":
       job.source===QuantDesk.selected()&&QuantDesk.archive()?"archive":job.exchange;
     const prior=job.playback?.runtime||job.runtime;
-    clocks.reset(p,{sample_seconds:job.playback?.requested_seconds??sample,aggregate_exchanges:job.aggregate_exchanges||[],
+    clocks.reset(p,{sample_seconds:job.playback?.requested_seconds??sample,data_sources:job.data_sources,aggregate_exchanges:job.aggregate_exchanges||[],
       runtime:prior||{evaluation:"close",matching:p?.projection?"trades":"bars"}},signal);
     syncArchivePeriod(p);
   }
@@ -466,7 +466,7 @@ function syncArchivePeriod(p){
   const legacy=p?.execution_modules?.calibrated,local=QuantDesk.archive(),sample=QuantDesk.network()==="sample";
   const id=p?.id||"";
   const fixed=!!p?.projection||!!legacy;
-  const publicOnly=QuantExecution.needsInterest(p?.rules);
+  const publicOnly=!!p?.data_sources||QuantExecution.needsInterest(QuantExecution.signalRule(p));
   const choices=(state.componentSources||[]).filter(a=>a.symbol===(contractFor(p)||$("symbol").value))
     .map(a=>["ticks:"+a.id,QuantDesk.platform(a.venue)+" · "+a.id+" · 逐笔"]);
   const workspaceLabel=publicModel(p)?"原始快照 · ":"工作区 · ";
@@ -484,7 +484,7 @@ function syncArchivePeriod(p){
   }
   clocks.draw(sources,false,legacy?config.interval:null);
   if(local&&clocks.signal.value==="archive")clocks.draw(sources,false,local.interval_secs);
-  clocks.evaluate.disabled=clocks.matching.disabled=!!legacy;
+  if(legacy)clocks.evaluate.disabled=clocks.matching.disabled=true;
   // A strategy can require a public feed while the chart is still browsing
   // an imported file. Only an opened run can replace that chart's source.
   const browsing=local&&!state.selected;

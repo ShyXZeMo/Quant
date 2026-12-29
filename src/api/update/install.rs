@@ -23,7 +23,11 @@ pub(super) struct Installation {
 
 pub(super) async fn idle(db: &Store) -> Result<()> {
     crate::storage::upgrade::ensure_idle(&mut *db.app.acquire().await?).await?;
-    let dir = db.root.join("execution");
+    idle_ledgers(&db.root).await
+}
+
+pub(super) async fn idle_ledgers(root: &Path) -> Result<()> {
+    let dir = root.join("execution");
     if dir.is_dir() {
         for entry in walkdir::WalkDir::new(dir) {
             let entry = entry?;
@@ -106,7 +110,7 @@ impl Installation {
             .parent()
             .is_some_and(|root| root.join("web") == self.web && root.join("SHA256SUMS").is_file())
     }
-    async fn stage(&self, release: &Verified, dir: &Path, core: bool) -> Result<()> {
+    pub(super) async fn stage(&self, release: &Verified, dir: &Path, core: bool) -> Result<()> {
         let info = &release.info;
         let data = info.download("web", &info.web, 16 * MB).await?;
         extract_web(&dir.join("web"), &data, &release.envelope)?;

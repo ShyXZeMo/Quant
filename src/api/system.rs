@@ -71,10 +71,11 @@ pub async fn serve(
     let local_mcp = site.as_ref().is_some_and(Site::local);
     let desktop = addr.ip().is_loopback() && (site.is_none() || local_mcp);
     let mut workers = Vec::new();
+    workers.push(tokio::spawn(crate::workbench::feeds::serve(db.clone())));
     if runner && !db.root.join("TRADING_DISABLED").try_exists()? {
         let owner = crate::workbench::supervisor::Supervisor::claim(db.clone()).await?;
         workers.push(tokio::spawn(async move {
-            if let Err(e) = owner.serve().await {
+            if let Err(e) = Box::pin(owner.serve()).await {
                 eprintln!("策略执行端已停止 {e:#}");
             }
         }));

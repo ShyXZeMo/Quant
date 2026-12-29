@@ -20,11 +20,9 @@
 
 ## 持仓量来源
 
-`backtest_submit` 选择 `source="public"` 和 `exchange="gate"` 时，持仓量自动读取对应的 Gate 永续合约。直接运行默认 `signal_source="account"`，每户分别跟随自己的交易所。策略配置可通过路径 `/aggregate_exchanges` 读写附加交易所。保存 `["binance"]` 即将币安和主信号行情的持仓量按同一时刻相加，交易所自动去重。保存空数组则恢复跟随主行情。
+`strategy_get` 和 `strategy_save` 支持路径 `/data_sources`。例如传 `{"/data_sources":{"open_interest":{"mode":"custom","exchanges":["binance"]}}}`，持仓量只取币安。再加入 `"okx"` 时合计两所。成交保持在所选账户。保存前检查策略库修订号，已运行的任务和历史快照保持原配置。
 
-研究与直接运行省略 `aggregate_exchanges` 会继承该策略的设置。传非空数组替换本次附加来源，显式传 `[]` 可仅在本次使用主交易所。提交前核对策略修订号，修改配置不会改写已运行的任务。
-
-选择聚合后，核对报告的 `aggregate_exchanges`、持仓量来源及缺口说明。不同组合各自复用回测，不能和 `require_daily=true` 一起使用。详见[工作台行情设置](workbench.md#跟随行情与聚合持仓量)。
+`backtest_submit` 与直接运行默认继承各策略的设置。研究可通过 `variants[].changes` 改本次策略，或用顶层 `data_sources` 临时统一覆盖。`{}` 恢复默认。旧版附加列表只供兼容。读取 `data_sources`、`resolved_sources` 和报告缺口说明核对组合，不与强制日档混用。完整示例见[接口契约](api.md)和[工作台行情设置](workbench.md#跟随行情与聚合持仓量)。
 
 ## 币安历史回测与逐笔独立核算
 

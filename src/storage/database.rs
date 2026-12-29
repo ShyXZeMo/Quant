@@ -85,6 +85,9 @@ async fn workbench(app: &SqlitePool) -> Result<()> {
     }
     // The original index names become available after dropping the old tables.
     sqlx::raw_sql(SCHEMA).execute(&mut *tx).await?;
+    sqlx::raw_sql(include_str!("../../migrations/desk/feeds.sql"))
+        .execute(&mut *tx)
+        .await?;
     let has_feed: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('desk_tasks') WHERE name='feed_state')",
     )
@@ -116,6 +119,9 @@ impl Store {
         workbench(&app).await?;
         sqlx::migrate!("migrations/market").run(&market).await?;
         sqlx::raw_sql(include_str!("../../migrations/desk/news.sql"))
+            .execute(&market)
+            .await?;
+        sqlx::raw_sql(include_str!("../../migrations/desk/observations.sql"))
             .execute(&market)
             .await?;
         let auth = connect(&root.join("auth/accounts.sqlite3"), 2).await?;

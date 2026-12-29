@@ -2,7 +2,7 @@
 
 const strategyInterest=QuantExecution.marketGroup("strategy-aggregate",$("strategy-step-1").querySelector(".paper-choices"));
 strategyInterest.box.onchange=()=>{
-  if(state.readOnly||state.profileBusy||!factorEdit)return;
+  if(state.readOnly||state.profileBusy||!state.draft)return;
   state.dirty=true;
   a3Message("");
   formControls();
@@ -49,7 +49,7 @@ function editProfile(profile,isNew=false) {
     for(const id of ["strategy-identity","entry-model","market-model","news-control","work-review"])$(id).open=false;
   }
   state.modelSource=profile;state.originalScoreForm=null;
-  strategyInterest.draw("strategy",false,QuantExecution.strategyMarkets(profile));
+  strategyInterest.draw("strategy",false,QuantExecution.strategyMarkets(profile),QuantExecution.needsInterest(QuantExecution.signalRule(profile)));
   if(QuantCalibration.mount(profile)){
     state.draft=structuredClone(profile);state.isNew=isNew;state.dirty=isNew;state.profileConflict=false;
     StrategyComponents.load(null);

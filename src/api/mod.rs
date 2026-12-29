@@ -3,6 +3,7 @@ mod assets;
 mod auth;
 mod desk;
 mod execution;
+mod feeds;
 mod guard;
 mod jobs;
 mod market;
@@ -88,6 +89,20 @@ fn configured_router(
         .nest("/desk", desk::routes())
         .route("/execution", get(execution::list).post(execution::replay))
         .route("/software", get(update::status).post(update::perform))
+        .route(
+            "/market-sources",
+            get(feeds::read)
+                .put(feeds::save)
+                .layer(DefaultBodyLimit::max(64 * 1024)),
+        )
+        .route(
+            "/market-sources/test",
+            post(feeds::test).layer(DefaultBodyLimit::max(8192)),
+        )
+        .route(
+            "/market-sources/group",
+            post(feeds::group).layer(DefaultBodyLimit::max(2048)),
+        )
         .route("/software/backups", get(update::backups::list))
         .route("/software/backups/{id}", post(update::backups::download))
         .route(
@@ -153,3 +168,5 @@ fn configured_router(
 }
 
 pub use system::serve;
+#[cfg(target_os = "linux")]
+pub use update::deploy::Deploy;

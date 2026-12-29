@@ -89,7 +89,7 @@
     const fixed=!descriptions.has(source.value)||!["public","sample"].includes(source.value);
     platform.parentElement.hidden=fixed;
     group.draw(platform.value,source.value==="public");
-    switcher.disabled=!source.value||source.value===QuantDesk.selected()&&(fixed||platform.value===QuantDesk.preferred()&&group.value().join()===QuantDesk.group().join());
+    switcher.disabled=!source.value||source.value===QuantDesk.selected()&&(fixed||platform.value===QuantDesk.preferred()&&JSON.stringify(group.value())===JSON.stringify(QuantDesk.group()));
     info.textContent=descriptions.get(source.value)||"该归档在此工作区不可用。";
   }
   source.onchange=platform.onchange=group.box.onchange=describe;

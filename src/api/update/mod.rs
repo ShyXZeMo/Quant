@@ -1,6 +1,8 @@
 //! Portable updates remain local-only. A managed site can opt into a
 //! narrowly scoped handoff to its own deployment supervisor.
 pub(super) mod backups;
+#[cfg(target_os = "linux")]
+pub mod deploy;
 mod install;
 mod managed;
 mod manifest;

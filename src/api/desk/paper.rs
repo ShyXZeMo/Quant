@@ -167,7 +167,7 @@ async fn reports(db: &Store, a: &Access, selected: Option<&str>) -> Result<Vec<V
         let current =
             run.profile["id"].as_str().and_then(|id| library.find(id)) == Some(&run.profile);
         options.push(json!({"id":id,"name":run.profile["name"],"profile_id":run.profile["id"],"exchange":run.exchange,
-            "aggregate_exchanges":run.aggregate_exchanges,
+            "data_sources":run.data_sources,"resolved_sources":run.source_summary(),"aggregate_exchanges":run.aggregate_exchanges,
             "symbol":run.symbol,"start":run.start,"end":run.end,"source":run.source,"sample_seconds":run.sample_seconds,"runtime":run.runtime,"playback":run.playback,
             "research_settings":run.research_settings,"revision":run.revision,"matches_current":current}));
     }

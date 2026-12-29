@@ -222,8 +222,12 @@ impl Session {
             .await?;
         Ok(orders)
     }
+    pub(crate) fn set_signals(&mut self, rows: Vec<Bar>) {
+        self.job.data.signal_bars = rows.into();
+    }
     pub async fn advance(&mut self, bar: Bar, fills: Vec<ExternalFill>) -> Result<Vec<Order>> {
-        self.advance_on(bar, bar, fills).await
+        self.advance_on(bar, self.job.data.signal(bar)?, fills)
+            .await
     }
     pub async fn advance_on(
         &mut self,

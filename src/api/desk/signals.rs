@@ -26,6 +26,8 @@ pub(super) struct Input {
     exchange: Option<String>,
     #[serde(default)]
     aggregate_exchanges: Option<crate::exchange::venue::MarketGroup>,
+    /// 独立信号价格、成交量、持仓量。custom.exchanges 只包含选中的交易所。不能与旧版附加列表并用。
+    data_sources: Option<crate::market::sources::DataSources>,
     symbol: String,
     profile: Value,
     #[serde(default)]
@@ -49,8 +51,10 @@ pub(super) async fn signals(
     };
     validate_range(&q)?;
     if calibration::selected(&q.profile) {
-        if !crate::workbench::profile::interest_markets(&q.profile, q.aggregate_exchanges)?
-            .is_empty()
+        if q.data_sources.is_some()
+            || crate::workbench::profile::data_sources(&q.profile)?.is_some()
+            || !crate::workbench::profile::interest_markets(&q.profile, q.aggregate_exchanges)?
+                .is_empty()
         {
             return Err(anyhow::anyhow!("已绑定的模型使用原始信号行情").into());
         }
@@ -126,11 +130,12 @@ async fn compute(tape: Source, q: Input, preview: bool) -> Result<Value> {
         (until - from) / step <= 300_000,
         "信号历史过长，请缩小图表范围"
     );
+    let (data_sources, aggregate_exchanges) =
+        crate::workbench::profile::selection(&q.profile, q.data_sources, q.aggregate_exchanges)?;
     let data = Research {
-        aggregate_exchanges: crate::workbench::profile::interest_markets(
-            &q.profile,
-            q.aggregate_exchanges,
-        )?,
+        market_sources: None,
+        data_sources,
+        aggregate_exchanges,
         exchange: tape.venue(q.exchange.as_deref())?,
         from,
         until,

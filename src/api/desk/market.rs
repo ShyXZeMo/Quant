@@ -181,7 +181,7 @@ pub(super) async fn candles(
                 rows,
             )
         } else {
-            let inst = q.instrument(&tape).await?;
+            let inst = tape.chart_instrument(&venue, symbol).await?;
             let rows = tape.bars(&inst, base, step, start, to).await?;
             (
                 inst.symbol,
@@ -220,7 +220,8 @@ pub(super) async fn live(
     }
     let unit = q.interval.as_deref().unwrap_or("5m").to_owned();
     let step = interval(&unit)?;
-    let inst = q.instrument(&tape).await?;
+    let venue = tape.venue(q.exchange.as_deref())?;
+    let inst = tape.chart_instrument(&venue, q.symbol(&tape)).await?;
     let rx = crate::workbench::live::subscribe(inst.clone(), step, matches!(tape, Source::Sample))?;
     let base = json!({"symbol":inst.symbol,"exchange":inst.exchange,"source":tape.key(),"interval":unit,"step":step});
     let events = stream::unfold((rx, true, base), move |(mut rx, first, base)| async move {

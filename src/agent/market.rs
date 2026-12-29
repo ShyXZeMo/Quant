@@ -57,6 +57,11 @@ pub(super) struct Candles {
 }
 
 pub(super) async fn candles(ctx: &Context<'_>, q: Candles) -> Result<Value> {
+    let routes = crate::workbench::feeds::Plan::chart(ctx.db).await?;
+    routes.scope(candles_scoped(ctx, q)).await
+}
+
+async fn candles_scoped(ctx: &Context<'_>, q: Candles) -> Result<Value> {
     let tape = Source::open(ctx.db, ctx.access(), &q.source)?;
     let exchange = tape.venue(q.exchange.as_deref())?;
     let count = q.count.unwrap_or(50);
@@ -95,7 +100,7 @@ pub(super) async fn candles(ctx: &Context<'_>, q: Candles) -> Result<Value> {
     {
         (rows, "binance-daily")
     } else {
-        let instrument = tape.instrument(&exchange, &q.symbol).await?;
+        let instrument = tape.chart_instrument(&exchange, &q.symbol).await?;
         (
             tape.bars(&instrument, step, step, start, end).await?,
             q.source.as_str(),

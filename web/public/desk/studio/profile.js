@@ -257,6 +257,12 @@ $("performance-panel").addEventListener("input",e=>{
   }else $("performance-source").value="custom";
   state.performanceForm.edited=true;
 });
+function withInputSources(row){
+  if(strategyInterest.box.hidden)return row;
+  delete row.aggregate_exchanges;
+  delete row.data_sources;
+  return Object.assign(row,strategyInterest.params());
+}
 function readDraft() {
   if(QuantCalibration.is(state.draft))return QuantCalibration.read();
   if(state.draft?.rules)return readFactorDraft();
@@ -288,7 +294,7 @@ function readDraft() {
     for(const {key} of executionFilterFields)delete limits[key];
     Object.assign(limits,readMarketFilters());
     if(Object.keys(limits).length)row.market_filters=limits;else delete row.market_filters;
-    return StrategyComponents.apply(state.performanceForm?applyProfileSettings(row):row);
+    return StrategyComponents.apply(withInputSources(state.performanceForm?applyProfileSettings(row):row));
   }
   const row={score_only:true,score_timing:"intrabar",direction_score:readDirectionScore(),regime_score:readRegimeScore(),score_directions:readScoreDirections()};
   const indicators=profileIndicatorSubset(row);
@@ -335,7 +341,7 @@ function readDraft() {
       if(direction==="both")delete payload.trade_direction;else payload.trade_direction=direction;
     }
   }
-  return StrategyComponents.apply(state.performanceForm?applyProfileSettings(payload):payload);
+  return StrategyComponents.apply(withInputSources(state.performanceForm?applyProfileSettings(payload):payload));
 }
 function profileIssue(draft){
   if(state.sizing&&activeSizing().family==="score"&&activeSizing().key==="fixed"&&!(draft.custom_position?.fixed_notional_usdt>0))

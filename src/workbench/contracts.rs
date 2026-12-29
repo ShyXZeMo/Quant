@@ -17,6 +17,15 @@ pub async fn instrument(venue: Venue, symbol: &str) -> Result<Instrument> {
 }
 
 async fn details(venue: Venue, symbol: &str) -> Result<Value> {
+    Box::pin(super::feeds::contract(
+        venue,
+        symbol,
+        Box::pin(native_details(venue, symbol)),
+    ))
+    .await
+}
+
+async fn native_details(venue: Venue, symbol: &str) -> Result<Value> {
     let name = venue.contract(symbol)?;
     let url = match venue {
         Venue::Gate => return quotes::gate_contract(symbol).await,
@@ -49,7 +58,7 @@ fn contract<'a>(venue: Venue, symbol: &str, data: &'a Value) -> Result<&'a Value
         .context("未找到该平台的 USDT 永续合约")
 }
 
-fn decode(venue: Venue, symbol: &str, data: &Value) -> Result<Instrument> {
+pub(super) fn decode(venue: Venue, symbol: &str, data: &Value) -> Result<Instrument> {
     let r = contract(venue, symbol, data)?;
     let (tick_size, lot_size, contract_size) = match venue {
         Venue::Gate => return quotes::instrument(data),

@@ -4,6 +4,12 @@
 
 [下载稳定版](https://github.com/ShyXZeMo/Quant/releases/latest) · [工作台](docs/workbench.md) · [安装与备份](docs/operations.md) · [软件更新](docs/updates.md) · [MCP 服务](docs/mcp-setup.md)
 
+## 0.5.0 · 独立行情来源与通用站点部署
+
+- 在[策略数据输入](docs/workbench.md#跟随行情与聚合持仓量)分开配置价格、成交量和持仓量。可独立多选，成交和资金风险留在账户市场。QXS、工作台和 MCP 共用 `data_sources`。
+- 在[行情接口](docs/market-sources.md)测试和排序同所公开来源。支持合约 K 线、持仓量、合约规格、币安收盘推送和持仓量快照。
+- Linux 发行版内置 [`quantxzemo deploy`](docs/deployment.md)。支持任意规范的 HTTPS 站点、可变监听端口、签名升级、备份校验和程序回退。
+
 ## 0.4.8 · 精简升级备份、策略行情与启动复核
 
 - 在「策略配置 → 数据输入」保存[持仓量来源](docs/workbench.md#跟随行情与聚合持仓量)。新建策略默认跟随主行情，可按策略选择附加交易所。启动和重新运行直接沿用，已有任务保留原快照。
@@ -202,7 +208,7 @@ cargo run --locked -- --data ./local/data web
 
 - 在 Windows 的开发环境运行 `powershell -File tools/build-windows.ps1`，或在 Linux 运行 `sh tools/build-linux.sh`。
 - 已构建时可执行 `python tools/notices.py` 和 `python tools/package.py windows` 或 `python tools/package.py linux`。运行 `python tools/package.py source` 可单独打包源码。打包工具只拷贝发布清单的资源。
-- 验证解压后的安装包可用 `python tools/smoke.py dist/QuantXZeMo-Windows-x64-v0.4.8`，Linux 换成对应目录。
+- 验证解压后的安装包可用 `python tools/smoke.py dist/QuantXZeMo-Windows-x64-v0.5.0`，Linux 换成对应目录。
 - [代码分层与扩展](docs/architecture.md) 说明从哪里添加函数、行情或新执行能力。依赖信息和随附声明见 `THIRD_PARTY_NOTICES.txt`。
 
 ### 兼容范围

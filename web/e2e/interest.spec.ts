@@ -176,6 +176,9 @@ for (const symbol of ['BTC_USDT', 'ETH_USDT']) {
     expect((await reply.json()).result.signal_source).toBe('account')
     await expect(page.locator('#batch-signal')).toHaveValue('account')
     await expect(page.locator('#batch-profile')).toHaveValue('direct')
+    await expect(page.locator('.batch-signal-market').first()).toContainText(
+      '信号价格 Gate · 成交量 Gate · 持仓量 Gate · 成交 Gate',
+    )
     const market = page.locator('#batch-signal')
     const review = () => page.waitForResponse((r) => r.url().endsWith('/api/desk/runner/preview'))
     const gate = review()
@@ -186,9 +189,9 @@ for (const symbol of ['BTC_USDT', 'ETH_USDT']) {
     await page.locator('[data-strategy-step="1"]').click()
     const group = page.locator('#strategy-aggregate')
     await group.locator('summary').click()
-    await expect(group.locator('[value="gate"]')).toBeEnabled()
-    await group.locator('[value="binance"]').click()
-    await expect(group.locator('summary')).toHaveText('持仓量 · 主行情 + 币安')
+    await expect(group.locator('[data-channel="open_interest"] [value="gate"]')).toBeEnabled()
+    await group.locator('[data-channel="open_interest"] [value="binance"]').click()
+    await expect(group.locator('summary')).toContainText('持仓量 币安')
     await page.locator('[data-strategy-step="5"]').click()
     await page.locator('#save-profile').click()
     await expect(page.locator('#profile-message')).toContainText('已保存')
@@ -196,14 +199,16 @@ for (const symbol of ['BTC_USDT', 'ETH_USDT']) {
     await page.goto(base + '/#strategies/DAILY')
     await expect(page.locator('#p-id')).toHaveValue('DAILY')
     await page.locator('[data-strategy-step="1"]').click()
-    await expect(group.locator('summary')).toHaveText('持仓量 · 主行情 + 币安')
+    await expect(group.locator('summary')).toContainText('持仓量 币安')
     await page.locator('[data-strategy-step="5"]').click()
     const combined = review()
     await page.locator('#activate-profile').click()
     const combinedReply = await combined
     expect(combinedReply.request().postDataJSON().aggregate_exchanges).toBeUndefined()
-    expect((await combinedReply.json()).result.aggregate_exchanges).toEqual(['binance'])
-    await expect(page.locator('.batch-signal-market').first()).toContainText('持仓量 Gate + 币安')
+    const config = (await combinedReply.json()).result
+    expect(config.data_sources).toEqual({ open_interest: { mode: 'custom', exchanges: ['binance'] } })
+    expect(config.aggregate_exchanges).toEqual([])
+    await expect(page.locator('.batch-signal-market').first()).toContainText('持仓量 币安 · 成交 Gate')
     if (minute) {
       await page.setViewportSize({ width: 370, height: 780 })
       await fits(page)
@@ -213,7 +218,9 @@ for (const symbol of ['BTC_USDT', 'ETH_USDT']) {
     const original = await binance
     expect(original.request().postDataJSON().aggregate_exchanges).toBeUndefined()
     expect((await original.json()).result.signal_exchange).toBe('binance')
-    await expect(page.locator('.batch-signal-market').first()).toContainText('信号 · 币安 · 成交 Gate')
+    await expect(page.locator('.batch-signal-market').first()).toContainText(
+      '信号价格 币安 · 成交量 币安 · 持仓量 币安 · 成交 Gate',
+    )
     // The saved-strategy hash is consumed once on entry. Close the preview
     // as a user would, without racing a second reload against that redirect.
     await page.locator('#batch-close').click()
@@ -225,9 +232,9 @@ for (const symbol of ['BTC_USDT', 'ETH_USDT']) {
       await page.locator('#qx-source').selectOption('public')
       const picker = page.locator('#qx-source-aggregate')
       await picker.locator('summary').click()
-      await expect(picker.locator('[value="gate"]')).toBeDisabled()
-      await picker.locator('[value="bitget"]').click()
-      await expect(picker.locator('summary')).toContainText('Gate + Bitget')
+      await expect(picker.locator('[data-channel="open_interest"] [value="gate"]')).toBeEnabled()
+      await picker.locator('[data-channel="open_interest"] [value="bitget"]').click()
+      await expect(picker.locator('summary')).toContainText('持仓量 Bitget')
       await fits(page)
       await page.locator('#qx-source-confirm').click()
       await expect(page.locator('#qx-source-name')).toHaveText('公开行情')
@@ -249,27 +256,49 @@ for (const symbol of ['BTC_USDT', 'ETH_USDT']) {
     await expect(page.locator('#bt-signal [value="sample"]')).toHaveCount(0)
     await page.locator('#bt-more').click()
     const backtestGroup = page.locator('#bt-aggregate')
-    await expect(backtestGroup.locator('summary')).toContainText('Gate + 币安')
+    await expect(backtestGroup.locator('summary')).toContainText('持仓量 币安')
     await backtestGroup.locator('summary').click()
-    await expect(backtestGroup.locator('[value="gate"]')).toBeDisabled()
+    await expect(backtestGroup.locator('[data-channel="open_interest"] [value="gate"]')).toBeEnabled()
     const venue = 'okx'
     const sent = page.waitForRequest(
       (r) =>
-        r.url().endsWith('/api/desk/backtest') && r.postDataJSON().aggregate_exchanges?.includes(venue),
+        r.url().endsWith('/api/desk/backtest') &&
+        r.postDataJSON().data_sources?.open_interest?.exchanges?.includes(venue),
     )
-    await backtestGroup.locator('[value="' + venue + '"]').click()
+    await backtestGroup.locator('[data-channel="open_interest"] [value="' + venue + '"]').click()
     expect((await sent).postDataJSON()).toMatchObject({
       exchange: 'gate',
-      aggregate_exchanges: ['okx', 'binance'],
+      data_sources: { open_interest: { mode: 'custom', exchanges: ['okx', 'binance'] } },
     })
     await expect(page.locator('#bt-signal')).toHaveValue('gate')
-    await backtestGroup.locator('[value="okx"]').click()
+    await backtestGroup.locator('[data-channel="open_interest"] [value="okx"]').click()
     const single = page.waitForRequest(
       (r) =>
-        r.url().endsWith('/api/desk/backtest') && r.postDataJSON().aggregate_exchanges?.length === 0,
+        r.url().endsWith('/api/desk/backtest') && JSON.stringify(r.postDataJSON().data_sources) === '{}',
     )
-    await backtestGroup.locator('[value="binance"]').click()
-    expect((await single).postDataJSON().aggregate_exchanges).toEqual([])
+    await backtestGroup.locator('[data-channel="open_interest"] [value="binance"]').click()
+    expect((await single).postDataJSON().data_sources).toEqual({})
+    const price = backtestGroup.locator('[data-channel="price"]')
+    const volume = backtestGroup.locator('[data-channel="volume"]')
+    await price.locator('[value="bitget"]').click()
+    await price.locator('[value="okx"]').click()
+    await volume.locator('[value="binance"]').click()
+    const separate = page.waitForRequest(
+      (r) =>
+        r.url().endsWith('/api/desk/backtest') &&
+        r.postDataJSON().data_sources?.volume?.exchanges?.includes('gate'),
+    )
+    await volume.locator('[value="gate"]').click()
+    expect((await separate).postDataJSON()).toMatchObject({
+      exchange: 'gate',
+      data_sources: {
+        price: { mode: 'custom', exchanges: ['bitget', 'okx'] },
+        volume: { mode: 'custom', exchanges: ['gate', 'binance'] },
+      },
+      runtime: { evaluation: 'close', matching: 'bars' },
+    })
+    await expect(price.locator('[value="gate"]')).toHaveAttribute('aria-pressed', 'false')
+    await expect(backtestGroup.locator('summary')).toContainText('持仓量 Bitget + OKX')
     await fits(page)
     expect(errors).toEqual([])
   })

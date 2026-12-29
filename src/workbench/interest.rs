@@ -1,6 +1,6 @@
 //! Public open interest has its own UTC observation clock. It is snapshotted
 //! with each job. Backtesting and resuming the snapshot require no network.
-mod venues;
+pub(super) mod venues;
 use super::{
     history::cache::{Cache, interest},
     quotes,
@@ -112,7 +112,7 @@ pub(crate) fn supported(public: bool, lib: &Library) -> Result<()> {
 
 /// Exact inner join on UTC seconds. A missing contributor suppresses that
 /// timestamp for the entire group. Never add different clocks by row index.
-fn combine(sum: &mut Vec<OpenInterest>, leg: &[OpenInterest]) -> Result<()> {
+pub(super) fn combine(sum: &mut Vec<OpenInterest>, leg: &[OpenInterest]) -> Result<()> {
     let mut leg = leg.iter().peekable();
     sum.retain_mut(|total| {
         while leg.next_if(|p| p.ts < total.ts).is_some() {}
@@ -126,22 +126,15 @@ fn combine(sum: &mut Vec<OpenInterest>, leg: &[OpenInterest]) -> Result<()> {
     OpenInterest::validate(sum)
 }
 
-fn markets(primary: Venue, extra: &MarketGroup) -> MarketGroup {
-    let mut group = extra.clone();
-    group.insert(primary);
-    group
-}
-
 /// Calendar discovery only. Leave one bucket of margin on moving windows
 /// so the first observation survives a close while the job is queued.
 pub(super) async fn earliest(
-    primary: Venue,
-    extra: &MarketGroup,
+    selected: &MarketGroup,
     symbol: &str,
     now: i64,
 ) -> Result<(Venue, i64)> {
-    let mut first = (primary, 0);
-    for venue in markets(primary, extra) {
+    let mut first = (*selected.first().context("未选择持仓量交易所")?, 0);
+    for &venue in selected {
         let at = match venue {
             Venue::Binance => interest::first(&venue.contract(symbol)?)
                 .await?
@@ -165,7 +158,7 @@ pub(super) async fn earliest(
 
 async fn read(
     inst: &Instrument,
-    extra: &MarketGroup,
+    group: &MarketGroup,
     lo: i64,
     hi: i64,
     cache: Option<&Cache>,
@@ -178,10 +171,12 @@ async fn read(
         lo >= 0 && hi <= now && hi - lo <= STEP * 1_100_000 && lo % STEP == 0 && hi % STEP == 0,
         "持仓量查询区间无效或过长"
     );
-    let group = markets(inst.exchange.parse()?, extra);
+    ensure!(!group.is_empty(), "未选择持仓量交易所");
     // Check the shortest windows before requesting any larger history.
-    for &venue in &group {
-        if let Some(first) = venues::rolling_limit(venue, now) {
+    for &venue in group {
+        if let Some(first) = venues::rolling_limit(venue, now)
+            && !super::feeds::configured(venue, &inst.symbol, true)
+        {
             ensure!(
                 lo >= first,
                 "{} 的 5 分钟持仓量从 {} 起可用，未覆盖含预热的起点 {}。请缩短区间或提供离线快照",
@@ -192,18 +187,9 @@ async fn read(
         }
     }
     // Fetch independently but consume in the canonical order on every run.
-    let mut legs = stream::iter(group)
-        .map(|venue| async move {
-            let rows = match venue {
-                Venue::Binance => venues::binance(&inst.symbol, lo, hi, now, cache).await,
-                Venue::Gate => venues::gate(inst, lo, hi, now).await,
-                Venue::Okx => venues::okx(&inst.symbol, lo, hi).await,
-                Venue::Bitget => venues::bitget(&inst.symbol, lo, hi).await,
-            }
-            .with_context(|| format!("读取 {} {} 合约持仓量", venue.id(), inst.symbol))?;
-            validate_public(venue, &rows, lo, hi, now)?;
-            Ok::<_, anyhow::Error>(rows)
-        })
+    let gate_size = (inst.exchange == Venue::Gate.id()).then_some(inst.contract_size);
+    let mut legs = stream::iter(group.clone())
+        .map(|venue| leg(venue, &inst.symbol, lo, hi, now, gate_size, cache))
         .buffered(4);
     let mut sum = legs.try_next().await?.context("缺少行情来源")?;
     while let Some(rows) = legs.try_next().await? {
@@ -212,11 +198,40 @@ async fn read(
     Ok(sum)
 }
 
+pub(super) async fn leg(
+    venue: Venue,
+    symbol: &str,
+    lo: i64,
+    hi: i64,
+    now: i64,
+    gate_size: Option<f64>,
+    cache: Option<&Cache>,
+) -> Result<Vec<OpenInterest>> {
+    let native = Box::pin(async {
+        match venue {
+            Venue::Binance => venues::binance(symbol, lo, hi, now, cache).await,
+            Venue::Gate => venues::gate(symbol, gate_size, lo, hi, now).await,
+            Venue::Okx => venues::okx(symbol, lo, hi).await,
+            Venue::Bitget => venues::bitget(symbol, lo, hi).await,
+        }
+    });
+    // Binance chooses its verified day archives first. Only the unavailable
+    // dates and today's REST data enter the alternate source chain.
+    let rows = if venue == Venue::Binance {
+        native.await
+    } else {
+        Box::pin(super::feeds::interest(venue, symbol, lo, hi, native)).await
+    }
+    .with_context(|| format!("读取 {} {symbol} 合约持仓量", venue.id()))?;
+    validate_public(venue, &rows, lo, hi, now)?;
+    Ok(rows)
+}
+
 pub(crate) async fn collect(
     source: &Source,
     inst: &Instrument,
     lib: &Library,
-    extra: &MarketGroup,
+    group: &MarketGroup,
     start: i64,
     end: i64,
     cache: Option<&Cache>,
@@ -227,7 +242,7 @@ pub(crate) async fn collect(
     supported(matches!(source, Source::Public), lib)?;
     let lo = (start.div_euclid(STEP) + 1) * STEP - i64::from(delay);
     let hi = end.div_euclid(STEP) * STEP;
-    let rows = read(inst, extra, lo, hi, cache).await?;
+    let rows = read(inst, group, lo, hi, cache).await?;
     ensure!(!rows.is_empty(), "行情区间没有已发布的持仓量");
     Ok(rows)
 }
@@ -252,14 +267,13 @@ pub(super) async fn next(
     if hi <= start {
         return Ok(vec![]);
     }
-    let mut rows = read(
-        inst,
+    let resolved = crate::market::sources::Resolved::from_input(
+        job.data.data_sources.as_ref(),
+        job.instrument.exchange.parse()?,
+        inst.exchange.parse()?,
         &job.data.aggregate_exchanges,
-        previous.ts + STEP,
-        hi,
-        cache,
-    )
-    .await?;
+    )?;
+    let mut rows = read(inst, &resolved.open_interest, previous.ts + STEP, hi, cache).await?;
     for row in &mut rows {
         if row.ts <= start {
             row.visible_at = Some(row.visible().max(start + 1))
@@ -342,7 +356,7 @@ mod tests {
             let mut group = MarketGroup::new();
             for venue in [Venue::Gate, Venue::Bitget, Venue::Okx, Venue::Binance] {
                 let inst = Source::Public.instrument(venue.id(), symbol).await?;
-                let rows = read(&inst, &MarketGroup::new(), lo, end, None).await?;
+                let rows = read(&inst, &MarketGroup::from([venue]), lo, end, None).await?;
                 assert_eq!(rows.len(), 3);
                 for (s, row) in sum.iter_mut().zip(&rows) {
                     assert!(row.value > 0.);

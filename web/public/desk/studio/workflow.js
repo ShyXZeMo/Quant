@@ -104,8 +104,13 @@ function workDiff(before,after,expand=false){
   };
   function walk(a,b,path,field){
     if(a===b)return;
+    if(field==="data_sources"){
+      const label=value=>QuantExecution.describe({data_sources:value},"账户",!!(a?.open_interest||b?.open_interest));
+      if(label(a)!==label(b))rows.push(["行情来源",label(a),label(b)]);
+      return;
+    }
     if(field==="aggregate_exchanges"){
-      const label=value=>["主行情",...(value||[]).map(QuantDesk.platform)].join(" + ");
+      const label=value=>value?.length?"旧版含原信号市场、"+value.map(QuantDesk.platform).join("、"):"跟随价格";
       if(label(a)!==label(b))rows.push(["持仓量",label(a),label(b)]);
       return;
     }

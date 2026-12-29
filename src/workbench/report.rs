@@ -358,6 +358,12 @@ impl Projection {
                 run.exchange, source, run.sample_seconds
             )]
         };
+        if run.custom_bars()
+            && let Ok(group) = run.selected()
+        {
+            use crate::market::sources::Resolved;
+            notes.push(format!("信号价格取 {} 同期 OHLC 的等权均值，成交量按基础币合计 {}。成交与风控使用 {} 合约。",Resolved::label(&group.price),Resolved::label(&group.volume),run.exchange));
+        }
         if let Some(playback) = &run.playback {
             notes[0] = format!("{} · {}", run.exchange, playback.description());
         }
@@ -398,6 +404,16 @@ impl Projection {
             }
         }
         if matches!(run.source.as_str(), "sample" | "public") {
+            if let Some(sources) = &run.market_sources {
+                if let Some(observed) = sources.used_interest(&job.data.version) {
+                    notes.push(format!("本次持仓量实际使用过的外部来源为 {observed}。"));
+                }
+                notes.push(format!(
+                    "已配置同交易所行情接口 {}。配置标识 {}。",
+                    sources.label(),
+                    sources.key().chars().take(12).collect::<String>()
+                ));
+            }
             if self.interest.points > 0 {
                 notes.push(format!("持仓量来自 {}，共 {} 个 5 分钟观测。按单边基础币数量汇总，未模拟历史发布延迟。", run.market_label(), self.interest.points));
                 if let Some(first) = self.interest.first_gap {

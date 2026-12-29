@@ -56,13 +56,17 @@ impl Trader {
         ))
     }
 
-    pub(crate) async fn into_stream(self, job: Job, until: i64) -> Result<PaperStream> {
+    pub(crate) async fn into_stream(self, mut job: Job, until: i64) -> Result<PaperStream> {
         ensure!(
             self.key.environment == "paper"
                 && job.data.references.is_empty()
                 && job.data.events.is_empty(),
             "跟随行情仅支持单一交易合约的本地模拟"
         );
+        let root = self
+            .store
+            .archive_root(&self.key.workspace, job.data.archive.as_deref())?;
+        job.load_signals(&root)?;
         let plan = job.compile()?;
         let last = self.ledger.previous().await?.and_then(|p| p.state.last);
         if last.is_none_or(|b| b.ts <= until) {
@@ -73,7 +77,10 @@ impl Trader {
             image.scope == self.scope(&job)? && image.paused_at.is_none(),
             "模拟配置有变更或需要先核对账本"
         );
-        if !job.data.cross.is_empty() || !job.data.open_interest.is_empty() {
+        if !job.data.cross.is_empty()
+            || !job.data.open_interest.is_empty()
+            || job.data.data_sources.is_some()
+        {
             ensure!(
                 image.events == Publications::default().through(&job, until)?,
                 "模拟账本的联动行情与回测快照不一致"
@@ -132,6 +139,9 @@ impl PaperStream {
     }
     pub(crate) fn append_interest(&mut self, rows: Vec<crate::market::OpenInterest>) -> Result<()> {
         crate::market::OpenInterest::append(&mut self.job.data.open_interest, rows)
+    }
+    pub(crate) fn set_signals(&mut self, rows: Vec<Bar>) {
+        self.job.data.signal_bars = rows.into();
     }
     pub(crate) fn set_cross(&mut self, rows: Vec<crate::market::CrossClose>) {
         self.job.data.cross = rows;

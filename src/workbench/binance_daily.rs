@@ -27,7 +27,7 @@ static DOWNLOADS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
 // Historical simulation assumptions for linear USDT contracts, recorded
 // in every snapshot. Never infer live order filters from candle precision.
-fn instrument(symbol: &str) -> Option<Instrument> {
+pub(super) fn instrument(symbol: &str) -> Option<Instrument> {
     let tick_size = match symbol {
         "BTC_USDT" => 0.1,
         "ETH_USDT" => 0.01,
@@ -112,6 +112,7 @@ impl Research {
     pub(crate) fn select_daily_history(&mut self, now: i64) -> Result<()> {
         if self.source != "public"
             || self.exchange != "binance"
+            || self.data_sources.is_some()
             || !self.aggregate_exchanges.is_empty()
             || self.signal_version.is_some()
             || instrument(&self.symbol).is_none()
@@ -129,6 +130,7 @@ impl Research {
             && complete_days(self.until, plan.library.uses_open_interest(), now)
         {
             self.source = SOURCE.into();
+            self.market_sources = None;
         }
         Ok(())
     }
@@ -147,6 +149,7 @@ impl Research {
         ensure!(
             self.binance_daily()
                 && self.exchange == "binance"
+                && self.data_sources.is_none()
                 && self.aggregate_exchanges.is_empty()
                 && matches!(step, 60 | 300)
                 && !self.requires_prints()
@@ -259,6 +262,8 @@ impl Research {
             simulation,
             basis,
             data: Dataset {
+                signal_bars: Default::default(),
+                data_sources: None,
                 aggregate_exchanges: Default::default(),
                 open_interest,
                 ordered: None,

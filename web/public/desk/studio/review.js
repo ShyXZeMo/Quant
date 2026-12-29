@@ -195,6 +195,7 @@ function formControls(){
   if(state.draft?.rules){updateCatalogControls();factorControls();StrategyComponents.sync();return;}
   const base=state.draft?.id==="baseline"&&!state.isNew, selected=!!state.draft, busy=state.profileBusy;
   const demo=editingDemo(),locked=!selected||base||demo||!!busy||state.readOnly;
+  strategyInterest.draw("strategy",selected&&!base&&!demo&&!StrategyComponents.precise(),undefined,QuantExecution.needsInterest(decisionEdit||state.draft),locked);
   const legacyStop=state.draft?.custom_position?.signal_stop_ticks;
   const needsPosition=selected&&!positionFor(state.draft),legacyPosition=keepLegacyPosition();
   const band=isBandProfile(state.draft),editable=selected&&!base&&!demo&&!band;

@@ -149,6 +149,8 @@ impl Trader {
         let root = self
             .store
             .archive_root(&self.key.workspace, job.data.archive.as_deref())?;
+        let loaded = job.with_signals(&root)?;
+        let job = loaded.as_ref();
         let (total, bars) = backtest::source(job, &root)?;
         let mut digest = TapeHash::default();
         let mut events = Publications::default();

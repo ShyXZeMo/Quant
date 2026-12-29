@@ -247,7 +247,7 @@ pub(crate) fn preview(job: &Job, plan: &Plan) -> anyhow::Result<serde_json::Valu
         if let Some(clock) = engine.adaptive.as_mut() {
             flow = Some(clock.decide(job, bar, None, [true; 2], false)?);
         }
-        (state, ready) = engine.observe(job, plan, bar, job.simulation.capital);
+        (state, ready) = engine.observe(job, plan, job.data.signal(bar)?, job.simulation.capital);
     }
     let bar = *job
         .data

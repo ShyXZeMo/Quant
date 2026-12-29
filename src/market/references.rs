@@ -47,6 +47,8 @@ impl ReferenceClock {
 pub(crate) struct Publications {
     interest: usize,
     oi_digest: Sha256,
+    signals: usize,
+    signal_digest: Sha256,
     events: usize,
     cross: usize,
     linked: Sha256,
@@ -83,6 +85,22 @@ impl Publications {
             self.oi_digest.update(serde_json::to_vec(row)?);
             self.oi_digest.update([0]);
             self.interest += 1;
+        }
+        if let Some(s) = &job.data.data_sources {
+            digest.update(b"inputs.v1:");
+            digest.update(serde_json::to_vec(s)?);
+            while let Some(bar) = job
+                .data
+                .signal_bars
+                .rows()
+                .get(self.signals)
+                .filter(|r| r.visible() <= now)
+            {
+                self.signal_digest.update(serde_json::to_vec(bar)?);
+                self.signal_digest.update([0]);
+                self.signals += 1;
+            }
+            digest.update(self.signal_digest.clone().finalize());
         }
         if self.interest > 0 {
             if !job.data.aggregate_exchanges.is_empty() {

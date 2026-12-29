@@ -506,6 +506,8 @@ mod tests {
         };
         for id in ["A3-1", "D2-1"] {
             let run = Research {
+                market_sources: None,
+                data_sources: None,
                 aggregate_exchanges: Default::default(),
                 profile: library.find(id).unwrap().clone(),
                 revision: Some(library.revision),

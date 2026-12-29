@@ -31,9 +31,11 @@ pub(super) struct Launch {
     /// 默认 account 跟随每个执行账户。也可选 gate、bitget、okx、binance 或逐笔数据源的 strategy。
     #[serde(default)]
     signal_source: crate::workbench::replay::SignalSource,
-    /// 省略时沿用策略的持仓量设置。[] 仅用主行情。指定交易所会与信号市场去重后合计持仓量，不改变成交账户。
+    /// 兼容旧版附加交易所列表。新配置使用 data_sources。
     #[serde(default)]
     aggregate_exchanges: Option<crate::exchange::venue::MarketGroup>,
+    /// 独立信号价格、成交量、持仓量。custom.exchanges 只包含选中的交易所。不能与旧版附加列表并用。
+    data_sources: Option<crate::market::sources::DataSources>,
     /// 基础 K 线。秒数不影响盘中成交推送频率。
     sample_seconds: u32,
     /// 旧客户端兼容字段。新任务使用 runtime.evaluation，两者不要同时传入。
@@ -140,6 +142,7 @@ async fn launch(ctx: &Context<'_>, q: Launch, environment: &str) -> Result<Reply
         evaluation_ms: q.evaluation_ms,
         source: q.source,
         signal_source: q.signal_source,
+        data_sources: q.data_sources.clone(),
         aggregate_exchanges: q.aggregate_exchanges,
     };
     let run = direct.clone().resolve(ctx.db, ctx.access()).await?;
@@ -186,7 +189,16 @@ async fn launch(ctx: &Context<'_>, q: Launch, environment: &str) -> Result<Reply
             } else {
                 String::new()
             };
-            if !variant.aggregate_exchanges.is_empty() {
+            if variant.data_sources.is_some() {
+                let s = variant.selected()?;
+                use crate::market::sources::Resolved;
+                signals.push_str(&format!(
+                    "，信号价格 {}，成交量 {}，持仓量来源 {}",
+                    Resolved::label(&s.price),
+                    Resolved::label(&s.volume),
+                    Resolved::label(&s.open_interest)
+                ));
+            } else if !variant.aggregate_exchanges.is_empty() {
                 signals.push_str(&format!("，持仓量聚合 {}", variant.market_label()));
             }
             lines.push(format!(

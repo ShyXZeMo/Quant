@@ -401,6 +401,7 @@ impl Cache {
             "图表补算缓存参数无效"
         );
         let key = fingerprint(&("research-v1", inst, step))?;
+        let key = crate::workbench::feeds::cache_key(key)?;
         let blocks = self.blocks(&key, inst, step, start, end).await?;
         let mut rows = Vec::new();
         for b in blocks.into_values() {
@@ -489,6 +490,11 @@ impl Cache {
             "无效分段行情范围"
         );
         let key = fingerprint(&(label, inst, step))?;
+        let key = if matches!(series, Series::Spot) {
+            key
+        } else {
+            crate::workbench::feeds::cache_key(key)?
+        };
         let mut blocks = self.blocks(&key, inst, step, start, end).await?;
         let fresh = if inst.exchange == "gate" {
             let spot = matches!(series, Series::Spot);

@@ -21,6 +21,7 @@ pub(super) struct Input {
     exchange: Option<String>,
     #[serde(default)]
     aggregate_exchanges: crate::exchange::venue::MarketGroup,
+    data_sources: Option<crate::market::sources::DataSources>,
     symbol: Option<String>,
     #[serde(default)]
     prime: bool,
@@ -37,17 +38,22 @@ pub(super) async fn calculate(
     headers: HeaderMap,
     Json(mut input): Json<Input>,
 ) -> Api<Json<Value>> {
-    if !input.open_interest.is_empty() && !input.aggregate_exchanges.is_empty() {
+    if !input.open_interest.is_empty()
+        && (!input.aggregate_exchanges.is_empty() || input.data_sources.is_some())
+    {
         return Err(anyhow::anyhow!("已传入持仓量快照，不能同时请求交易所聚合").into());
     }
     let lib = Library::compile(&input.indicator_library)?;
-    let public_until =
-        if lib.uses_open_interest() && !input.bars.is_empty() && input.open_interest.is_empty() {
-            let tape = super::market::source(&db, &a, &headers)?;
-            Some(input.load_interest(&tape, &lib).await?)
-        } else {
-            None
-        };
+    let public_until = if (lib.uses_open_interest()
+        || input.data_sources.as_ref().is_some_and(|s| s.custom_bars()))
+        && !input.bars.is_empty()
+        && input.open_interest.is_empty()
+    {
+        let tape = super::market::source(&db, &a, &headers)?;
+        Some(input.load_public(&tape, &lib).await?)
+    } else {
+        None
+    };
     Ok(Json(
         tokio::task::spawn_blocking(move || compute(input, lib, public_until))
             .await
@@ -56,7 +62,7 @@ pub(super) async fn calculate(
 }
 
 impl Input {
-    async fn load_interest(
+    async fn load_public(
         &mut self,
         source: &crate::workbench::tape::Source,
         lib: &Library,
@@ -67,6 +73,11 @@ impl Input {
             matches!(source, crate::workbench::tape::Source::Public),
             lib,
         )?;
+        let custom = self.data_sources.as_ref().is_some_and(|s| s.custom_bars());
+        ensure!(
+            !custom || matches!(source, crate::workbench::tape::Source::Public),
+            "自定义行情请使用公开合约"
+        );
         let symbol = self.symbol.as_deref().unwrap_or_default();
         let start = self.bars.first().unwrap().0;
         let end = self
@@ -82,7 +93,7 @@ impl Input {
                 && start >= 0
                 && end > start
                 && end - start <= 370 * 86400,
-            "持仓量图表范围无效，单次最多 370 天"
+            "图表范围无效，单次最多 370 天"
         );
         let inst = source.instrument(&exchange, symbol).await?;
         let history = lib.warmup() + lib.quota_history_secs().div_ceil(step as usize);
@@ -96,17 +107,41 @@ impl Input {
             from >= 0 && (start - from) / i64::from(step) + self.bars.len() as i64 <= 8192,
             "图表预热超过 8192 根，请缩短周期窗口或在回测中查看"
         );
-        self.open_interest = interest::collect(
-            source,
-            &inst,
-            lib,
+        let group = crate::market::sources::Resolved::from_input(
+            self.data_sources.as_ref(),
+            exchange.parse()?,
+            exchange.parse()?,
             &self.aggregate_exchanges,
-            from,
-            end,
-            None,
-        )
-        .await?;
-        if from < start {
+        )?;
+        let end = if custom {
+            end / i64::from(step) * i64::from(step)
+        } else {
+            end
+        };
+        self.open_interest =
+            interest::collect(source, &inst, lib, &group.open_interest, from, end, None).await?;
+        if custom {
+            let w = i64::from(step);
+            ensure!(
+                end > start
+                    && (end - from) / w <= 8192
+                    && self
+                        .bars
+                        .iter()
+                        .enumerate()
+                        .all(|(i, b)| b.0 == start + i as i64 * w),
+                "独立信号图表需要连续的完整收盘行情，最多 8192 根"
+            );
+            let rows = Box::pin(crate::workbench::inputs::load(
+                &group, symbol, step, from, end, None,
+            ))
+            .await?;
+            self.offset += ((start - from) / w) as usize;
+            self.bars = rows
+                .into_iter()
+                .map(|b| (b.ts - w, b.open, b.high, b.low, b.close, b.volume))
+                .collect();
+        } else if from < start {
             let history = source.bars(&inst, step, step, from, start).await?;
             self.offset += history.len();
             self.bars.splice(
