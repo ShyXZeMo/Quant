@@ -85,7 +85,9 @@ const QuantBasis = (()=>{
       const title=clock.evaluation==="close"?"采样收盘评估":clock.evaluation==="trade"?"每笔行情评估":"新成交最快每 "+QuantExecution.evaluation[clock.evaluation]+"评估";
       const mode=get("mode").value!=="paper"?"交易所回执":clock.matching==="trades"?"逐笔模拟成交":"K 线模拟成交";
       const timing=preview?.timing==="close"&&clock.evaluation!=="close"?"入场仍按策略收盘确认":"";
-      get("description").textContent=[market,p?.rules?.hedge?"双向共享预算":"",title,mode,timing].filter(Boolean).join(" · ");
+      const additional=QuantExecution.strategyMarkets(p).filter(v=>v!==region);
+      const interest=usesInterest()?"持仓量随主行情"+additional.map(v=>" + "+QuantDesk.platform(v)).join(""):"";
+      get("description").textContent=[market,interest,p?.rules?.hedge?"双向共享预算":"",title,mode,timing].filter(Boolean).join(" · ");
     }
     if(resume)get("description").textContent=row.symbol+" · "+QuantDesk.platform(row.exchange)+" · 沿用原任务参数";
     link();
@@ -93,7 +95,7 @@ const QuantBasis = (()=>{
   function link(){
     if(reports.value===""&&profile()){
       const oi=usesInterest(),step=oi?60:QuantDesk.archive()?.interval_secs||60;
-      const feed=oi?"公开行情 · 持仓量 "+QuantExecution.marketLabel(platform.value,QuantDesk.group()):QuantDesk.label();
+      const feed=oi?"公开行情 · 持仓量 "+QuantExecution.marketLabel(platform.value,QuantExecution.strategyMarkets(profile())):QuantDesk.label();
       get("description").textContent=feed+" · "+step+" 秒采样 · "+(state.profiles.revision?"策略库版本 v"+state.profiles.revision:"内置策略")+"。先生成回测，再为每户设置资金和杠杆。";
     }
     const params=new URLSearchParams({profile:selector.value,symbol:symbol.value,exchange:platform.value});
@@ -111,7 +113,7 @@ const QuantBasis = (()=>{
   function request(){
     const oi=usesInterest(),archive=oi?null:QuantDesk.archive();
     return {symbol:symbol.value,exchange:platform.value,strategy_id:selector.value,
-      ...(oi?{signal_source:platform.value,...QuantDesk.groupParams()}:{}),
+      ...(oi?{signal_source:platform.value}:{}),
       revision:state.profiles.revision,...period(Number(days.value),archive?.interval_secs||60,archive)};
   }
   async function recent(job){
@@ -120,17 +122,16 @@ const QuantBasis = (()=>{
     // The saved library may have changed since the account started. Always
     // replay its immutable profile and account overrides, never the active tab.
     const extra=job.aggregate_exchanges??job.result?.aggregate_exchanges??[];
-    return QuantDesk.read("backtest",{exchange,symbol,profile,research_settings,runtime,...QuantDesk.groupParams(extra),...period(1,sample_seconds)});
+    return QuantDesk.read("backtest",{exchange,symbol,profile,research_settings,runtime,aggregate_exchanges:extra,...period(1,sample_seconds)});
   }
   function direct(){
     const selected=execution.signal.value;
     return {strategy_id:selector.value,revision:state.profiles.revision,symbol:symbol.value,
       source:selected==="sample"?"sample":"public",signal_source:selected==="sample"?"account":selected,
-      ...execution.group.params(),sample_seconds:Number(execution.sample.value),runtime:execution.read()};
+      sample_seconds:Number(execution.sample.value),runtime:execution.read()};
   }
   selector.onchange=()=>{defaults();populate();};
   for(const id of ["signal","sample","evaluation","matching"])get(id).onchange=()=>onChange(true);
-  execution.group.box.onchange=()=>onChange(true);
   reports.onchange=()=>onChange();
   symbol.oninput=()=>{symbol.value=symbol.value.toUpperCase();link();};
   symbol.onchange=()=>{if(reports.value==="direct")onChange();};

@@ -863,7 +863,7 @@ const draftSizingRead={key:null,flight:null};
 function syncDraftSizing(){
   const button=$("draft-sizing-request");
   const visible=state.draft&&!state.draft.rules&&!modulesOn()&&location.hash==="#strategies"&&strategyStep===4&&!$("draft-sizing-panel").hidden;
-  const body=visible?{exchange:QuantDesk.venue(),symbol:$("paper-symbol").value,profile:readDraft(),...QuantDesk.groupParams()}:null;
+  const body=visible?{exchange:QuantDesk.venue(),symbol:$("paper-symbol").value,profile:readDraft()}:null;
   const key=body?JSON.stringify([QuantDesk.selected(),body]):null;
   if(draftSizingRead.key!==key){
     draftSizingRead.flight?.abort();

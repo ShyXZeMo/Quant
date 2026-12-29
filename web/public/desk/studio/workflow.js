@@ -104,6 +104,11 @@ function workDiff(before,after,expand=false){
   };
   function walk(a,b,path,field){
     if(a===b)return;
+    if(field==="aggregate_exchanges"){
+      const label=value=>["主行情",...(value||[]).map(QuantDesk.platform)].join(" + ");
+      if(label(a)!==label(b))rows.push(["持仓量",label(a),label(b)]);
+      return;
+    }
     if(expand){
       if(a==null&&b&&typeof b==="object")a=Array.isArray(b)?[]:{};
       if(b==null&&a&&typeof a==="object")b=Array.isArray(a)?[]:{};

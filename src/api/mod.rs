@@ -90,6 +90,10 @@ fn configured_router(
         .route("/software", get(update::status).post(update::perform))
         .route("/software/backups", get(update::backups::list))
         .route("/software/backups/{id}", post(update::backups::download))
+        .route(
+            "/software/backups/{id}/confirm",
+            post(update::backups::confirm),
+        )
         .route("/templates", get(system::templates))
         .route("/validate", post(assets::validate))
         .route("/import", post(assets::import))

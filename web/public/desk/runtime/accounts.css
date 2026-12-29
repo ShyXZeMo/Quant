@@ -151,12 +151,23 @@
 #batch-count{font-size:11px;background:#b6d99e12;border-radius:5px;padding:3px 7px;color:#c4d7b9}
 .batch-target.has-limit{position:relative;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr) minmax(0,.7fr) minmax(0,1fr);align-items:center;border-radius:10px;padding:13px}
 .batch-target.has-limit:has(.batch-refresh){padding-right:50px}
-.batch-target.has-limit:has(>label:nth-of-type(5)){grid-template-columns:minmax(0,1.55fr) minmax(0,1fr) minmax(0,.68fr) repeat(2,minmax(0,1fr))}
+.batch-target.has-limit.has-fixed{grid-template-columns:minmax(0,1.5fr) minmax(0,1fr) minmax(80px,.74fr) repeat(2,minmax(0,1fr))}
 .batch-target.has-limit .check{align-items:center;min-width:0;font-weight:600;font-size:13px;gap:9px}
 .batch-target .check>span:last-child{min-width:0}
 .batch-target .check small{margin:3px 0 0;font-weight:400}
 .batch-target input[type=checkbox]{width:16px;height:16px;flex:none}
-.batch-target input[type=number]{margin-top:3px;font-size:13px}
+.batch-number{min-width:0}
+.batch-number label{font-size:12px}
+.batch-stepper{display:grid;grid-template-columns:minmax(0,1fr) 26px;grid-template-rows:repeat(2,20px);margin-top:4px}
+.batch-stepper input[type=number]{appearance:textfield;grid-area:1/1/3/-1;min-width:0;width:100%;height:100%;margin:0;font-size:13px}
+.batch-stepper input[type=number]:not(:read-only){padding-inline:7px 30px}
+.batch-stepper input::-webkit-inner-spin-button,.batch-stepper input::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
+.batch-stepper button{position:relative;display:grid;place-items:center;min-width:0;min-height:0;width:100%;margin:0;padding:0;background:transparent;border:0;border-left:1px solid #3b473b;color:var(--muted)}
+.batch-stepper button::after{content:"";width:6px;height:6px;border:solid currentColor;border-width:1.5px 1.5px 0 0;transform:translateY(2px) rotate(-45deg)}
+.batch-stepper button:hover:not(:disabled),.batch-stepper button:focus-visible{background:#b6d99e18;color:var(--lime)}
+.batch-stepper .batch-up{grid-area:1/2;border-radius:0 6px 0 0}
+.batch-stepper .batch-down{grid-area:2/2;border-radius:0 0 6px 0;border-top:1px solid #3b473b}
+.batch-stepper .batch-down::after{transform:translateY(-2px) rotate(135deg)}
 .contract-setting{margin-right:5px}
 .batch-funds{display:block;margin-top:4px;font-size:11px;line-height:1.45;font-weight:500;font-variant-numeric:tabular-nums;color:var(--muted);overflow-wrap:anywhere}
 .batch-funds[hidden]{display:none}
@@ -180,13 +191,19 @@
 #batch-block{margin:15px 0 0;padding:12px 14px;border:1px solid #e7b46642;border-radius:10px;background:#dea54e0d;overflow-wrap:anywhere}
 #batch-block strong{color:var(--amber);font-size:14px}
 #batch-block p{color:#e6ddcd;font-size:13px;line-height:1.6;margin:4px 0 0}
-#batch-confirm{display:grid;gap:12px;margin-top:12px;border:1px solid #a9cf713d;border-radius:10px;padding:14px;background:#97bc5210}
-#batch-plan{display:grid;gap:6px;font-size:13px;color:#e8eddc;overflow-wrap:anywhere}
+#batch-confirm[open]{display:flex;flex-direction:column;gap:14px;overflow:auto}
+#batch-confirm .mode-heading{justify-content:space-between}
+#batch-confirm-mode{font-size:12px;color:var(--lime);padding:4px 8px;background:#b6d99e12;border-radius:6px}
+#batch-plan{display:grid;gap:8px;overflow:auto;min-height:92px;max-height:43dvh;padding:14px;border:1px solid #344134;border-radius:10px;background:#0d140f;font-size:13px;color:#e8eddc;overflow-wrap:anywhere;line-height:1.55}
 #batch-plan>span{color:#bec6ba}
-.approval-account{display:flex;justify-content:space-between;flex-wrap:wrap;gap:4px 10px;font-size:12px;padding:7px 0 0;border-top:1px solid #bcc59524}
-.approval-account b{font-family:var(--mono)}
-#batch-launch-dialog[data-mode=live] #batch-confirm{border-color:#e4ae5d63;background:#dea54e10}
-#batch-launch-dialog[data-mode=live] :is(#batch-plan strong,#batch-risk){color:#f1c781}
+.approval-account{display:grid;gap:4px;font-size:13px;padding:10px 0 2px;border-top:1px solid #bcc59524}
+.approval-account b{font-variant-numeric:tabular-nums;color:var(--lime)}
+.approval-account small{color:var(--muted);font-size:12px}
+#batch-confirm-note,#batch-ack-row{margin:0;font-size:13px;line-height:1.6}
+#batch-confirm-note:empty{display:none}
+#batch-ack-row{display:flex;align-items:center;gap:9px;cursor:pointer}
+#batch-ack{width:17px;height:17px;margin:0;flex:none;accent-color:var(--lime)}
+#batch-confirm[data-mode=live] :is(#batch-confirm-mode,#batch-confirm-note),#batch-launch-dialog[data-mode=live] #batch-risk{color:#f1c781}
 #batch-launch-form .batch-actions{align-items:center;justify-content:space-between}
 #batch-feedback{line-height:1.5;margin:0;overflow-wrap:anywhere}
 #batch-launch-dialog .batch-actions .primary{margin-left:auto;padding:9px 22px;border-radius:8px;font-size:13px}
@@ -196,11 +213,10 @@
  #batch-launch-open{padding:5px 2px}
 }
 @media(max-width:760px){
- .batch-target.has-limit,.batch-target.has-limit:has(>label:nth-of-type(5)){grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+ .batch-target.has-limit,.batch-target.has-limit.has-fixed{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
  .batch-target.has-limit .check{grid-column:1/-1;padding-right:28px}
  .batch-target.has-limit:has(.batch-refresh){padding-right:12px}
- .batch-target.has-limit>label:last-of-type{grid-column:auto}
- .batch-target.has-limit:has(>label:nth-of-type(5))>label:last-of-type{grid-column:1/-1}
+ .batch-target.has-limit.has-fixed .batch-number:last-of-type{grid-column:1/-1}
  .batch-refresh{top:12px}
 }
 @media(max-width:620px){
@@ -210,8 +226,11 @@
  .batch-fields .batch-strategy-label{grid-column:1/-1}
  #batch-scroll{padding-right:2px}
  .batch-target.has-limit{padding:11px}
- .batch-target.has-limit>label:not(.check){font-size:11px}
- .batch-target input[type=number]{font-size:12px;padding:6px}
+ .batch-target.has-limit,.batch-target.has-limit.has-fixed{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .batch-target.has-limit:not(.has-fixed) .batch-number:last-of-type{grid-column:1/-1}
+ .batch-target.has-limit.has-fixed .batch-number:last-of-type{grid-column:auto}
+ .batch-stepper{grid-template-columns:minmax(0,1fr) 31px;grid-template-rows:repeat(2,23px)}
+ .batch-stepper input[type=number]:not(:read-only){padding-inline-end:34px}
  #batch-launch-form .batch-actions{gap:5px}
  #batch-launch-dialog .batch-actions .primary{margin:0;width:100%}
  #terminal-config-pane #terminal-task-control.launch-cta{padding:0 8px;font-size:12px}
@@ -234,8 +253,6 @@
 #account-dialog .form-note{font-size:12px}
 #account-form #account-secret-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 9px}
 #account-passphrase-label{grid-column:1/-1}
-#batch-launch-dialog[data-mode=live]:has(#batch-confirm:not([hidden])) .batch-target:not(:has(input:checked)){display:none}
-#batch-launch-dialog[data-mode=live]:has(#batch-confirm:not([hidden])) #batch-add-account{display:none}
 .rail-account-actions{display:flex;gap:6px;align-items:center;margin-top:6px}
 #terminal-accounts .rail-account-actions .rail-account-add{margin:0}
 .rail-account-actions .wallet-action{width:32px;padding:0}
@@ -267,8 +284,8 @@
 
 /* The launch dialog stays open behind this one-time, account-wide decision. */
 .batch-target .check small.batch-mode-change{color:var(--amber);white-space:normal}
-#batch-position-dialog{width:min(512px,calc(100vw - 24px));max-height:calc(100dvh - 32px);padding:22px;border:1px solid #455441;border-radius:16px;color:var(--ink);background:linear-gradient(150deg,#1c261e,#121813 52%);box-shadow:0 24px 80px #000a}
-#batch-position-dialog::backdrop{background:#040905a8}
+#batch-position-dialog,#batch-confirm{width:min(512px,calc(100vw - 24px));max-height:calc(100dvh - 32px);padding:22px;border:1px solid #455441;border-radius:16px;color:var(--ink);background:linear-gradient(150deg,#1c261e,#121813 52%);box-shadow:0 24px 80px #000a}
+#batch-position-dialog::backdrop,#batch-confirm::backdrop{background:#040905a8}
 #batch-position-dialog[open]{display:flex;flex-direction:column;gap:14px;overflow:auto}
 .mode-heading,.mode-actions,.mode-identity,.mode-path,.mode-account{display:flex;align-items:center;gap:10px}
 .mode-heading h2{font-size:18px;line-height:1.4;margin:0}
@@ -294,7 +311,7 @@
 .mode-actions button{min-height:38px;padding:8px 16px}
 .mode-actions button:focus-visible{outline:2px solid var(--lime);outline-offset:3px}
 @media(max-width:520px){
- #batch-position-dialog{padding:17px}
+ #batch-position-dialog,#batch-confirm{padding:17px}
  #batch-position-list{min-height:104px}
  .mode-account{padding:12px 0}
  .mode-path{font-size:12px;gap:5px}

@@ -11,14 +11,69 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use futures_util::{StreamExt, stream};
-use serde::Serialize;
-use std::{fs, io, net::SocketAddr, path::PathBuf, sync::Arc};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{self, Write},
+    net::SocketAddr,
+    path::PathBuf,
+    sync::Arc,
+};
 use tokio::sync::{Mutex, OwnedMutexGuard};
 use tokio_util::io::{ReaderStream, SyncIoBridge};
 
 pub(super) struct Downloads {
     root: PathBuf,
-    transfer: Arc<Mutex<()>>,
+    transfer: Arc<Mutex<Option<Receipt>>>,
+}
+
+#[derive(Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(in crate::api) struct Proof {
+    bytes: u64,
+    sha256: String,
+}
+
+// Never disclose the digest of the ZIP to the browser. A caller must
+// independently calculate it from the file actually saved on the PC.
+pub(super) struct Receipt {
+    identity: String,
+    proof: Proof,
+}
+
+struct Hashed<W> {
+    out: W,
+    hash: Sha256,
+    bytes: u64,
+}
+impl<W: Write> Write for Hashed<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let n = self.out.write(buf)?;
+        self.hash.update(&buf[..n]);
+        self.bytes += n as u64;
+        Ok(n)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.out.flush()
+    }
+}
+
+fn export(archive: &Archive, out: impl Write) -> Result<Receipt> {
+    let mut writer = Hashed {
+        out,
+        hash: Sha256::new(),
+        bytes: 0,
+    };
+    archive.write(&mut writer)?;
+    Ok(Receipt {
+        identity: archive.identity()?,
+        proof: Proof {
+            bytes: writer.bytes,
+            sha256: hex::encode(writer.hash.finalize()),
+        },
+    })
 }
 
 #[derive(Serialize)]
@@ -27,6 +82,7 @@ pub(in crate::api) struct Item {
     target: String,
     created: i64,
     bytes: u64,
+    groups: BTreeMap<&'static str, u64>,
 }
 
 fn target(id: &str) -> Option<&str> {
@@ -60,7 +116,7 @@ impl Downloads {
         })
     }
 
-    pub(super) fn reserve(&self) -> Api<OwnedMutexGuard<()>> {
+    pub(super) fn reserve(&self) -> Api<OwnedMutexGuard<Option<Receipt>>> {
         self.transfer.clone().try_lock_owned().map_err(|_| {
             Failure(
                 StatusCode::CONFLICT,
@@ -113,6 +169,7 @@ fn index(root: PathBuf) -> Result<Vec<Item>> {
                 target: tag.to_owned(),
                 created: info.created,
                 bytes: info.bytes,
+                groups: info.groups,
             }),
             Err(e) => eprintln!("跳过无效升级备份 {id} {e:#}"),
         }
@@ -143,11 +200,12 @@ pub(in crate::api) async fn list(
 
 // A slow or disconnected browser cannot accumulate an unbounded ZIP in
 // memory. Propagate producer errors as a failed response, not a short ZIP.
-fn body(archive: Archive, guard: OwnedMutexGuard<()>) -> Body {
+fn body(archive: Archive, mut guard: OwnedMutexGuard<Option<Receipt>>) -> Body {
     let (write, read) = tokio::io::duplex(256 * 1024);
     let task = tokio::task::spawn_blocking(move || {
-        let _guard = guard;
-        archive.write(SyncIoBridge::new(write))
+        let receipt = export(&archive, SyncIoBridge::new(write))?;
+        *guard = Some(receipt);
+        Ok::<_, anyhow::Error>(())
     });
     let end = stream::once(async move {
         match task.await {
@@ -156,6 +214,75 @@ fn body(archive: Archive, guard: OwnedMutexGuard<()>) -> Body {
         }
     });
     Body::from_stream(ReaderStream::new(read).chain(end))
+}
+
+fn retire(archive: Archive, proof: Proof, last: Option<&Receipt>) -> Result<()> {
+    let identity = archive.identity()?;
+    // When a tab is reopened after a restart, reproduce the deterministic
+    // ZIP into a sink instead of transferring the entire backup again.
+    let fresh;
+    let expected = if let Some(saved) = last.filter(|r| r.identity == identity) {
+        &saved.proof
+    } else {
+        fresh = export(&archive, io::sink())?;
+        &fresh.proof
+    };
+    ensure!(proof == *expected, "本机文件与服务器备份不一致");
+    archive.retire()
+}
+
+pub(in crate::api) async fn confirm(
+    Extension(user): Extension<Principal>,
+    Extension(ctl): Extension<Arc<Updates>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(proof): Json<Proof>,
+) -> Api<StatusCode> {
+    let downloads = access(&ctl, peer, &user, &headers, true)?;
+    target(&id).ok_or_else(Failure::missing)?;
+    if proof.bytes == 0
+        || proof.sha256.len() != 64
+        || !proof
+            .sha256
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    {
+        return Err(Failure(
+            StatusCode::BAD_REQUEST,
+            "请先校验已保存的 ZIP 文件".into(),
+        ));
+    }
+    let mut guard = downloads.reserve()?;
+    let manager = ctl.manager.as_ref().ok_or_else(Failure::missing)?;
+    if !manager.status().await.is_ok_and(|r| !r.phase.active()) {
+        return Err(Failure(
+            StatusCode::CONFLICT,
+            "升级状态未确认，请在恢复后再核验".into(),
+        ));
+    }
+    let root = downloads.root.clone();
+    let source = root.join(format!("before-{id}"));
+    let outcome = tokio::task::spawn_blocking(move || -> Result<()> {
+        directory(&root)?;
+        let archive = tokio::runtime::Handle::current().block_on(Archive::verified(source))?;
+        retire(archive, proof, guard.as_ref())?;
+        *guard = None;
+        Ok(())
+    })
+    .await;
+    if !matches!(outcome, Ok(Ok(()))) {
+        eprintln!(
+            "管理员 {} 的本机备份核验或清理未完成 {id} {outcome:?}",
+            user.home
+        );
+        return Err(Failure(
+            StatusCode::CONFLICT,
+            "备份核验或清理未完成，请检查本机文件并刷新列表".into(),
+        ));
+    }
+    eprintln!("管理员 {} 已核验本机副本，移除升级备份 {id}", user.home);
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub(in crate::api) async fn download(

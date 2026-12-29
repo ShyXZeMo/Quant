@@ -55,9 +55,9 @@ pub(super) struct Batch {
     end: Option<String>,
     /// 可指定 Gate、Bitget、OKX 或 Binance 作为公开行情来源。
     signal_source: Option<crate::workbench::replay::SignalSource>,
-    /// 可选附加交易所，如 ["binance","okx"]。持仓量与主行情交易所按基础币数量去重相加。价格仍来自主行情。
+    /// 省略时沿用各策略的持仓量设置。传 [] 仅用主行情，或传 ["binance","okx"] 临时加总，价格仍来自主行情。
     #[serde(default)]
-    aggregate_exchanges: crate::exchange::venue::MarketGroup,
+    aggregate_exchanges: Option<crate::exchange::venue::MarketGroup>,
     /// 普通策略使用工作区逐笔归档时指定数据集 ID，和 signal_source 互斥。
     trade_archive: Option<String>,
     /// 历史采样为 1、5、10、30、60 或 300 秒。缺少逐笔数据时返回估算标记。
@@ -166,7 +166,7 @@ pub(super) async fn submit(ctx: &Context<'_>, q: Batch) -> Result<Value> {
                 && q.days.is_none()
                 && matches!(q.sample_seconds, Some(60 | 300))
                 && q.signal_source.is_none()
-                && q.aggregate_exchanges.is_empty()
+                && q.aggregate_exchanges.as_ref().is_none_or(|g| g.is_empty())
                 && q.trade_archive.is_none(),
             "币安日档需要 public、binance、固定起止时间及 60 或 300 秒采样，不能开启自动回测或混用行情源"
         );

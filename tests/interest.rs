@@ -24,6 +24,32 @@ exit_long = age > 1800
 size = 30
 "#;
 
+#[test]
+fn strategy_interest_setting_survives_qxs_edits_and_rejects_unknown_venues() -> Result<()> {
+    let c = quantxzemo::workbench::catalog::Catalog::default();
+    let defs = &c.indicator_catalog;
+    let mut p = script::compile(DEMO, defs, &Default::default())?
+        .editable(DEMO)?
+        .profile;
+    p["aggregate_exchanges"] = serde_json::json!(["gate", "binance"]);
+    let source = script::render(&p, defs)?;
+    assert!(source.contains("module aggregate_exchanges"));
+    let roundtrip = script::compile(&source, defs, &Default::default())?;
+    assert_eq!(
+        roundtrip.profile["aggregate_exchanges"],
+        p["aggregate_exchanges"]
+    );
+    assert!(
+        script::compile(
+            &source.replace("binance", "unknown"),
+            defs,
+            &Default::default()
+        )
+        .is_err()
+    );
+    Ok(())
+}
+
 fn job() -> Result<Job> {
     let mut job: Job = decode(include_bytes!("../examples/rising.json"))?;
     let c = quantxzemo::workbench::catalog::Catalog::default();

@@ -2,7 +2,7 @@
 
 function ruleTiming(){return factorEdit?.timing||(isBandProfile(state.draft)?"close":$("score-entry-clock").value==="close"?"close":"intrabar");}
 function ruleFeedKey(){
-  return JSON.stringify([state.user?.id,QuantDesk.selected(),$("paper-symbol").value,ruleModel()?.minutes,ruleTiming()]);
+  return JSON.stringify([state.user?.id,QuantDesk.selected(),$("paper-symbol").value,ruleModel()?.minutes,ruleTiming(),strategyInterest.value()]);
 }
 // Re-price the edited draft without requesting the same charts or event
 // tape again. A stale response must never replace a newer sizing preview.
@@ -18,7 +18,7 @@ async function previewBudget(){
   estimateRequest?.abort();
   const controller=estimateRequest=new AbortController();
   try{
-    const data=await api("/api/terminal/preview",{exchange,symbol,profile,...QuantDesk.groupParams()},controller);
+    const data=await api("/api/terminal/preview",{exchange,symbol,profile},controller);
     if(controller===estimateRequest&&data.symbol===symbol&&key===ruleFeedKey()){
       ruleSpec=data;estimateError="";
     }
@@ -70,7 +70,7 @@ async function fetchRuleFeed(){
         if(older.symbol===symbol&&older.network===QuantDesk.network()&&older.bars?.at(-1)?.ts<bars[0].ts)bars=[...older.bars,...bars];
       }catch(e){if(!active())return;}
     }
-    const res=await read("/api/indicator-series",{indicator_library:m.indicator_library,interval:unit,symbol,exchange,prime:true,...QuantDesk.groupParams(),
+    const res=await read("/api/indicator-series",{indicator_library:m.indicator_library,interval:unit,symbol,exchange,prime:true,...strategyInterest.params(),
       bars:bars.map(b=>[b.ts,b.open,b.high,b.low,b.close,b.volume]),offset:Math.max(0,bars.length-3)});
     if(!active())return;
     const val=i=>Object.fromEntries(m.indicator_library.map(d=>[d.id,res.series[d.id]?.at(i)??null]));
@@ -295,6 +295,8 @@ function syncFormulaScenes(model,selected=$("formula-scene").value){
 }
 function factorControls(){
   const locked=state.readOnly||!!state.profileBusy||!state.csrf;
+  strategyInterest.draw("strategy",!StrategyComponents.precise()&&QuantExecution.needsInterest(factorEdit));
+  for(const button of strategyInterest.box.querySelectorAll("button"))button.disabled=locked;
   $("scene-directions").hidden=!modulesOn();
   if(modulesOn()){
     syncFormulaScenes(factorEdit);

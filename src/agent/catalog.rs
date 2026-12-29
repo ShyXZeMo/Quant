@@ -123,7 +123,11 @@ pub(super) async fn get(ctx: &Context<'_>, q: Read) -> Result<Value> {
     let path = q.path.unwrap_or_default();
     let margin = crate::exchange::private::MarginMode::from_profile(p)?;
     let fallback = json!(margin.code());
-    let content = if path == "/bitget_margin_mode" {
+    let markets;
+    let content = if path == "/aggregate_exchanges" {
+        markets = json!(crate::workbench::profile::interest_markets(p, None)?);
+        &markets
+    } else if path == "/bitget_margin_mode" {
         &fallback
     } else {
         p.pointer(&path).context("指定的策略字段不存在")?
@@ -265,6 +269,18 @@ pub(super) fn edit(base: &Value, changes: &Changes) -> Result<Value> {
                 !changes.contains_key(&path[..pos]),
                 "不能同时覆盖父字段及其子字段"
             );
+        }
+        if path == "/aggregate_exchanges" {
+            p["aggregate_exchanges"] = value.clone();
+            let group = crate::workbench::profile::interest_markets(&p, None)?;
+            if group.is_empty() {
+                p.as_object_mut()
+                    .context("策略格式无效")?
+                    .remove("aggregate_exchanges");
+            } else {
+                p["aggregate_exchanges"] = json!(group);
+            }
+            continue;
         }
         if path == "/margin_mode" {
             p.as_object_mut()

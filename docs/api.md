@@ -41,7 +41,13 @@
 
 ## 软件更新
 
-登录后 `GET /api/software` 读取程序、页面和缓存的发行版本。`POST /api/software` 传 `{"action":"check"}` 查询签名清单，传 `{"action":"install","version":"x.y.z"}` 安装已经检查过的版本。安装限本机便携版的首个所有者。服务端固定下载来源，拒绝任意 URL、无效签名和降级。
+登录后 `GET /api/software` 读取程序、页面和缓存的发行版本。`POST /api/software` 传 `{"action":"check"}` 查询签名清单，传 `{"action":"install","version":"x.y.z"}` 安装已经检查过的版本。便携版安装限本机首个所有者。托管网站安装限已启用管理器的站点管理员在自己的工作区操作。服务端固定下载来源，拒绝任意 URL、无效签名和降级。
+
+站点开启[升级备份下载](updates.md#下载升级备份)且当前管理员拥有权限时，`backup_download` 表示可下载，`backup_transfer` 表示支持核验后移除服务器副本。接口沿用同源请求、会话和个人工作区校验，须带 `X-QuantXZeMo: 1`。不通过工作区 MCP 导出全站数据。
+
+- `GET /api/software/backups` 返回有效升级备份，每项有 `id`、`target`、`created`、未压缩的 `bytes` 及按数据类别计字节的 `groups`。
+- `POST /api/software/backups/{id}` 在服务端校验后流式返回 ZIP，不改变备份。
+- `POST /api/software/backups/{id}/confirm` 仅在本机文件保存完成并独立回读后调用。传入 ZIP 的 `bytes` 和小写十六进制的 `sha256`。服务端重新验证原目录和清单，核对压缩文件的长度与摘要，匹配后只移除这份升级备份，成功返回 204。遇到冲突时刷新列表再核对，不能用原始数据大小代替 ZIP 大小。
 
 ## 交易工作台
 
@@ -131,7 +137,7 @@
 
 公开行情的主交易所由 `exchange` 指定。直接运行的 `signal_source` 默认是 `account`，按每个执行账户解析。若指定了信号交易所，持仓量跟随信号行情。公式只声明 `OI_AT` 及其延迟，编译器自动识别依赖。
 
-普通回测、区间查询、自动回测、信号图、指标预览及直接运行可传可选字段 `aggregate_exchanges`，元素为 `gate`、`binance`、`okx`、`bitget`。例如以下两个字段表示 Gate 主行情和 Gate、币安两所持仓量。
+使用持仓量的策略可在配置顶层保存 `aggregate_exchanges`，元素为 `gate`、`binance`、`okx`、`bitget`。普通回测、区间查询、自动回测、信号图、指标预览及直接运行也可传该字段。例如以下两个字段表示 Gate 主行情和 Gate、币安两所持仓量。
 
 ```json
 {"exchange":"gate","aggregate_exchanges":["binance"]}
@@ -139,7 +145,7 @@
 
 对依赖合约持仓量的公开行情任务，历史 K 线必须来自信号交易所。缓存中的跨所补价会触发同所重取。若仍缺失，任务返回主交易所、合约、时间和采样周期，不会把其他交易所的成交价写入回测。已有快照可按原样查看。
 
-主交易所始终计入，重复项去重。省略数组表示单所。附加交易所只贡献持仓量，计算规则见[行情要求](qxs.md#行情要求)。组合参与任务复用和快照校验。显式 `open_interest` 快照、示例行情、本地归档、绑定模型与强制日档不能和在线聚合混用。指标响应与回测详情的 `result` 中，`open_interest_coverage` 记录有效点数 `points`、内部缺口数 `missing`、首个缺口的 UTC 秒 `first_gap` 和最后一个观测 `last`。
+主交易所始终计入，重复项去重。按策略提交时省略数组会继承策略配置，未配置则为单所。显式传入 `[]` 仅本次使用主行情。独立指标请求没有策略上下文，须自行传入需要的附加交易所。附加交易所只贡献持仓量，计算规则见[行情要求](qxs.md#行情要求)。组合参与任务复用和快照校验。显式 `open_interest` 快照、示例行情、本地归档、绑定模型与强制日档不能和在线聚合混用。指标响应与回测详情的 `result` 中，`open_interest_coverage` 记录有效点数 `points`、内部缺口数 `missing`、首个缺口的 UTC 秒 `first_gap` 和最后一个观测 `last`。
 
 币安 BTC、ETH 的单次历史回测在符合[币安日档条件](workbench.md#币安历史回测)时返回 `source: "binance-daily"`。使用 `X-Quant-Tape: public`，向 `POST /api/desk/backtest` 提交 `require_daily: true` 可限定只用日档。这时必须提供已保存的 `strategy_id`、当前 `revision`、固定 UTC 时间 `start` 和 `end`，选择 `exchange: "binance"`，采样为 60 或 300 秒。不支持动态区间、自动回测或从日档报告启动账户。条件不符时直接拒绝，不切换行情源。
 

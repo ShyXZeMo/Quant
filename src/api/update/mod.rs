@@ -107,6 +107,7 @@ impl Updates {
             data["administrator"] = json!(can_install);
             if can_install {
                 data["backup_download"] = json!(self.backups.is_some());
+                data["backup_transfer"] = json!(self.backups.is_some());
                 match manager.status().await {
                     Ok(progress) => {
                         if progress.phase.active() {

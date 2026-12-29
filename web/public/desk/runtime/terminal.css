@@ -114,7 +114,7 @@ body.run-workspace {display:flex;flex-direction:column;align-items:stretch;heigh
 #batch-launch-dialog {width:min(768px,calc(100% - 24px))}
 #batch-launch-dialog .dialog-head {margin-bottom:12px}
 #batch-mode {vertical-align:middle;margin-left:6px}
-#batch-launch-dialog[data-mode="live"] :is(#batch-mode,#batch-ack-row) {color:var(--amber)}
+#batch-launch-dialog[data-mode="live"] #batch-mode {color:var(--amber)}
 #batch-options {margin:0;padding:0;border:0;min-width:0}
 .batch-fields,.batch-target {display:grid;align-items:end;gap:10px;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr)}
 .batch-fields label {min-width:0}
@@ -145,7 +145,7 @@ body.run-workspace {display:flex;flex-direction:column;align-items:stretch;heigh
   #batch-launch-dialog {padding:15px}
   .batch-fields {grid-template-columns:minmax(0,1fr)}
   .batch-target,.batch-target.has-limit {padding:10px;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
-  .batch-target .check,.batch-target.has-limit>label:last-of-type {grid-column:1/-1}
+  .batch-target .check {grid-column:1/-1}
   .batch-actions {flex-direction:column;align-items:stretch}
 }
 .terminal-rail-title {display:flex;align-items:center;justify-content:space-between;width:100%;gap:8px;font-size:15px;font-weight:650}

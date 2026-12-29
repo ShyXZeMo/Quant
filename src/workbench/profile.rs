@@ -3,12 +3,34 @@
 use super::replay::Settings;
 use crate::{
     config::Simulation,
+    exchange::venue::MarketGroup,
     strategy::{self, Plan},
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 
+/// Only new requests inherit the strategy default. Stored jobs always keep
+/// their own resolved set, including an intentionally empty one.
+pub(crate) fn interest_markets(p: &Value, selected: Option<MarketGroup>) -> Result<MarketGroup> {
+    if let Some(group) = selected {
+        return Ok(group);
+    }
+    let Some(value) = p.get("aggregate_exchanges") else {
+        return Ok(MarketGroup::new());
+    };
+    let group: MarketGroup = serde_json::from_value(value.clone())
+        .context("持仓量附加交易所须为 Gate、Bitget、OKX 或币安的代码列表")?;
+    ensure!(
+        group.is_empty() || (!super::calibration::selected(p) && !super::calibrated::selected(p)),
+        "已绑定信号模型的策略不能更改聚合行情"
+    );
+    Ok(group)
+}
+
 pub(crate) fn validate(p: &Value) -> Result<()> {
+    if super::calibration::selected(p) || super::calibrated::selected(p) {
+        interest_markets(p, None)?;
+    }
     if super::calibration::selected(p) {
         return super::calibration::compile(p).map(|_| ());
     }
@@ -32,6 +54,10 @@ pub(crate) fn compile(p: &Value, symbol: &str, settings: &Settings) -> Result<(P
         "精细撮合请从已保存的策略直接运行，或使用对应数据源回测"
     );
     let mut base = p.clone();
+    let markets = interest_markets(p, None)?;
+    if let Some(object) = base.as_object_mut() {
+        object.remove("aggregate_exchanges");
+    }
     let components = base.as_object_mut().and_then(|m| m.remove("components"));
     let p = &base;
     crate::exchange::private::MarginMode::from_profile(p)?;
@@ -116,6 +142,10 @@ pub(crate) fn compile(p: &Value, symbol: &str, settings: &Settings) -> Result<(P
         ));
     }
     let plan = Plan::compile(&item.strategy)?;
+    ensure!(
+        markets.is_empty() || plan.library.uses_open_interest(),
+        "该策略没有使用持仓量，请移除附加交易所"
+    );
     let mut sim = item.simulation.context("缺少成本与期初资金")?;
     if let Some(n) = settings.initial_usdt {
         sim.capital = n;

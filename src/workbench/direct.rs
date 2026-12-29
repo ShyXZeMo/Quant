@@ -34,7 +34,7 @@ pub struct Direct {
     #[serde(default)]
     pub(crate) signal_source: super::replay::SignalSource,
     #[serde(default)]
-    pub(crate) aggregate_exchanges: crate::exchange::venue::MarketGroup,
+    pub(crate) aggregate_exchanges: Option<crate::exchange::venue::MarketGroup>,
 }
 
 impl Direct {
@@ -85,15 +85,17 @@ impl Direct {
             .clone();
         // The account fixes the venue during preparation. Only the execution
         // worker decides the warm-up boundary, after accepting a launch.
+        let aggregate_exchanges =
+            super::profile::interest_markets(&profile, self.aggregate_exchanges)?;
         ensure!(
-            self.aggregate_exchanges.is_empty()
+            aggregate_exchanges.is_empty()
                 || (self.source == "public"
                     && !super::calibration::selected(&profile)
                     && !super::calibrated::selected(&profile)),
             "行情聚合需要使用公开行情的普通策略"
         );
         let mut run = Research {
-            aggregate_exchanges: self.aggregate_exchanges,
+            aggregate_exchanges,
             signal_version: None,
             signal_source: None,
             exchange: String::new(),

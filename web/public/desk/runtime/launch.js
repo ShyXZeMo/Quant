@@ -7,6 +7,7 @@ const QuantLaunch=(()=>{
   const modal=get("launch-dialog"),form=get("launch-form"),send=get("submit");
   const profile=get("profile"),mode=get("mode"),follow=get("follow");
   const feedback=get("feedback"),ack=get("ack");
+  const review=get("confirm"),accept=get("accept"),back=get("back"),reviewNote=get("confirm-note");
   const host=get("targets");
   let model,initial,detail,lookupError="",targets=[],ready=null,reviewId,adjustments=[],token=0,sending=false;
   const instant=()=>local()&&(direct()||resume());
@@ -21,8 +22,8 @@ const QuantLaunch=(()=>{
   const real=()=>mode.value==="live";
   function clear(){
     ready=null;reviewId=undefined;adjustments=[];ack.checked=false;
-    get("confirm").hidden=true;plan().replaceChildren();
-    get("ack-row").hidden=true;
+    if(review.open)review.close();
+    accept.disabled=true;plan().replaceChildren();reviewNote.textContent="";
     send.textContent=instant()?(resume()?"继续运行":"启动模拟"):real()?"核对实盘参数":direct()||resume()?"核对模拟盘参数":"核对回测与参数";
     for(const item of targets)item.note.textContent="";
     feedback.textContent="";
@@ -73,43 +74,89 @@ const QuantLaunch=(()=>{
     const amount=capital.valueAsNumber;
     const available=QuantAccounts.isFresh(a)?a.snapshot.available:null;
     const known=Number.isFinite(available);
+    capital.max=String(known?Math.min(1e12,Math.max(0,available)):1e12);
     const over=check.checked&&known&&Number.isFinite(amount)&&amount>available;
     capital.setAttribute("aria-invalid",String(over));
     funds.classList.toggle("conflict",over);
     funds.hidden=!known;
-    const value=known?Math.max(0,available).toLocaleString("zh-CN",{maximumFractionDigits:over?12:6}):"";
-    funds.textContent=known?"可用 "+value+" USDT"+(over?" · 预算超限":""):"";
+    const value=known?Math.max(0,available).toLocaleString("zh-CN",{maximumFractionDigits:12}):"";
+    funds.textContent=known?"可用 "+value+" USDT"+(available<Number(capital.min)?" · 余额不足":over?" · 预算超限":""):"";
     return over;
   }
   function validate(){
     if(!get("block").hidden){send.disabled=true;return;}
     const n=chosen().length,issues=reasons();
-    let reading=false,conflict=false,overBudget=false;
+    let reading=false,conflict=false,overBudget=false,insufficient=false,invalidFields=false;
     for(const item of targets){
       const {leverage,check,range,limits,waiting}=item;
       if(checkBalance(item))overBudget=true;
+      if(check.checked&&item.funds&&Number(item.capital.max)<Number(item.capital.min))insufficient=true;
+      if(item.fixed)item.fixed.max=String(item.cap.valueAsNumber>0?Math.min(Number(item.cap.max),item.cap.valueAsNumber):Number(item.cap.max));
+      for(const field of [item.capital,leverage,item.cap,item.fixed]){
+        if(!field||!check.checked||field.readOnly)continue;
+        const invalid=!field.validity.valid;
+        field.setAttribute("aria-invalid",String(invalid));
+        invalidFields||=invalid;
+      }
       if(!range)continue;
       const value=leverage.valueAsNumber;
       const invalid=!!(check.checked&&limits&&Number.isFinite(value)&&(value<limits.min||value>limits.max));
-      leverage.setAttribute("aria-invalid",String(invalid));
+      leverage.setAttribute("aria-invalid",String(invalid||!leverage.validity.valid));
       range.classList.toggle("conflict",invalid);
       conflict||=invalid;
       reading||=!!(check.checked&&waiting);
     }
-    if(overBudget)issues.push(resume()?"原任务资金超出可用余额。请选择「直接运行 · 当前策略」后调整本次预算。":"请调低标红账户的资金预算，或刷新余额。");
-    if(conflict)issues.push(resume()?"原任务杠杆超出合约范围。请选择「直接运行 · 当前策略」后调整本次参数。":"请调整标出的账户杠杆，使其符合该合约范围。");
-    get("accounts-heading").textContent=ready&&real()?"本次账户":"选择账户";
+    if(insufficient)issues.push("所选账户可用余额不足最低预算，请刷新余额或取消选择该账户。");
+    else if(overBudget)issues.push(resume()?"原任务资金超出可用余额。请选择「直接运行 · 当前策略」后调整本次预算。":"预算超过可用余额。点击箭头按上限填写，或输入更低金额。");
+    if(conflict)issues.push(resume()?"原任务杠杆超出合约范围。请选择「直接运行 · 当前策略」后调整本次参数。":"请调整标出的杠杆。点击箭头可回到合约范围。");
+    if(invalidFields&&!insufficient&&!overBudget&&!conflict)issues.push("请检查标出的金额与杠杆范围。");
     get("count").textContent="已选 "+n+" / "+targets.length;
     if(instant()&&direct()&&!sending)send.textContent=targets[0]?.a.provisional?"创建模拟账户并启动":"启动模拟";
     if(n>16)issues.push("单批最多选择 16 个账户。");
-    send.disabled=sending||reading||!detail||!n||issues.length>0||!!ready&&!ack.checked||real()&&!model.ownerConfirmation;
+    const blocked=sending||reading||!detail||!n||issues.length>0||real()&&!model.ownerConfirmation;
+    send.disabled=blocked||!!ready;
+    accept.disabled=blocked||!ready||!ack.checked;
+    back.disabled=ack.disabled=sending;
     if(issues.length)feedback.textContent=issues.join(" ");
     else if(!sending&&!ready&&detail&&!n)feedback.textContent="请选择账户";
   }
+  // A saved default can be above today's limit. Show it until the user edits
+  // this field. Either arrow brings an out-of-range value to the near bound.
   function number(parent,title,value,min,max,step="any",required=true){
-    const wrap=el("label",title),input=el("input");
-    Object.assign(input,{type:"number",value:value??"",min,max,step,required,placeholder:required?"":"沿用策略"});
-    wrap.append(input);parent.append(wrap);return input;
+    const wrap=el("div",null,"batch-number"),label=el("label",title),input=el("input");
+    const controls=el("div",null,"batch-stepper");
+    Object.assign(input,{id:"batch-field-"+host.children.length+"-"+parent.children.length,
+      type:"number",value:value??"",min,max,step,required,placeholder:required?"":"沿用策略",readOnly:resume()});
+    label.htmlFor=input.id;
+    controls.append(input);wrap.append(label,controls);parent.append(wrap);
+    if(input.readOnly)return input;
+    const adjust=direction=>{
+      if(input.disabled||sending||ready)return;
+      const lo=Number(input.min),hi=Number(input.max),current=input.valueAsNumber;
+      if(hi<lo)return;
+      const next=!Number.isFinite(current)||current<lo?lo:current>hi?hi:
+        Number((current+direction).toPrecision(15));
+      input.value=String(Math.min(hi,Math.max(lo,next)));
+      input.dispatchEvent(new Event("input",{bubbles:true}));
+    };
+    for(const direction of [1,-1]){
+      const up=direction===1,b=el("button",null,up?"batch-up":"batch-down");
+      b.type="button";b.title=(up?"增加":"减少")+title.split(" · ")[0];
+      b.setAttribute("aria-label",b.title);b.setAttribute("aria-controls",input.id);
+      b.onclick=()=>adjust(direction);controls.append(b);
+    }
+    input.onkeydown=e=>{
+      if(e.key==="ArrowUp"||e.key==="ArrowDown"){
+        e.preventDefault();adjust(e.key==="ArrowUp"?1:-1);
+      }
+    };
+    input.oninput=()=>{
+      const hi=Number(input.max);
+      if(input.disabled||sending||ready)return;
+      input.dataset.edited="true";
+      if(hi>=Number(input.min)&&input.valueAsNumber>hi)input.value=String(hi);
+    };
+    return input;
   }
   // Group only the visible live accounts. Late replies from a prior
   // strategy, symbol or mode cannot change the current form.
@@ -128,10 +175,12 @@ const QuantLaunch=(()=>{
         const limit=reply.limits;
         if(reply.exchange!==exchange||reply.symbol!==symbol||!Number.isInteger(limit?.min)||!Number.isInteger(limit?.max)||limit.min<1||limit.max<limit.min)throw Error();
         for(const item of items){
-          item.limits=limit;
+          item.limits={min:limit.min,max:Math.min(200,limit.max)};
           item.leverage.min=String(limit.min);
-          item.leverage.max=String(Math.min(200,limit.max));
-          item.range.textContent="合约 "+limit.min+"–"+limit.max+"×";
+          item.leverage.max=String(item.limits.max);
+          // A user may have edited while the exchange range was in flight.
+          if(item.leverage.dataset.edited&&!item.leverage.readOnly)item.leverage.oninput();
+          item.range.textContent="合约 "+limit.min+"–"+item.limits.max+"×";
         }
       }).catch(()=>{
         if(targets===rows)for(const item of items)item.range.textContent="提交时重查范围";
@@ -172,8 +221,9 @@ const QuantLaunch=(()=>{
     const budget=!local()&&!resume()&&!direct()?r.strategy_capital??r.capital:r.capital;
     const capital=number(box,local()?"期初资金 · USDT":"资金预算 · USDT",budget,0.01,1e12);
     const leverage=number(box,"杠杆 · 倍",r.leverage,1,200,1);
-    const cap=number(box,"名义上限 · USDT",r.max_notional_usdt,0.01,1e12,"any",false);
+    const cap=number(box,"名义上限 · USDT",r.max_notional_usdt,0.01,r.max_notional_usdt??1e12,"any",false);
     const fixed=r.sizing?.method==="fixed"?number(box,"每笔金额 · USDT",r.sizing.notional_usdt,0.01,1e12):null;
+    if(fixed)box.classList.add("has-fixed");
     const item={a,check,capital,leverage,cap,fixed,accountInfo,note:el("p",null,"batch-result")};
     if(!local()&&!reason){
       if(fresh)positionInfo(item);
@@ -195,9 +245,11 @@ const QuantLaunch=(()=>{
       item.range.title="交易所公布的合约杠杆范围。实际账户可用范围可能更小。";
       text.append(item.range);
     }
-    function enabled(){for(const field of [capital,leverage,cap,fixed])if(field)field.disabled=!check.checked;}
-    check.onchange=enabled;enabled();
-    if(resume())for(const input of [capital,leverage,cap,fixed])if(input)input.readOnly=true;
+    function enabled(){
+      for(const field of [capital,leverage,cap,fixed])if(field)field.disabled=!check.checked;
+      for(const b of box.querySelectorAll(".batch-stepper button"))b.disabled=!check.checked;
+    }
+    check.onchange=()=>{enabled();validate();};enabled();
     if(!local()&&!busy){
       const button=el("button",null,"wallet-action batch-refresh");
       button.append(QuantVisual.icon("refresh"));button.title="刷新核验";button.setAttribute("aria-label","刷新核验");
@@ -486,14 +538,17 @@ const QuantLaunch=(()=>{
       }
       ready=jobs;
       if(instant()){await start();return;}
-      get("confirm").hidden=false;
-      plan().replaceChildren(el("strong",QuantAccounts.modes[mode.value]+" · "+get("symbol").value),
-        el("span",detail.name||get("strategy").selectedOptions[0]?.text));
-      if(!local())for(const item of list){
+      review.dataset.mode=mode.value;
+      get("confirm-mode").textContent=QuantAccounts.modes[mode.value];
+      plan().replaceChildren(el("strong",get("symbol").value+" · "+(detail.name||get("strategy").selectedOptions[0]?.text)),
+        el("span",get("description").textContent));
+      for(const item of list){
         const line=el("div",null,"approval-account");
-        const setting=" · "+marginName(item.a.exchange);
+        const setting=local()?"":" · "+marginName(item.a.exchange);
         line.append(el("span",QuantDesk.platform(item.a.exchange)+" · "+item.a.label+setting),
-          el("b",item.capital.value+" USDT · "+item.leverage.value+"×"+(item.cap.value?" · 上限 "+item.cap.value+" USDT":"")+(item.fixed?" · 每笔 "+item.fixed.value+" USDT":"")));
+          el("b",(local()?"期初资金 ":"预算 ")+item.capital.value+" USDT · "+item.leverage.value+"×"+(item.cap.value?" · 名义上限 "+item.cap.value+" USDT":"")+(item.fixed?" · 每笔 "+item.fixed.value+" USDT":"")));
+        const signal=item.accountInfo.parentElement.querySelector(".batch-signal-market");
+        if(signal)line.append(el("small",signal.textContent));
         plan().append(line);
       }
       if(!local()&&list.some(t=>marginCode(t.a.exchange)!=="isolated")){
@@ -501,11 +556,13 @@ const QuantLaunch=(()=>{
         plan().append(el("span",(inherit?"Gate 沿用合约设置。":"")+"全仓可能使用本次预算之外的账户保证金。","contract-review"));
       }
       get("ack-text").textContent=real()?"已核对 "+jobs.length+" 个实盘账户及本次参数":"已核对 "+jobs.length+" 个账户和运行参数";
-      get("ack-row").hidden=false;
-      send.textContent=adjustments.length?"核对交易所设置":real()?"确认并启动实盘":"启动所选账户";
-      feedback.textContent=adjustments.length?"有 "+adjustments.length+" 户需要调整交易所设置":real()?"仅授权本次任务":"核对完成，请确认启动。";
-      get("scroll").scrollTop=get("scroll").scrollHeight;
-      requestAnimationFrame(()=>{if(ready&&modal.open)ack.focus({preventScroll:true});});
+      accept.textContent=adjustments.length?"核对交易所设置":real()?"确认并启动实盘":"启动所选账户";
+      reviewNote.textContent=(real()?"实盘使用真实资金，仅授权本次任务。":"")+
+        (adjustments.length?"有 "+adjustments.length+" 户需要另行确认交易所设置。":local()?"本次仅在本地模拟。":"");
+      feedback.textContent="";
+      review.showModal();
+      plan().scrollTop=0;
+      requestAnimationFrame(()=>{if(ready&&review.open)back.focus({preventScroll:true});});
     }catch(e){if(id===token)feedback.textContent=e.message;}
     finally{if(id===token)lock(false);}
   }
@@ -513,7 +570,7 @@ const QuantLaunch=(()=>{
     return {job_id:t.job_id,account_id:t.account_id,revision:t.revision,follow:follow.value==="follow",position_change:t.position_change};
   }
   async function start(){
-    if(real()&&!model.ownerConfirmation)return;
+    if(!ready||real()&&!model.ownerConfirmation||!instant()&&(!review.open||!ack.checked||sending||accept.disabled))return;
     const id=++token;
     lock(true);
     try{
@@ -535,15 +592,17 @@ const QuantLaunch=(()=>{
         if(id!==token||!modal.open)return;
         if(!accepted){
           ack.checked=false;
-          feedback.textContent="已取消，本批未启动";
-          requestAnimationFrame(()=>{if(ready&&modal.open)ack.focus({preventScroll:true});});
+          reviewNote.textContent="已取消交易所设置变更，本批未启动。";
+          requestAnimationFrame(()=>{if(ready&&review.open)back.focus({preventScroll:true});});
           return;
         }
       }
       feedback.textContent="正在提交任务…";
+      if(review.open)reviewNote.textContent=feedback.textContent;
       const list=ready.map(t=>({...startTarget(t),
         confirmation:mode.value==="demo"?["确认模拟盘下单",t.account_id,t.job_id].join(":"):undefined}));
       const tasks=await QuantDesk.read("runner/batch",{targets:list,review_id:reviewId,confirm_position_changes:switching||undefined,confirm_settings:adjustments.length?adjustments:undefined});
+      if(review.open)review.close();
       modal.close();
       location.hash="run";
       QuantRun.focus(tasks[0]);
@@ -582,17 +641,26 @@ const QuantLaunch=(()=>{
   }
   get("add-account").onclick=()=>QuantAccounts.open("",{mode:mode.value,exchange:direct()?QuantDesk.venue():record()?.exchange||QuantDesk.venue(),done:accountAdded});
   get("close").onclick=()=>modal.close();
+  function revise(){
+    if(sending||!review.open)return;
+    clear();validate();
+    send.focus({preventScroll:true});
+  }
+  back.onclick=revise;
+  review.oncancel=e=>{e.preventDefault();revise();};
+  ack.onchange=validate;
+  accept.onclick=()=>{if(!accept.disabled)void start();};
   modal.addEventListener("cancel",e=>{if(sending&&ready)e.preventDefault();});
   modal.addEventListener("close",()=>{++token;QuantPosition.cancel();clear();lock(false);void QuantRun.refresh();});
   get("reload").onclick=lookup;
   get("access-refresh").onclick=checkAccess;
   get("create").onclick=createReport;mode.onchange=()=>direct()?lookup():render();
   form.oninput=e=>{
-    if(e.target!==ack)clear();
+    clear();
     if(e.target===get("symbol")&&direct()){++token;detail=null;}
     validate();
   };
-  form.onsubmit=e=>{e.preventDefault();if(!get("create").hidden)void createReport();else if(!send.disabled)void (ready?start():prepare());};
+  form.onsubmit=e=>{e.preventDefault();if(!get("create").hidden)void createReport();else if(!send.disabled&&!ready)void prepare();};
   $("qx-run-accounts").onclick=()=>{ $("terminal-config").hidden=true;$("qx-params").setAttribute("aria-expanded","false");open(); };
   return {open,configure,strategyHint,updateSnapshot};
 })();

@@ -35,7 +35,8 @@ const FORMULAS: [&str; 8] = [
     "giveback",
     "wick",
 ];
-const TOP: [&str; 5] = [
+const TOP: [&str; 6] = [
+    "aggregate_exchanges",
     "execution_modules",
     "components",
     "performance_risk",

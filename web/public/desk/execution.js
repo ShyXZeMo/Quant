@@ -7,6 +7,7 @@ const QuantExecution=(()=>{
   const needsInterest=rule=>!!rule&&(rule.indicator_library?.some(row=>interest.test(row.expression))||
     (!rule.indicator_library?.length&&interest.test(rule.qxs||"")));
   const marketLabel=(venue,extras=[])=>[...new Set([venue,...extras])].map(QuantDesk.platform).join(" + ");
+  const strategyMarkets=p=>needsInterest(p?.rules)&&!p.projection?p.aggregate_exchanges||[]:[];
   const groupNote=row=>row.aggregate_exchanges?.length?" · 持仓量 "+marketLabel(row.exchange,row.aggregate_exchanges):"";
   function interestNote(coverage){
     if(!coverage?.points)return "";
@@ -27,17 +28,18 @@ const QuantExecution=(()=>{
       if(initial!==undefined){picked=new Set(initial);box.open=false;}
       primary=venue;box.hidden=!enabled;
       if(!enabled)return;
-      picked.delete(primary);
       for(const b of choices.children){
         b.disabled=b.value===primary;
         b.setAttribute("aria-pressed",String(b.disabled||picked.has(b.value)));
         b.title=b.disabled?"已包含主行情":b.textContent;
       }
       const extra=value();
-      title.textContent="持仓量 · "+(extra.length?(primary==="account"?"账户 + "+extra.map(QuantDesk.platform).join(" + "):marketLabel(primary,extra)):"跟随主行情");
+      title.textContent="持仓量 · "+(extra.length?(primary==="strategy"?"主行情 + "+extra.map(QuantDesk.platform).join(" + "):marketLabel(primary,extra)):"跟随主行情");
       const limited=extra.includes("bitget")||primary==="bitget"?" Bitget 仅返回最近一小段历史。":
         extra.includes("okx")||primary==="okx"?" OKX 最多返回 1,440 个观测。":"";
-      note.textContent="主行情始终计入。勾选其他交易所后，按基础币合计单边持仓量，价格和成交不变。"+limited;
+      note.textContent=(primary==="strategy"?"保存后用于此策略的预览、回测和新启动的任务。主行情始终计入，重复的交易所只计算一次。":
+        id==="qx-source-aggregate"?"仅用于独立指标图表。策略的持仓量在「策略配置 → 数据输入」设置。":"仅用于本次回测，主行情始终计入。")+
+        "按基础币合计单边持仓量，价格和成交不变。"+limited;
     }
     for(const [v,name] of venues){
       const b=document.createElement("button");b.type="button";b.value=v;b.textContent=name;
@@ -72,13 +74,14 @@ const QuantExecution=(()=>{
     const field=id=>document.getElementById(prefix+"-"+id);
     const signal=field("signal"),sample=field(prefix==="bt"?"sampling":"sample");
     const evaluate=field("evaluation"),matching=field("matching");
-    const group=marketGroup(prefix+"-aggregate",signal.parentElement.parentElement);
+    // Only the independent research form offers a temporary override.
+    const group=prefix==="bt"?marketGroup("bt-aggregate",signal.parentElement.parentElement):null;
     const read=()=>({evaluation:rate(evaluate.value),matching:matching.value==="exchange"?"auto":matching.value});
     let paperMatch,previous,hasInterest=false,initialGroup;
     function reset(p,saved,source){
       const cfg=p?.projection?.context;
       hasInterest=!cfg&&needsInterest(p?.rules);
-      initialGroup=saved?.aggregate_exchanges??saved?.result?.aggregate_exchanges??(saved?.result?[]:QuantDesk.group());
+      initialGroup=saved?.aggregate_exchanges??saved?.result?.aggregate_exchanges??(saved?.result?[]:strategyMarkets(p));
       const ordinary=p?.rules?.timing||p?.score_timing;
       const base=prefix==="bt"||cfg||ordinary==="close"?"close":"200ms";
       previous={source:source||saved?.result?.signal_source||"account",
@@ -91,7 +94,7 @@ const QuantExecution=(()=>{
       const local=prefix!=="bt"&&current.source==="sample"&&sources.some(([k])=>k==="sample");
       if(!previous&&!matching.disabled&&match[matching.value])paperMatch=matching.value;
       options(signal,sources,current.source);
-      group.draw(signal.value,hasInterest&&(signal.value==="account"||Object.hasOwn(QuantDesk.venues,signal.value)),initialGroup);
+      group?.draw(signal.value,hasInterest&&Object.hasOwn(QuantDesk.venues,signal.value),initialGroup);
       initialGroup=undefined;
       signal.disabled=sources.length===1;
       const steps=lockedStep?[lockedStep]:local?[10,60,300]:intervals;
@@ -107,5 +110,5 @@ const QuantExecution=(()=>{
     }
     return {signal,sample,evaluate,matching,read,reset,draw,group};
   }
-  return {venues,intervals,time,controls,clock,frequency,matching,evaluation,match,marketGroup,marketLabel,groupNote,needsInterest,interestNote};
+  return {venues,intervals,time,controls,clock,frequency,matching,evaluation,match,marketGroup,marketLabel,groupNote,needsInterest,interestNote,strategyMarkets};
 })();

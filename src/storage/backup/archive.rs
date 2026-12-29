@@ -3,6 +3,7 @@
 use super::{ACCOUNTS, Backup, MANIFEST, validate, verify};
 use anyhow::{Result, ensure};
 use std::{
+    collections::{BTreeMap, HashSet},
     fs::{self, File},
     io::{self, BufWriter, Write},
     path::{Path, PathBuf},
@@ -12,20 +13,39 @@ use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 pub(crate) struct Summary {
     pub created: i64,
     pub bytes: u64,
+    pub groups: BTreeMap<&'static str, u64>,
+}
+
+// Only aggregate sizes leave this layer. Names and identifiers in the
+// manifest may identify other users of the same installation.
+fn category(name: &str) -> &'static str {
+    match name.split('/').collect::<Vec<_>>().as_slice() {
+        ["market.sqlite3"] => "market",
+        ["market", "parquet", ..] | ["workspaces", _, "inputs", ..] => "bars",
+        ["workspaces", _, "runs", _, "job.json"] => "jobs",
+        ["workspaces", _, "runs", ..] => "reports",
+        ["workspaces", _, "signals", ..] => "signals",
+        ["models", ..] | ["workspaces", _, "models", ..] => "models",
+        ["execution", ..] => "ledgers",
+        _ => "system",
+    }
 }
 
 pub(crate) fn summary(root: &Path) -> Result<Summary> {
     let m = validate::manifest(root)?;
     ensure!(m.files.contains_key(ACCOUNTS), "备份缺少账号");
     let mut bytes = 0u64;
-    for entry in m.files.values() {
+    let mut groups = BTreeMap::new();
+    for (name, entry) in &m.files {
         bytes = bytes
             .checked_add(entry.bytes)
             .ok_or_else(|| anyhow::anyhow!("备份大小无效"))?;
+        *groups.entry(category(name)).or_default() += entry.bytes;
     }
     Ok(Summary {
         created: m.created,
         bytes,
+        groups,
     })
 }
 
@@ -41,9 +61,59 @@ impl Archive {
         Ok(Self { root, manifest })
     }
 
-    pub(crate) fn write(self, dest: impl Write) -> Result<()> {
+    pub(crate) fn identity(&self) -> Result<String> {
+        crate::domain::fingerprint(&self.manifest)
+    }
+
+    // Only discard a verified, self-contained upgrade snapshot. An extra
+    // file (even one omitted from the export), link or mount vetoes removal.
+    pub(crate) fn retire(self) -> Result<()> {
+        let root = self.root;
+        ensure!(
+            root.is_absolute() && root.canonicalize()? == root,
+            "备份位置已变化"
+        );
+        let mut expected = HashSet::from([root.join(MANIFEST), root.join("backup.sha256")]);
+        for path in self.manifest.files.keys() {
+            expected.insert(root.join("data").join(path));
+        }
+        let dirs: HashSet<_> = expected
+            .iter()
+            .flat_map(|p| p.ancestors().skip(1).take_while(|d| d.starts_with(&root)))
+            .collect();
+        for entry in walkdir::WalkDir::new(&root)
+            .follow_links(false)
+            .same_file_system(true)
+        {
+            let entry = entry?;
+            let path = entry.path();
+            ensure!(
+                (entry.file_type().is_file() && expected.contains(path))
+                    || (entry.file_type().is_dir() && dirs.contains(path)),
+                "备份目录中存在未下载的内容"
+            );
+        }
+        // Detach this single backup from the public index atomically. Only
+        // unlink the exact manifest files. Never recursively delete a tree.
+        let retired = root.with_file_name(format!(".retired-{}", uuid::Uuid::new_v4().simple()));
+        let mut dirs = dirs.into_iter().collect::<Vec<_>>();
+        dirs.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
+        fs::rename(&root, &retired)?;
+        for file in &expected {
+            fs::remove_file(retired.join(file.strip_prefix(&root)?))?;
+        }
+        for dir in dirs {
+            fs::remove_dir(retired.join(dir.strip_prefix(&root)?))?;
+        }
+        #[cfg(unix)]
+        File::open(root.parent().unwrap())?.sync_all()?;
+        Ok(())
+    }
+
+    pub(crate) fn write(&self, dest: impl Write) -> Result<()> {
         let mut zip = ZipWriter::new_stream(BufWriter::with_capacity(128 * 1024, dest));
         let options = SimpleFileOptions::default()
+            .last_modified_time(zip::DateTime::default())
             .compression_method(CompressionMethod::Deflated)
             .compression_level(Some(1))
             .unix_permissions(0o600);

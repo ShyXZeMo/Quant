@@ -12,8 +12,8 @@ import {
 } from '@lucide/vue'
 import { engineVersion, writable } from '../workspace'
 import { useSoftwareUpdate, type Software } from './useSoftwareUpdate'
-const props = defineProps<{ active: boolean }>()
-const emit = defineEmits<{ state: [status: Software] }>()
+const props = defineProps<{ active: boolean; legacyUpgrade: string; backupNotice: string }>()
+const emit = defineEmits<{ state: [status: Software]; consumed: [] }>()
 const { software, pending, issue, progress, currentStep, latest, available, check, install } =
   useSoftwareUpdate(
     () => props.active,
@@ -66,7 +66,12 @@ const title = computed(
           </span>
           <small>当前版本 v{{ software?.version || engineVersion }}</small>
         </div>
-        <button class="secondary" v-if="writable" @click="check(true)" :disabled="!!pending">
+        <button
+          class="secondary"
+          v-if="writable"
+          @click="check(true)"
+          :disabled="!!pending || downloading"
+        >
           <RefreshCw :size="15" :class="{ spinning: !!pending }" />
           检查更新
         </button>
@@ -80,7 +85,8 @@ const title = computed(
           <b>{{ title }}</b>
           <p v-if="issue">{{ issue }}</p>
           <small v-else-if="currentStep >= 0">
-            正在升级至 v{{ progress?.version }} · 关闭网页后仍会继续
+            正在升级至 v{{ progress?.version }} ·
+            {{ software?.backup_transfer ? '请保持页面打开，升级后自动下载备份' : '关闭网页后仍会继续' }}
           </small>
           <small v-else-if="!pending">{{ checked }}</small>
         </div>
@@ -102,7 +108,14 @@ const title = computed(
           <div v-if="software.managed" class="pref-notice">
             <ShieldCheck :size="18" />
             <div>
-              <b>自动备份，短暂重启全站</b>
+              <b>
+                {{
+                  software.backup_transfer ? '自动备份到本机，短暂重启全站' : '自动备份，短暂重启全站'
+                }}
+              </b>
+              <small v-if="software.backup_transfer">
+                请保持页面打开。有目录选择提示时，选择受保护的本机目录。核验通过后自动移除对应服务器副本。
+              </small>
               <small>有未完成的任务时会取消升级。</small>
             </div>
           </div>
@@ -122,8 +135,19 @@ const title = computed(
         software?.managed &&
         software.administrator &&
         software.backup_download &&
-        currentStep < 0
+        currentStep < 0 &&
+        !pending
       "
+      :transfer="!!software.backup_transfer"
+      :notice="backupNotice"
+      :legacy-upgrade="
+        software.progress?.phase === 'healthy' &&
+        software.version === software.progress.version &&
+        software.version === legacyUpgrade
+          ? legacyUpgrade
+          : ''
+      "
+      @consumed="emit('consumed')"
       @downloading="downloading = $event"
     />
     <section class="pref-block">

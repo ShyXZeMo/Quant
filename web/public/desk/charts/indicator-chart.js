@@ -288,21 +288,23 @@ function createIndicatorChartLayers(pricePanel, redraw, requestHistory, bindNavi
     applyOrder();
     return true;
   }
-  function request(bars,first,end,interval,revision,symbol,exchange) {
+  function request(bars,first,end,interval,revision,symbol,exchange,profile) {
     if(!library.length||first>=end)return;
     const from=Math.max(0,first-Math.max(180,warmup));
-    const key=[interval,revision,from,first,end].join("/");
+    const extra=profile?QuantExecution.strategyMarkets(profile):QuantDesk.group();
+    const marketKey=[interval,exchange,symbol,extra.join(",")].join("/")+"/";
+    const key=[marketKey,revision,from,first,end].join("/");
     if(key===requestKey)return;
     requestKey=key;clearTimeout(timer);controller?.abort();controller=null;
     const input=bars.slice(from,end);
     // Keep readings already calculated from the same candles when the user pans or zooms.
-    const revisionKey=interval+"/"+revision;
+    const revisionKey=marketKey+revision;
     if(seriesKey!==revisionKey){
       // A quote refresh usually changes only the forming candle. Preserve the
       // unchanged prefix while replacing every reading after the first change.
       const i=input.findIndex(b=>b.ts===sourceBars[0]?.ts);
       let n=0;
-      if(seriesKey?.startsWith(interval+"/")&&i>=0){
+      if(seriesKey?.startsWith(marketKey)&&i>=0){
         while(n<sourceBars.length&&i+n<input.length&&
               ["ts","open","high","low","close","volume"].every(k=>input[i+n][k]===sourceBars[n][k]))n++;
       }
@@ -314,7 +316,7 @@ function createIndicatorChartLayers(pricePanel, redraw, requestHistory, bindNavi
     timer=setTimeout(async()=>{
       const current=new AbortController();controller=current;
       try{
-        const reply=await api("/api/indicator-series",{indicator_library:library,interval,symbol,exchange,offset:first-from,...QuantDesk.groupParams(),
+        const reply=await api("/api/indicator-series",{indicator_library:library,interval,symbol,exchange,offset:first-from,...QuantDesk.groupParams(extra),
           bars:input.map(b=>[b.ts,b.open,b.high,b.low,b.close,b.volume])},current);
         if(controller!==current||requestKey!==key)return;
         timestamps=new Map(reply.timestamps.map((ts,i)=>[ts,i]));values=reply.series;sourceBars=input;

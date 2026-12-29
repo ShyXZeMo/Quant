@@ -42,7 +42,7 @@ pub struct Request {
     pub trade_archive: Option<String>,
     pub exchange: Option<String>,
     pub signal_source: Option<SignalSource>,
-    pub aggregate_exchanges: MarketGroup,
+    pub aggregate_exchanges: Option<MarketGroup>,
     pub symbol: String,
     pub start: String,
     pub end: String,
@@ -98,7 +98,7 @@ impl SignalSource {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Research {
-    /// Optional public market group, independent of the saved rules and
+    /// Resolved market group, frozen independently of future edits and
     /// never used for order routing or for replacing a missing price.
     #[serde(default, skip_serializing_if = "MarketGroup::is_empty")]
     pub aggregate_exchanges: MarketGroup,
@@ -295,14 +295,6 @@ impl Research {
         now: i64,
     ) -> Result<Self> {
         let until = parse(&request.end)?;
-        ensure!(
-            request.aggregate_exchanges.is_empty()
-                || ((matches!(source, Source::Public) || request.signal_source.is_some())
-                    && !request.require_daily
-                    && request.trade_archive.is_none()
-                    && !request.workspace_snapshot),
-            "行情聚合需要公开行情，不能混用示例、日档或本地快照"
-        );
         if let Some(mode) = request.signal_source {
             ensure!(
                 !matches!(mode, SignalSource::Account | SignalSource::Strategy),
@@ -336,8 +328,18 @@ impl Research {
             serde_json::to_vec(&profile)?.len() <= 262144,
             "策略草稿过大"
         );
+        let mut aggregate_exchanges =
+            super::profile::interest_markets(&profile, request.aggregate_exchanges.take())?;
         ensure!(
-            request.aggregate_exchanges.is_empty()
+            aggregate_exchanges.is_empty()
+                || ((matches!(source, Source::Public) || request.signal_source.is_some())
+                    && !request.require_daily
+                    && request.trade_archive.is_none()
+                    && !request.workspace_snapshot),
+            "行情聚合需要公开行情，不能混用示例、日档或本地快照"
+        );
+        ensure!(
+            aggregate_exchanges.is_empty()
                 || (!super::calibration::selected(&profile)
                     && !super::calibrated::selected(&profile)),
             "已绑定信号模型的策略不能更改聚合行情"
@@ -483,13 +485,11 @@ impl Research {
         };
         let mut settings = request.research_settings.unwrap_or_default();
         settings.initial_usdt.get_or_insert(HISTORY_CAPITAL);
-        if !request.aggregate_exchanges.is_empty() {
-            request
-                .aggregate_exchanges
-                .remove(&exchange.parse::<Venue>()?);
+        if !aggregate_exchanges.is_empty() {
+            aggregate_exchanges.remove(&exchange.parse::<Venue>()?);
         }
         let mut run = Self {
-            aggregate_exchanges: request.aggregate_exchanges,
+            aggregate_exchanges,
             exchange,
             profile,
             revision: request.revision,

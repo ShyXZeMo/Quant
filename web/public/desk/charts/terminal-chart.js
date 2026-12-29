@@ -2975,7 +2975,7 @@ function createGateCandleChart(mountPoints=null) {
        (chosen<0||chosen>=visible.length||visible[chosen].ts!==selection||selection<start))clearInspection();
     const selected=selection===null?visible.length-1:chosen;
     const markerRows=extra?visible.slice(lowerBound(start)-first):visible;
-    indicatorLayers.request(bars,first,stop,interval,feedRevision,symbol,mountPoints?QuantDesk.venue():rt.exchange||QuantDesk.venue());
+    indicatorLayers.request(bars,first,stop,interval,feedRevision,symbol,mountPoints?QuantDesk.venue():rt.exchange||QuantDesk.venue(),directionProfile);
     const markers=collectMarkers(markerRows,frame);
     scheduleReceipts();
     const selectionMarkers=markers.filter(marker=>marker.ts===visible[selected].ts&&marker.fill);

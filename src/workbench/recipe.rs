@@ -56,6 +56,7 @@ fn convert(p: &Value, fallback: &str) -> Result<Value> {
     }
     result["rules"] = rules;
     for key in [
+        "aggregate_exchanges",
         "performance_risk",
         "components",
         "projection",
@@ -173,6 +174,7 @@ fn behavior(p: &Value) -> Result<String> {
     fingerprint(&(
         plan.strategy,
         sim,
+        profile::interest_markets(p, None)?,
         &p["margin_mode"],
         &p["bitget_margin_mode"],
         &p["rules"]["risk"]["take_roe_pct"],

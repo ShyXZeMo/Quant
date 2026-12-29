@@ -189,7 +189,9 @@ const QuantTerminal = (()=>{
     const frozen=historical&&!m.task?.follow?{id:m.job.id,seconds:m.job.sample_seconds,archive:r.archive,
       start:Date.parse(m.job.start+(m.job.start.includes("T")?"Z":"T00:00Z"))/1000,end:until}:null;
     const reportEnd=historical?(m.task?.follow&&m.activity?.view?.last_ts||until||null):null;
-    window.GateTerminalChart.update({active:true,exchange,symbol,reportEnd,frozen,symbols:[...state.symbols],running:m.active,profile:p,
+    const extra=m.job?.aggregate_exchanges??r?.aggregate_exchanges;
+    const profile=p&&Array.isArray(extra)?{...p,aggregate_exchanges:extra}:p;
+    window.GateTerminalChart.update({active:true,exchange,symbol,reportEnd,frozen,symbols:[...state.symbols],running:m.active,profile,
       taskScope:scope,replayScope:scope,indicator_library:inputs(p).indicator_library||p?.indicator_library||[],
       chartSources:m.chartProfiles.map(q=>({id:q.id,name:q.name,profile:q,library:inputs(q).indicator_library||q.indicator_library||[]})),
       workspaceId:state.user?.id,profileId:p?.id,fills,fillMarket,

@@ -20,7 +20,9 @@
 
 ## 持仓量来源
 
-`backtest_submit` 选择 `source="public"` 和 `exchange="gate"` 时，持仓量自动读取对应的 Gate 永续合约。直接运行默认 `signal_source="account"`，每户分别跟随自己的交易所。研究与直接运行都可附加 `aggregate_exchanges=["binance"]`，将币安和主信号行情的持仓量按同一时刻相加，交易所自动去重。省略数组即可只用主交易所。
+`backtest_submit` 选择 `source="public"` 和 `exchange="gate"` 时，持仓量自动读取对应的 Gate 永续合约。直接运行默认 `signal_source="account"`，每户分别跟随自己的交易所。策略配置可通过路径 `/aggregate_exchanges` 读写附加交易所。保存 `["binance"]` 即将币安和主信号行情的持仓量按同一时刻相加，交易所自动去重。保存空数组则恢复跟随主行情。
+
+研究与直接运行省略 `aggregate_exchanges` 会继承该策略的设置。传非空数组替换本次附加来源，显式传 `[]` 可仅在本次使用主交易所。提交前核对策略修订号，修改配置不会改写已运行的任务。
 
 选择聚合后，核对报告的 `aggregate_exchanges`、持仓量来源及缺口说明。不同组合各自复用回测，不能和 `require_daily=true` 一起使用。详见[工作台行情设置](workbench.md#跟随行情与聚合持仓量)。
 

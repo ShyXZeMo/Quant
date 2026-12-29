@@ -135,11 +135,13 @@ onMounted(() => run(load))
                 {{
                   item === 'member'
                     ? '管理自己的工作区'
-                    : site?.backup_download
-                      ? '管理邀请、升级全站并下载所有账号的备份'
-                      : site?.managed
-                        ? '管理邀请与站点升级'
-                        : '管理自己的工作区与注册邀请'
+                    : site?.backup_transfer
+                      ? '管理邀请、升级全站，下载并核验清理全站升级备份'
+                      : site?.backup_download
+                        ? '管理邀请、升级全站并下载所有账号的备份'
+                        : site?.managed
+                          ? '管理邀请与站点升级'
+                          : '管理自己的工作区与注册邀请'
                 }}
               </small>
             </button>

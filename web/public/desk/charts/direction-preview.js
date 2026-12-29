@@ -2,7 +2,7 @@
 
 function chartDirectionReader(exchange,symbol){
   return (profile,start,end,controller,sample_seconds,visible)=>
-    api("/api/terminal/signals",{exchange,symbol,profile,start,end,sample_seconds,visible,...(profile.projection?{}:QuantDesk.groupParams())},controller);
+    api("/api/terminal/signals",{exchange,symbol,profile,start,end,sample_seconds,visible},controller);
 }
 
 // A missing interval is different from an interval with zero admissions.

@@ -210,7 +210,8 @@ function backtestBody(fresh=false,allHistory=false,align=true){
   if(!/^[A-Z0-9_]{1,40}$/.test(symbol))throw new Error("请填写有效的合约代码。");
   const exchange=researchExchange(),archive=p?.projection||frozenSource(p)||externalHistory(p)?null:QuantDesk.archive();
   if(archive&&archive.instrument.symbol!==symbol)throw Error("所选归档为 "+archive.instrument.symbol+"，请更换策略或行情。");
-  const body={symbol,exchange,start,end,prefer_existing:!fresh,...clocks.group.params()};
+  const body={symbol,exchange,start,end,prefer_existing:!fresh};
+  if(!clocks.group.box.hidden)body.aggregate_exchanges=clocks.group.value();
   if(!p.execution_modules?.calibrated)body.runtime=clocks.read();
   if(externalHistory(p))body.signal_source=exchange;
   else if(publicModel(p))body.workspace_snapshot=true;

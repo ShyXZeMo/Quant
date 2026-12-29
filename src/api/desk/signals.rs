@@ -25,7 +25,7 @@ static PERMITS: Semaphore = Semaphore::const_new(2);
 pub(super) struct Input {
     exchange: Option<String>,
     #[serde(default)]
-    aggregate_exchanges: crate::exchange::venue::MarketGroup,
+    aggregate_exchanges: Option<crate::exchange::venue::MarketGroup>,
     symbol: String,
     profile: Value,
     #[serde(default)]
@@ -49,7 +49,9 @@ pub(super) async fn signals(
     };
     validate_range(&q)?;
     if calibration::selected(&q.profile) {
-        if !q.aggregate_exchanges.is_empty() {
+        if !crate::workbench::profile::interest_markets(&q.profile, q.aggregate_exchanges)?
+            .is_empty()
+        {
             return Err(anyhow::anyhow!("已绑定的模型使用原始信号行情").into());
         }
         if !matches!(tape, Source::Public) {
@@ -125,7 +127,10 @@ async fn compute(tape: Source, q: Input, preview: bool) -> Result<Value> {
         "信号历史过长，请缩小图表范围"
     );
     let data = Research {
-        aggregate_exchanges: q.aggregate_exchanges,
+        aggregate_exchanges: crate::workbench::profile::interest_markets(
+            &q.profile,
+            q.aggregate_exchanges,
+        )?,
         exchange: tape.venue(q.exchange.as_deref())?,
         from,
         until,

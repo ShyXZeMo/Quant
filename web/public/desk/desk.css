@@ -107,7 +107,6 @@ body.auth-required #workspace-user-title::before{content:"QuantXZeMo";display:bl
 #batch-launch-dialog .dialog-head{flex:none}
 #batch-launch-dialog .batch-actions{flex:none;gap:8px;margin-top:12px;padding-top:10px}
 #batch-launch-dialog .batch-fields :is(select,input){width:100%;min-width:0;text-overflow:ellipsis}
-#batch-ack-row{scroll-margin-bottom:8px}
 #account-dialog:has(#account-details:not([hidden])){width:min(500px,calc(100% - 26px))}
 #account-form>.qx-actions{margin:16px 0 6px}
 #account-delete{margin-left:auto;color:var(--down)}

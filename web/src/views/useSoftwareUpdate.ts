@@ -1,6 +1,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api, HttpError } from '../api'
 import { hasDeskEdits, writable } from '../workspace'
+import { prepareTransfer } from './backupTransfer'
 
 const phases = {
   idle: '',
@@ -30,6 +31,7 @@ export interface Software {
   managed?: boolean
   administrator?: boolean
   backup_download?: boolean
+  backup_transfer?: boolean
   progress?: Progress
   unreachable?: boolean
 }
@@ -54,7 +56,7 @@ export function useSoftwareUpdate(active: () => boolean, publish: (s: Software) 
 
   // Only poll after a handoff. Never repeat an installation request if
   // the service switches listeners or the browser loses its connection.
-  async function follow(job: Progress) {
+  async function follow(job: Progress, transfer?: Awaited<ReturnType<typeof prepareTransfer>>) {
     const deadline = Date.now() + 12 * 60_000
     progress.value = job
     pending.value = phases[job.phase]
@@ -79,9 +81,24 @@ export function useSoftwareUpdate(active: () => boolean, publish: (s: Software) 
       if (!p || p.id !== job.id || p.version !== job.version)
         throw new Error('升级状态已变化，请检查当前站点版本。')
       if (p.phase === 'healthy' && status.version === job.version) {
+        // Only the tab that submitted this exact installation has a
+        // transfer. A second administrator watching progress never exports.
+        let receipt = ''
+        if (transfer) {
+          try {
+            if (!status.administrator || !status.backup_transfer)
+              throw Error('请在管理员个人工作区核对备份。')
+            receipt = await transfer((text) => (pending.value = text))
+          } catch (e) {
+            throw Error(
+              '升级已完成，备份迁移未确认。' + (e instanceof Error ? e.message : '请刷新备份列表。'),
+            )
+          }
+        }
         if (active() && !hasDeskEdits()) {
           try {
-            sessionStorage.setItem('qx:updated', job.version)
+            sessionStorage.setItem('qx:updated', 'done:' + job.version)
+            if (receipt) sessionStorage.setItem('qx:backup-notice', receipt)
           } catch {
             /* unavailable */
           }
@@ -162,6 +179,13 @@ export function useSoftwareUpdate(active: () => boolean, publish: (s: Software) 
     pending.value = info.managed ? '正在核对站点任务' : '正在下载、校验并备份'
     issue.value = ''
     try {
+      // Directory access needs the original click, before the service
+      // restarts. Canceling the picker sends no installation request.
+      const transfer =
+        info.managed && info.administrator && info.backup_transfer
+          ? await prepareTransfer(target.version)
+          : undefined
+      if (disposed || !active() || !writable.value || hasDeskEdits()) return
       const result = await api<{ version: string; restart: boolean; progress?: Progress }>(
         '/software',
         'POST',
@@ -170,7 +194,7 @@ export function useSoftwareUpdate(active: () => boolean, publish: (s: Software) 
       if (info.managed) {
         if (!result.progress || result.progress.version !== target.version)
           throw new Error('未收到升级进度，请刷新核对。')
-        await follow(result.progress)
+        await follow(result.progress, transfer)
         return
       }
       if (result.restart) {
@@ -192,7 +216,12 @@ export function useSoftwareUpdate(active: () => boolean, publish: (s: Software) 
       }
       if (!disposed && !hasDeskEdits()) location.reload()
     } catch (e) {
-      issue.value = e instanceof Error ? e.message : '安装失败'
+      issue.value =
+        e instanceof DOMException && e.name === 'AbortError'
+          ? '已取消选择备份目录，未开始升级。'
+          : e instanceof Error
+            ? e.message
+            : '安装失败'
     } finally {
       pending.value = ''
     }

@@ -220,6 +220,64 @@ async fn market_group_round_trips_without_starting_a_worker() -> Result<()> {
 }
 
 #[tokio::test]
+async fn saved_interest_group_is_per_strategy_and_unset_is_different_from_empty() -> Result<()> {
+    let (_tmp, db, g) = fixture(Scope::Research).await?;
+    let ctx = Context {
+        db: &db,
+        grant: &g,
+        request: None,
+    };
+    let mut c = Catalog::load(&db, ctx.access(), None).await?;
+    let source = "qxs 1\nstrategy OI-SET \"OI\"\nsymbol ETH_USDT\nperiod 15m\nuse oi_qty\nlong = oi_qty > 0\nsize = 25\n";
+    let mut p =
+        crate::strategy::script::compile(source, &c.indicator_catalog, &Default::default())?
+            .profile;
+    p["aggregate_exchanges"] = json!(["gate", "binance"]);
+    c.put(p, true)?;
+    c.commit(&db, ctx.access(), 0, "OI-SET".into())
+        .await?
+        .unwrap();
+    let mut query = batch();
+    query["revision"] = json!(1);
+    query["source"] = json!("public");
+    query["exchange"] = json!("gate");
+    query["variants"] = json!([{"strategy_id":"OI-SET"},{"strategy_id":"D2-1"}]);
+    let inherited = dispatch(&ctx, "backtest_submit", query.clone()).await?;
+    let first = &inherited["jobs"][0];
+    assert_eq!(first["aggregate_exchanges"], json!(["binance"]));
+    assert_eq!(inherited["jobs"][1]["aggregate_exchanges"], json!([]));
+    query["aggregate_exchanges"] = json!([]);
+    let one = dispatch(&ctx, "backtest_submit", query).await?;
+    assert_eq!(one["jobs"][0]["aggregate_exchanges"], json!([]));
+    assert_ne!(first["job_id"], one["jobs"][0]["job_id"]);
+    let mut change = json!({"revision":1,"strategy_id":"OI-SET","target_id":"OI-SET","replace":true,
+        "changes":{"/aggregate_exchanges":["bad"]}});
+    assert!(
+        dispatch(&ctx, "strategy_save", change.clone())
+            .await
+            .is_err()
+    );
+    change["changes"]["/aggregate_exchanges"] = json!([]);
+    let saved = dispatch(&ctx, "strategy_save", change).await?;
+    assert_eq!(saved["revision"], 2);
+    let read = dispatch(
+        &ctx,
+        "strategy_get",
+        json!({"strategy_id":"OI-SET","path":"/aggregate_exchanges"}),
+    )
+    .await?;
+    assert_eq!(read["profile"], json!([]));
+    let old = dispatch(
+        &ctx,
+        "backtest_detail",
+        json!({"job_id":first["job_id"],"section":"profile"}),
+    )
+    .await?;
+    assert_eq!(old["aggregate_exchanges"], json!(["binance"]));
+    Ok(())
+}
+
+#[tokio::test]
 async fn batch_strategy_deletion_is_atomic_recoverable_and_keeps_the_default() -> Result<()> {
     let (_tmp, db, g) = fixture(Scope::Research).await?;
     let ctx = Context {

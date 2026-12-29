@@ -181,16 +181,27 @@ for (const symbol of ['BTC_USDT', 'ETH_USDT']) {
     const gate = review()
     await market.selectOption('gate')
     expect((await (await gate).json()).result.signal_exchange).toBe('gate')
-    const group = page.locator('#batch-aggregate')
+    await expect(page.locator('#batch-aggregate')).toHaveCount(0)
+    await page.locator('#batch-close').click()
+    await page.locator('[data-strategy-step="1"]').click()
+    const group = page.locator('#strategy-aggregate')
     await group.locator('summary').click()
-    await expect(group.locator('[value="gate"]')).toBeDisabled()
-    const combined = review()
+    await expect(group.locator('[value="gate"]')).toBeEnabled()
     await group.locator('[value="binance"]').click()
+    await expect(group.locator('summary')).toHaveText('持仓量 · 主行情 + 币安')
+    await page.locator('[data-strategy-step="5"]').click()
+    await page.locator('#save-profile').click()
+    await expect(page.locator('#profile-message')).toContainText('已保存')
+    await page.goto(base + '/#run')
+    await page.goto(base + '/#strategies/DAILY')
+    await expect(page.locator('#p-id')).toHaveValue('DAILY')
+    await page.locator('[data-strategy-step="1"]').click()
+    await expect(group.locator('summary')).toHaveText('持仓量 · 主行情 + 币安')
+    await page.locator('[data-strategy-step="5"]').click()
+    const combined = review()
+    await page.locator('#activate-profile').click()
     const combinedReply = await combined
-    expect(combinedReply.request().postDataJSON()).toMatchObject({
-      signal_source: 'gate',
-      aggregate_exchanges: ['binance'],
-    })
+    expect(combinedReply.request().postDataJSON().aggregate_exchanges).toBeUndefined()
     expect((await combinedReply.json()).result.aggregate_exchanges).toEqual(['binance'])
     await expect(page.locator('.batch-signal-market').first()).toContainText('持仓量 Gate + 币安')
     if (minute) {
@@ -207,8 +218,7 @@ for (const symbol of ['BTC_USDT', 'ETH_USDT']) {
     // as a user would, without racing a second reload against that redirect.
     await page.locator('#batch-close').click()
     await expect(page.locator('#p-id')).toHaveValue('DAILY')
-    // Use the shared preference only on the second pass. A changed group
-    // must survive the workspace reload without rewriting the saved QXS.
+    // An independent chart preference cannot replace a strategy's own group.
     if (minute) {
       await page.locator('#nav-open').click()
       await page.locator('#qx-source-open').click()
@@ -216,8 +226,8 @@ for (const symbol of ['BTC_USDT', 'ETH_USDT']) {
       const picker = page.locator('#qx-source-aggregate')
       await picker.locator('summary').click()
       await expect(picker.locator('[value="gate"]')).toBeDisabled()
-      await picker.locator('[value="binance"]').click()
-      await expect(picker.locator('summary')).toContainText('Gate + 币安')
+      await picker.locator('[value="bitget"]').click()
+      await expect(picker.locator('summary')).toContainText('Gate + Bitget')
       await fits(page)
       await page.locator('#qx-source-confirm').click()
       await expect(page.locator('#qx-source-name')).toHaveText('公开行情')
@@ -239,10 +249,10 @@ for (const symbol of ['BTC_USDT', 'ETH_USDT']) {
     await expect(page.locator('#bt-signal [value="sample"]')).toHaveCount(0)
     await page.locator('#bt-more').click()
     const backtestGroup = page.locator('#bt-aggregate')
-    await expect(backtestGroup.locator('summary')).toContainText(minute ? 'Gate + 币安' : '跟随主行情')
+    await expect(backtestGroup.locator('summary')).toContainText('Gate + 币安')
     await backtestGroup.locator('summary').click()
     await expect(backtestGroup.locator('[value="gate"]')).toBeDisabled()
-    const venue = minute ? 'okx' : 'binance'
+    const venue = 'okx'
     const sent = page.waitForRequest(
       (r) =>
         r.url().endsWith('/api/desk/backtest') && r.postDataJSON().aggregate_exchanges?.includes(venue),
@@ -250,9 +260,16 @@ for (const symbol of ['BTC_USDT', 'ETH_USDT']) {
     await backtestGroup.locator('[value="' + venue + '"]').click()
     expect((await sent).postDataJSON()).toMatchObject({
       exchange: 'gate',
-      aggregate_exchanges: minute ? ['okx', 'binance'] : ['binance'],
+      aggregate_exchanges: ['okx', 'binance'],
     })
     await expect(page.locator('#bt-signal')).toHaveValue('gate')
+    await backtestGroup.locator('[value="okx"]').click()
+    const single = page.waitForRequest(
+      (r) =>
+        r.url().endsWith('/api/desk/backtest') && r.postDataJSON().aggregate_exchanges?.length === 0,
+    )
+    await backtestGroup.locator('[value="binance"]').click()
+    expect((await single).postDataJSON().aggregate_exchanges).toEqual([])
     await fits(page)
     expect(errors).toEqual([])
   })

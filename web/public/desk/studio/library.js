@@ -1,5 +1,14 @@
 "use strict";
 
+const strategyInterest=QuantExecution.marketGroup("strategy-aggregate",$("strategy-step-1").querySelector(".paper-choices"));
+strategyInterest.box.onchange=()=>{
+  if(state.readOnly||state.profileBusy||!factorEdit)return;
+  state.dirty=true;
+  a3Message("");
+  formControls();
+  scheduleRuleFeed(0);
+};
+
 function signalParameters(){
   const defs=decisionEdit?.indicator_library||[];
   const spec=[["ut_trail",/^UTTRAIL\(\s*([\d.]+)\s*,\s*(\d+)\s*\)$/i],["ut_signal",/^UTCROSS\(\s*ut_trail\s*,\s*([01])\s*\)$/i],["hull_ma",/^HULL\(\s*(\d+)\s*\)$/i]];
@@ -40,6 +49,7 @@ function editProfile(profile,isNew=false) {
     for(const id of ["strategy-identity","entry-model","market-model","news-control","work-review"])$(id).open=false;
   }
   state.modelSource=profile;state.originalScoreForm=null;
+  strategyInterest.draw("strategy",false,QuantExecution.strategyMarkets(profile));
   if(QuantCalibration.mount(profile)){
     state.draft=structuredClone(profile);state.isNew=isNew;state.dirty=isNew;state.profileConflict=false;
     StrategyComponents.load(null);

@@ -31,9 +31,9 @@ pub(super) struct Launch {
     /// 默认 account 跟随每个执行账户。也可选 gate、bitget、okx、binance 或逐笔数据源的 strategy。
     #[serde(default)]
     signal_source: crate::workbench::replay::SignalSource,
-    /// 可选的附加交易所，与信号市场去重后聚合单边基础币持仓量。成交仍由账户决定。
+    /// 省略时沿用策略的持仓量设置。[] 仅用主行情。指定交易所会与信号市场去重后合计持仓量，不改变成交账户。
     #[serde(default)]
-    aggregate_exchanges: crate::exchange::venue::MarketGroup,
+    aggregate_exchanges: Option<crate::exchange::venue::MarketGroup>,
     /// 基础 K 线。秒数不影响盘中成交推送频率。
     sample_seconds: u32,
     /// 旧客户端兼容字段。新任务使用 runtime.evaluation，两者不要同时传入。

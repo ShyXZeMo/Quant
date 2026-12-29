@@ -31,8 +31,18 @@ const tabs = computed(() => [
   { id: 'software', text: '软件更新', icon: RefreshCw },
 ])
 const section = ref('spaces')
+const legacyUpgrade = ref('')
+const backupNotice = ref('')
+function clearUpgradeNotice() {
+  legacyUpgrade.value = ''
+  backupNotice.value = ''
+}
 try {
-  if (sessionStorage.getItem('qx:updated')) {
+  const marker = sessionStorage.getItem('qx:updated')
+  if (marker) {
+    if (/^\d+\.\d+\.\d+$/.test(marker)) legacyUpgrade.value = marker
+    backupNotice.value = sessionStorage.getItem('qx:backup-notice') || ''
+    sessionStorage.removeItem('qx:backup-notice')
     sessionStorage.removeItem('qx:updated')
     section.value = 'software'
   }
@@ -249,6 +259,9 @@ onMounted(load)
     <SoftwareUpdate
       v-show="section === 'software'"
       :active="section === 'software'"
+      :legacy-upgrade="legacyUpgrade"
+      :backup-notice="backupNotice"
+      @consumed="clearUpgradeNotice"
       @state="software = $event"
     />
   </div>

@@ -371,13 +371,6 @@
               </a>
             </div>
             <p class="binding-note" id="batch-risk"></p>
-            <div id="batch-confirm" hidden>
-              <div id="batch-plan"></div>
-              <label class="check" id="batch-ack-row" hidden>
-                <input type="checkbox" id="batch-ack" />
-                <span id="batch-ack-text"></span>
-              </label>
-            </div>
           </fieldset>
         </div>
         <div class="batch-actions">
@@ -386,6 +379,26 @@
           <button type="submit" class="button primary" id="batch-submit">核对账户与参数</button>
         </div>
       </form>
+    </dialog>
+    <dialog
+      id="batch-confirm"
+      aria-labelledby="batch-confirm-title"
+      aria-describedby="batch-confirm-note"
+    >
+      <div class="mode-heading">
+        <h2 id="batch-confirm-title">复核运行参数</h2>
+        <span id="batch-confirm-mode"></span>
+      </div>
+      <div id="batch-plan" tabindex="0"></div>
+      <p id="batch-confirm-note" role="status"></p>
+      <label class="check" id="batch-ack-row">
+        <input type="checkbox" id="batch-ack" />
+        <span id="batch-ack-text"></span>
+      </label>
+      <div class="mode-actions">
+        <button type="button" class="button" id="batch-back" autofocus>返回修改</button>
+        <button type="button" class="button primary" id="batch-accept" disabled>确认启动</button>
+      </div>
     </dialog>
     <dialog
       id="batch-position-dialog"
@@ -1864,7 +1877,11 @@
                           </label>
                           <label class="contract-margin-field">
                             合约保证金模式
-                            <select id="contract-margin-mode" aria-describedby="contract-margin-note">
+                            <select
+                              id="contract-margin-mode"
+                              aria-describedby="contract-margin-note"
+                              disabled
+                            >
                               <option value="inherit">沿用原设置</option>
                               <option value="isolated">逐仓</option>
                               <option value="crossed">全仓</option>
