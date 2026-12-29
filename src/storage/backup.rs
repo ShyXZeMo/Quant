@@ -1,6 +1,7 @@
 //! Portable, verifiable backups. Only named data classes enter the snapshot,
 //! never session keys, WAL sidecars, logs, temporary attempts or lock files.
 pub(crate) mod archive;
+mod compact;
 #[cfg(test)]
 mod tests;
 mod validate;
@@ -31,7 +32,7 @@ pub struct Backup {
     pub files: BTreeMap<String, FileInfo>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FileInfo {
     pub bytes: u64,
@@ -231,12 +232,15 @@ async fn pending_markets(
     Ok(pending)
 }
 
-async fn committed(root: &Path) -> Result<HashSet<String>> {
+async fn committed(root: &Path, compact: bool) -> Result<HashSet<String>> {
     let mut approved = HashSet::new();
     if !root.join("app.sqlite3").is_file() {
         return Ok(approved);
     }
     let mut db = open(&root.join("app.sqlite3"), true).await?;
+    if compact {
+        compact::ensure_idle(&mut db).await?;
+    }
     let rows: Vec<(String, String, Option<String>, String)> =
         sqlx::query_as("SELECT workspace,id,attempt,status FROM jobs")
             .fetch_all(&mut db)
@@ -248,7 +252,9 @@ async fn committed(root: &Path) -> Result<HashSet<String>> {
             continue;
         }
         let base = format!("workspaces/{ws}/runs/{id}");
-        approved.insert(format!("{base}/job.json"));
+        if !compact || status != "completed" {
+            approved.insert(format!("{base}/job.json"));
+        }
         if status == "completed" {
             let name = attempt.context("已完成任务缺少尝试编号")?;
             let folder = format!("{base}/attempts/{name}");
@@ -349,30 +355,44 @@ pub async fn create(root: &Path, output: &Path) -> Result<Backup> {
 }
 
 pub async fn snapshot(root: &Path, output: &Path, include_accounts: bool) -> Result<Backup> {
+    save(root, output, include_accounts, false).await
+}
+
+/// The CLI, site manager and portable updater use the same compact policy.
+pub async fn compact_snapshot(
+    root: &Path,
+    output: &Path,
+    include_accounts: bool,
+) -> Result<Backup> {
+    save(root, output, include_accounts, true).await
+}
+
+async fn save(root: &Path, output: &Path, include_accounts: bool, compact: bool) -> Result<Backup> {
     ensure!(root.is_dir(), "数据目录不存在");
     let guard = lock(root, true).context("有写入事务，暂时无法取得一致快照")?;
-    snapshot_files(root, output, include_accounts, Some(guard)).await
+    snapshot_files(root, output, include_accounts, compact, Some(guard)).await
 }
 
 /// The updater already holds the exclusive guard and keeps it across cutover.
 pub(crate) async fn before_update(root: &Path, output: &Path, _guard: &File) -> Result<Backup> {
-    snapshot_files(root, output, true, None).await
+    snapshot_files(root, output, true, true, None).await
 }
 
 async fn snapshot_files(
     root: &Path,
     output: &Path,
     include_accounts: bool,
+    compact: bool,
     guard: Option<File>,
 ) -> Result<Backup> {
     let stage = output_stage(root, output, false)?;
-    let approved = committed(root).await?;
+    let approved = committed(root, compact).await?;
     let mut files = BTreeMap::new();
     let mut selected = Vec::new();
     let data = stage.path().join("data");
     if include_accounts {
         copy_accounts(root, &data).await?;
-        selected.push(ACCOUNTS.to_string());
+        selected.push((ACCOUNTS.to_string(), ACCOUNTS.to_string()));
     }
     let walker = WalkDir::new(root)
         .follow_links(false)
@@ -383,6 +403,14 @@ async fn snapshot_files(
             }
             let name = entry.file_name().to_string_lossy();
             if name.starts_with('.') {
+                return false;
+            }
+            if compact
+                && ((entry.depth() == 1 && name == "market")
+                    || (entry.depth() == 3
+                        && name == "inputs"
+                        && entry.path().starts_with(root.join("workspaces"))))
+            {
                 return false;
             }
             if entry.depth() == 1 && entry.file_type().is_dir() {
@@ -406,10 +434,15 @@ async fn snapshot_files(
         }
         let raw = src.strip_prefix(root)?;
         let name = raw.to_string_lossy().replace('\\', "/");
-        if !allowed(&name) {
+        let rel = if compact {
+            compact::source(&name)
+        } else {
+            name
+        };
+        if !allowed(&rel) || compact && !compact::keep(&rel) {
             continue;
         }
-        let rel = relative(raw)?;
+        let original = relative(raw)?;
         if rel.starts_with("workspaces/") && rel.split('/').nth(2) == Some("runs") {
             let folder = rel.rsplit_once('/').unwrap().0;
             if !approved.contains(&rel) && !approved.contains(folder) {
@@ -421,17 +454,26 @@ async fn snapshot_files(
             fs::create_dir_all(dest.parent().unwrap())?;
             copy_db(src, &dest).await?;
         }
-        selected.push(rel);
+        selected.push((original, rel));
     }
     // Reports and archives are immutable once published. Do not hold up a
     // running trader for their potentially long file copies or checksums.
     drop(guard);
-    for rel in selected {
+    for (original, rel) in selected {
         let dest = data.join(&rel);
         let database = database_path(&rel);
         if !database {
+            // A restored decision record and its reimported bundle can
+            // address the same file. Never silently choose between copies.
+            if compact && files.contains_key(&rel) {
+                ensure!(
+                    hash_file(&dest)? == hash_file(&root.join(&original))?,
+                    "同一归档的策略信号不一致 {rel}"
+                );
+                continue;
+            }
             fs::create_dir_all(dest.parent().unwrap())?;
-            copy_synced(&root.join(&rel), &dest)?;
+            copy_synced(&root.join(&original), &dest)?;
         }
         files.insert(
             rel,
@@ -449,7 +491,7 @@ async fn snapshot_files(
         }
     }
     let manifest = Backup {
-        format: FORMAT.into(),
+        format: if compact { compact::FORMAT } else { FORMAT }.into(),
         engine_version: ENGINE_VERSION.into(),
         created: SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64,
         files,
@@ -466,10 +508,21 @@ pub async fn restore(source: &Path, output: &Path) -> Result<Backup> {
     let manifest = verify(source).await?;
     let stage = output_stage(source, output, true)?;
     for (rel, item) in &manifest.files {
-        let path = stage.path().join(rel);
+        let path = if manifest.is_compact() {
+            stage.path().join(compact::destination(rel))
+        } else {
+            stage.path().join(rel)
+        };
         fs::create_dir_all(path.parent().unwrap())?;
         copy_synced(&source.join("data").join(rel), &path)?;
         ensure!(hash_file(&path)? == item.sha256, "还原写入不一致 {rel}");
+        if manifest.is_compact()
+            && let Some(job) = compact::run_job(rel)
+        {
+            let job = stage.path().join(job);
+            copy_synced(&path, &job)?;
+            ensure!(hash_file(&job)? == item.sha256, "还原任务快照不一致 {rel}");
+        }
     }
     let app = stage.path().join("app.sqlite3");
     if app.exists() {
@@ -487,6 +540,12 @@ pub async fn restore(source: &Path, output: &Path) -> Result<Backup> {
         stage.path().join("TRADING_DISABLED"),
         "Restored data. Verify the isolated paper ledger before starting.\n",
     )?;
+    if manifest.is_compact() {
+        fs::write(
+            stage.path().join("COMPACT_RESTORE"),
+            "Reports and account records restored without market archives. Reimport original data for replay.\n",
+        )?;
+    }
     if output.try_exists()? {
         fs::remove_dir(output).context("恢复目标已变化，拒绝覆盖")?;
     }

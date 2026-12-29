@@ -146,3 +146,105 @@ async fn backup_audits_referenced_inputs_and_preserves_workspace_names() -> Resu
     assert!(!root.join("output").exists());
     Ok(())
 }
+
+#[tokio::test]
+async fn compact_restores_ledger_and_identical_reports_but_no_price_files() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("data");
+    let db = Store::open(&root).await?;
+    let access = user(&db, "research", false).await;
+    let mut job: Job = decode(include_bytes!("../examples/rising.json"))?;
+    let private = db.workspace(&access.workspace).join("inputs");
+    let tape = archive::create(
+        &private,
+        &job.instrument,
+        60,
+        job.data.bars.iter().cloned().map(Ok),
+    )?;
+    archive::create(
+        &db.public_archives(),
+        &job.instrument,
+        60,
+        job.data.bars.drain(..).map(Ok),
+    )?;
+    job.data.archive = Some(tape.id.clone());
+    let trader = Trader::open(&db, &access.workspace, "account", &job, false, false).await?;
+    let ledger = trader.run(&job, None).await?;
+    let id = db
+        .submit(
+            &access,
+            Submission {
+                job,
+                source_revision: None,
+                resume_from: None,
+            },
+        )
+        .await?;
+    let compact = temp.path().join("compact");
+    assert!(
+        backup::compact_snapshot(&root, &compact, true)
+            .await
+            .is_err()
+    );
+    assert!(!compact.exists());
+    assert!(jobs::once(&db).await?);
+    let original = db.report_path(&access, &id).await?.unwrap();
+    let full = temp.path().join("full");
+    let complete = backup::snapshot(&root, &full, true).await?;
+    let m = backup::compact_snapshot(&root, &compact, true).await?;
+    assert!(m.is_compact() && !complete.is_compact());
+    assert!(m.files.contains_key("auth/accounts.sqlite3"));
+    assert!(
+        m.files
+            .keys()
+            .all(|p| !p.starts_with("market") && !p.contains("/inputs/"))
+    );
+    let job_name = format!("workspaces/research/runs/{id}/job.json");
+    assert!(!m.files.contains_key(&job_name));
+    assert_eq!(
+        m.files.keys().filter(|p| p.ends_with("/job.json")).count(),
+        1
+    );
+    assert!(complete.files.contains_key(&job_name));
+    assert!(complete.files.contains_key("market.sqlite3"));
+    assert!(complete.files.keys().any(|p| p.ends_with("bars.parquet")));
+    let restored = temp.path().join("restored");
+    backup::restore(&compact, &restored).await?;
+    assert_eq!(
+        fs::read(root.join(&job_name))?,
+        fs::read(restored.join(&job_name))?
+    );
+    assert!(!restored.join("market.sqlite3").exists());
+    assert!(restored.join("TRADING_DISABLED").is_file());
+    let clone = Store::open(&restored).await?;
+    assert_eq!(clone.execution_views(&access).await?, [ledger]);
+    let path = clone.report_path(&access, &id).await?.unwrap();
+    quantxzemo::backtest::verify(&path)?;
+    for file in fs::read_dir(original)? {
+        let file = file?;
+        assert_eq!(
+            fs::read(file.path())?,
+            fs::read(path.join(file.file_name()))?
+        );
+    }
+    let again = temp.path().join("again");
+    backup::compact_snapshot(&restored, &again, true).await?;
+    backup::verify(&again).await?;
+    // A damaged v1 backup must never silently turn into a compact one.
+    let archived = complete
+        .files
+        .keys()
+        .find(|p| p.ends_with("bars.parquet"))
+        .unwrap();
+    fs::remove_file(full.join("data").join(archived))?;
+    assert!(backup::verify(&full).await.is_err());
+    let summary = m
+        .files
+        .keys()
+        .find(|p| p.ends_with("/summary.json"))
+        .unwrap();
+    fs::remove_file(compact.join("data").join(summary))?;
+    assert!(backup::verify(&compact).await.is_err());
+    assert!(private.join(tape.id).join("bars.parquet").is_file());
+    Ok(())
+}

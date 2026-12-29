@@ -1,7 +1,7 @@
 //! Validate the manifest, then cross-check workspace and ledger references.
 use super::{
-    ACCOUNTS, Backup, FORMAT, MANIFEST, allowed, database_path, hash_file, integrity, open,
-    read_json, safe,
+    ACCOUNTS, Backup, FORMAT, MANIFEST, allowed, compact, database_path, hash_file, integrity,
+    open, read_json, safe,
 };
 use anyhow::{Context, Result, ensure};
 use sqlx::Connection;
@@ -21,7 +21,7 @@ pub(super) fn manifest(source: &Path) -> Result<Backup> {
     );
     let backup: Backup = read_json(&path)?;
     ensure!(
-        backup.format == FORMAT && !backup.files.is_empty(),
+        (backup.format == FORMAT || backup.is_compact()) && !backup.files.is_empty(),
         "备份版本或文件清单错误"
     );
     Ok(backup)
@@ -36,6 +36,7 @@ pub async fn verify(source: &Path) -> Result<Backup> {
         ensure!(
             safe(rel)
                 && allowed(rel)
+                && (!backup.is_compact() || compact::keep(rel))
                 && seen.insert(rel.to_ascii_lowercase())
                 && info.database == database_path(rel),
             "无效备份路径 {rel}"
@@ -74,8 +75,13 @@ fn has_calibrated(backup: &Backup, workspace: &str, archive: &str) -> bool {
 
 /// Checksums catch changed bytes. These checks catch *missing* inputs, reports
 /// or ledgers that were already missing before a backup was attempted.
-async fn verify_references(root: &Path, backup: &Backup) -> Result<()> {
+pub(super) async fn verify_references(root: &Path, backup: &Backup) -> Result<()> {
     let files = &backup.files;
+    let compact = backup.is_compact();
+    ensure!(
+        !compact || files.contains_key("app.sqlite3"),
+        "精简备份缺少工作区数据库"
+    );
     for key in files.keys() {
         if let ["workspaces", workspace, "signals", archive, file] =
             key.split('/').collect::<Vec<_>>().as_slice()
@@ -86,6 +92,17 @@ async fn verify_references(root: &Path, backup: &Backup) -> Result<()> {
                 "校准行情缺少清单 {folder}"
             );
             if *file == "manifest.json" {
+                if compact {
+                    let expected =
+                        crate::backtest::calibrated::decision_hash(&root.join(&folder), archive)?;
+                    ensure!(
+                        files
+                            .get(&format!("{folder}/signals.json"))
+                            .is_some_and(|info| info.sha256 == expected),
+                        "策略信号缺失或指纹不符 {folder}"
+                    );
+                    continue;
+                }
                 ensure!(
                     files.contains_key(&format!("{folder}/bars.index")),
                     "校准行情缺少图表索引 {folder}"
@@ -130,6 +147,9 @@ async fn verify_references(root: &Path, backup: &Backup) -> Result<()> {
         return Ok(());
     }
     let mut conn = open(&root.join("app.sqlite3"), true).await?;
+    if compact {
+        compact::ensure_idle(&mut conn).await?;
+    }
     if files.contains_key(ACCOUNTS) {
         let mut auth = open(&root.join(ACCOUNTS), true).await?;
         let sessions: i64 = sqlx::query_scalar("SELECT count(*) FROM sessions")
@@ -170,7 +190,7 @@ async fn verify_references(root: &Path, backup: &Backup) -> Result<()> {
     .await?;
     for (ws, asset, data) in inputs {
         ensure!(
-            has_archive(backup, &ws, &data),
+            compact || has_archive(backup, &ws, &data),
             "保存的策略版本缺少行情归档 {asset}"
         );
     }
@@ -185,7 +205,10 @@ async fn verify_references(root: &Path, backup: &Backup) -> Result<()> {
         let launches: Vec<(String,String,String)>=sqlx::query_as("SELECT workspace,id,json_extract(initial_job,'$.data.archive') FROM desk_direct WHERE initial_job IS NOT NULL")
             .fetch_all(&mut conn).await?;
         for (ws, id, data) in launches {
-            ensure!(has_archive(backup, &ws, &data), "直接运行缺少预热行情 {id}");
+            ensure!(
+                compact || has_archive(backup, &ws, &data),
+                "直接运行缺少预热行情 {id}"
+            );
         }
     }
     let jobs: Vec<(String, String, String, Option<String>, String)> =
@@ -198,7 +221,7 @@ async fn verify_references(root: &Path, backup: &Backup) -> Result<()> {
         if let Some(p) = pending.get(&id) {
             let available = match &p.input {
                 super::PendingInput::RequestOnly => true,
-                super::PendingInput::Market(id) => has_archive(backup, &ws, id),
+                super::PendingInput::Market(id) => compact || has_archive(backup, &ws, id),
                 super::PendingInput::Calibrated(digest) => has_calibrated(backup, &ws, digest),
             };
             ensure!(
@@ -208,7 +231,16 @@ async fn verify_references(root: &Path, backup: &Backup) -> Result<()> {
             continue;
         }
         let dir = format!("workspaces/{ws}/runs/{id}");
-        let job_name = format!("{dir}/job.json");
+        let job_name = if compact && status == "completed" {
+            let name = attempt.as_deref().context("报告编号丢失")?;
+            ensure!(
+                !files.contains_key(&format!("{dir}/job.json")),
+                "精简备份包含重复的任务输入 {id}"
+            );
+            format!("{dir}/attempts/{name}/job.json")
+        } else {
+            format!("{dir}/job.json")
+        };
         ensure!(
             files.get(&job_name).is_some_and(|f| f.sha256 == sha),
             "任务输入与库内摘要不符 {id}"
@@ -229,7 +261,10 @@ async fn verify_references(root: &Path, backup: &Backup) -> Result<()> {
                 "任务缺少匹配的校准归档 {id}"
             );
         } else if let Some(data) = job.data.archive {
-            ensure!(has_archive(backup, &ws, &data), "任务缺少行情归档 {id}");
+            ensure!(
+                compact || has_archive(backup, &ws, &data),
+                "任务缺少行情归档 {id}"
+            );
         }
         if status == "completed" {
             let attempt = attempt.context("报告编号丢失")?;

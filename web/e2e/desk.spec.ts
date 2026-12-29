@@ -1018,11 +1018,18 @@ test('导入非 Gate 的半日归档只回放实际覆盖的完整 K 线', async
   await page.locator('#qx-source-confirm').click()
   await expect(page.locator('#qx-source-name')).toHaveText('本地归档')
   await page.goto(base + '/research/#replay')
+  // Wait for the profile catalogue as well as the chart. Its public OI feed
+  // must not relabel the already loaded archive or lock the source picker.
+  await expect(page.locator('#profile')).toHaveValue('HS-OI-BTC-N')
+  await expect(page.locator('#bt-signal')).toHaveValue('okx')
+  await expect(page.locator('#bt-origin')).toContainText('OKX 公开行情')
+  await expect(page.locator('#ir-coverage')).toContainText('36 根')
+  await expect(page.locator('#qx-source-name')).toHaveText('本地归档')
+  await expect(page.locator('#qx-source-open')).toBeEnabled()
   await expect(page.locator('#ir-venue')).toHaveValue('okx')
   await expect(page.locator('#ir-venue')).toBeDisabled()
   await expect(page.locator('#ir-symbol')).toHaveValue('BTC_USDT')
   await expect(page.locator('#ir-date')).toHaveValue('2026-10-02')
-  await expect(page.locator('#ir-coverage')).toContainText('36 根')
   const headers = { 'X-Quant-Tape': id }
   const candles = base + '/api/desk/terminal/candles?interval=5m'
   const result = await (await page.request.get(candles, { headers })).json()

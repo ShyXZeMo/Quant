@@ -139,7 +139,7 @@ function reportPlot(points,closed,title,field,onInspect){
     cursor.setAttribute("x1",x(p.ts));cursor.setAttribute("x2",x(p.ts));
     const value=beijingTime(p.ts,true)+" 北京时间 · "+number(p.equity,6)+" USDT · 回撤 "+percent(p.depth);
     readout.textContent=value;
-    onInspect?.(p);
+    onInspect?.(p,i);
     graph.setAttribute("aria-valuenow",i);graph.setAttribute("aria-valuetext",value);
   }
   function inspectPointer(e){
@@ -166,6 +166,34 @@ function reportPlot(points,closed,title,field,onInspect){
   return {plot,readout,dates,focus,inspect,x};
 }
 
+// An archived report still owns its equity samples even without the tape.
+// Use those exact samples for both curves and keep their cursors in sync.
+function restoredOverview(box,job){
+  box.replaceChildren();
+  box.hidden=!job?.result?.archive_omitted;
+  if(box.hidden)return;
+  const title=node("div",undefined,"dd-head");
+  title.append(node("strong",job.symbol+" · 回测结果"),node("small",QuantDesk.platform(job.exchange)+" · 北京时间"));
+  box.append(title,node("p","精简备份保留了原始报告。逐根回放需重新导入对应行情归档。","dd-note"));
+  const samples=equitySamples(job);
+  if(!samples)return;
+  const {points,runs}=drawdownStudy(samples),closed=job.result.engine==="factor";
+  const equity=reportPlot(points,closed,"策略权益","equity",(_,i)=>depth.inspect(i));
+  const depth=reportPlot(points,closed,"权益回撤","depth",(_,i)=>equity.inspect(i));
+  const first=node("div",undefined,"equity-chart");
+  first.append(node("strong","策略权益 · USDT"),equity.plot);
+  const second=node("div"),head=node("div",undefined,"dd-head");
+  head.append(node("strong","权益回撤"));
+  if(runs.length){
+    const worst=runs[0].trough;
+    const show=node("button","定位采样最大回撤 "+percent(worst.depth),"text-link");
+    show.type="button";show.onclick=()=>depth.inspect(points.indexOf(worst));
+    head.append(show);
+  }
+  second.append(head,depth.plot,depth.dates);
+  box.append(equity.readout,first,second);
+  equity.inspect(points.length-1);
+}
 function appendEquity(container,job,points,closed){
   const r=job.result;
   const title=closed?"平仓净值 · USDT":"策略权益 · USDT";
@@ -175,7 +203,7 @@ function appendEquity(container,job,points,closed){
   head.append(node("strong",title),node("small",closed?"按平仓时刻 · 不含浮盈亏":job.preview?"5 分钟及末次估值":r.sample_seconds?"每 "+r.sample_seconds+" 秒估值 · 北京时间":"每日估值 · 北京时间"),replay);
   const {plot,readout,dates,inspect}=reportPlot(points,closed,title,"equity",p=>{
     const target="#replay/"+encodeURIComponent(job.exchange||"gate")+"/"+encodeURIComponent(job.result.symbol||job.symbol)+"/"+p.ts;
-    replay.hidden=!replayEntry(target);
+    replay.hidden=!!r.archive_omitted||!replayEntry(target);
     if(!replay.hidden)replay.href=target;
     if(job.preview){
       replay.textContent="定位图表 →";
@@ -183,7 +211,7 @@ function appendEquity(container,job,points,closed){
     }
   });
   inspect(points.length-1);
-  block.append(head,readout,plot,dates,node("p","点选曲线固定回放时刻，按 ← → 切换采样点，Esc 取消固定。","dd-note"));
+  block.append(head,readout,plot,dates,node("p","点选曲线固定时刻，按 ← → 切换采样点，Esc 取消固定。","dd-note"));
   const actions=node("div",undefined,"replay-exports");
   const button=node("button","导出权益曲线","button secondary");
   button.type="button";
@@ -241,7 +269,7 @@ function appendDrawdown(container,job){
         detail.append(item);
       }
       const target="#replay/"+encodeURIComponent(job.exchange||"gate")+"/"+encodeURIComponent(symbol)+"/"+trough.ts;
-      if(replayEntry(target)){
+      if(!r.archive_omitted&&replayEntry(target)){
         replay.href=target;
         if(job.preview){
           replay.textContent="定位图表谷底 →";

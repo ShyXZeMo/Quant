@@ -3,18 +3,22 @@ import { expect, test, type Page } from '@playwright/test'
 import { base, connect, fits, shot, startWorkspace } from './harness'
 
 startWorkspace()
-const target = '0.4.7'
+const target = '0.4.8'
 const item = {
   id: target + '-' + 'e'.repeat(32),
   target,
   created: Math.floor(Date.now() / 1000),
   bytes: 1500000000,
+  compact: true,
+  stored_bytes: 2300000000,
   groups: { jobs: 900000000, signals: 600000000 },
 }
 const previous = {
   ...item,
   id: '0.4.6-' + 'd'.repeat(32),
   target: '0.4.6',
+  compact: false,
+  stored_bytes: item.bytes,
   created: item.created - 3600,
 }
 const zip = Buffer.from('504b0506' + '00'.repeat(18), 'hex')
@@ -121,6 +125,9 @@ test('旧版升级只自动下载匹配版本，错误 ZIP 和中断均保留服
   expect(actions.confirmed).toEqual([])
   const panel = region(page)
   await expect(panel).toContainText('待迁移 2 份')
+  await expect(panel).toContainText('精简备份')
+  await expect(panel).toContainText('下载前已精简')
+  await expect(panel).toContainText('逐根回放需补回原始行情')
   await panel.getByText('查看空间占用').click()
   await expect(panel).toContainText('回测输入快照')
   await expect(panel).toContainText('60%')

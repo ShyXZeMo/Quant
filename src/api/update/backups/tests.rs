@@ -148,3 +148,56 @@ async fn broken_pipe_never_removes_the_snapshot() -> Result<()> {
     backup::verify(&source).await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn first_upgrade_streams_compact_v2_and_retains_old_download_identity() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let data = root.join("data");
+    let _db = Store::open(&data).await?;
+    let dir = root.join("managed");
+    fs::create_dir(&dir)?;
+    let upgrade = dir.join(format!("before-0.4.8-{}", "a".repeat(32)));
+    let older = dir.join(format!("before-0.4.6-{}", "b".repeat(32)));
+    for path in [&upgrade, &older] {
+        backup::snapshot(&data, path, true).await?;
+    }
+    let items = index(dir)?;
+    let latest = items.iter().find(|b| b.target == "0.4.8").unwrap();
+    assert!(latest.compact && latest.stored_bytes > latest.bytes);
+    assert!(!latest.groups.contains_key("market"));
+    let old = items.iter().find(|b| b.target == "0.4.6").unwrap();
+    assert!(!old.compact && old.stored_bytes == old.bytes);
+    let original = Archive::verified(older.clone()).await?;
+    let downloaded = Archive::transfer(older.clone(), compact_delivery(&old.target)).await?;
+    assert!(export(&original, io::sink())?.proof == export(&downloaded, io::sink())?.proof);
+    let projected = Archive::transfer(upgrade.clone(), compact_delivery(&latest.target)).await?;
+    let mut bytes = Vec::new();
+    let received = export(&projected, &mut bytes)?;
+    let unprojected = Archive::verified(upgrade.clone()).await?;
+    let wrong = export(&unprojected, io::sink())?;
+    let full_proof = Proof {
+        bytes: wrong.proof.bytes,
+        sha256: wrong.proof.sha256.clone(),
+    };
+    assert!(retire(projected, full_proof, Some(&wrong)).is_err());
+    assert!(upgrade.join("data/market.sqlite3").is_file());
+    let exported = root.join("download");
+    zip::ZipArchive::new(Cursor::new(bytes))?.extract(&exported)?;
+    let restored = root.join("restore");
+    let m = backup::restore(&exported, &restored).await?;
+    assert!(m.is_compact());
+    assert!(!m.files.contains_key("market.sqlite3"));
+    assert!(restored.join("auth/accounts.sqlite3").is_file());
+    assert!(restored.join("TRADING_DISABLED").is_file());
+    // A manager restart discards in-memory receipts. The disk proof alone
+    // must still match a regenerated projection of this specific backup.
+    retire(
+        Archive::transfer(upgrade.clone(), true).await?,
+        received.proof,
+        None,
+    )?;
+    assert!(!upgrade.exists());
+    backup::verify(&older).await?;
+    Ok(())
+}

@@ -174,6 +174,11 @@ pub(crate) fn bundle_hashes(path: &Path, archive: &str) -> Result<BTreeMap<Strin
     Ok(idx.files)
 }
 
+/// Compact backups retain decisions and their content-addressed index only.
+pub(crate) fn decision_hash(path: &Path, archive: &str) -> Result<String> {
+    Ok(manifest(path, archive)?.files["signals.json"].clone())
+}
+
 pub(super) fn open(
     dir: &Path,
     cfg: &Policy,

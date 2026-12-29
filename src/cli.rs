@@ -19,13 +19,16 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Command {
-    /// 将一致快照保存到独立的新目录
+    /// 备份账号以外的工作区、策略、账本及回测结果，可选包含账号或全部行情
     Backup {
         #[arg(long)]
         output: PathBuf,
         /// 在受保护的备份中包含账号、密码验证值和只读授权，始终排除登录会话
         #[arg(long)]
         include_accounts: bool,
+        /// 保留独立行情、逐笔及预热归档，适合离线逐根复盘或活动任务
+        #[arg(long)]
+        full: bool,
     },
     /// 校验并恢复到空目录，执行端默认禁用
     Restore {

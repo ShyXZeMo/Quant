@@ -23,7 +23,7 @@ const loading = ref(false)
 const saving = ref('')
 const issue = ref('')
 const note = ref(props.notice)
-const total = computed(() => files.value.reduce((sum, b) => sum + b.bytes, 0))
+const total = computed(() => files.value.reduce((sum, b) => sum + (b.stored_bytes ?? b.bytes), 0))
 const names: Record<string, string> = {
   market: '行情数据库',
   bars: '行情归档',
@@ -199,7 +199,13 @@ function download(b: Backup) {
         <span class="pref-symbol"><Archive :size="17" /></span>
         <div>
           <b>升级至 v{{ b.target }} 前</b>
-          <small>{{ date(b.created) }} · {{ size(b.bytes) }}</small>
+          <small>
+            {{ date(b.created) }} · {{ b.compact ? '精简备份' : '完整备份' }} · {{ size(b.bytes) }}
+          </small>
+          <small v-if="b.compact">保留账号、策略、账本和回测结果。逐根回放需补回原始行情。</small>
+          <small v-if="b.stored_bytes && b.stored_bytes > b.bytes">
+            服务器暂存 {{ size(b.stored_bytes) }}，下载前已精简 {{ size(b.stored_bytes - b.bytes) }}。
+          </small>
           <details v-if="b.groups" class="backup-groups">
             <summary>查看空间占用</summary>
             <div v-for="[key, amount] in groups(b)" :key="key">

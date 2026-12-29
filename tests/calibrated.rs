@@ -538,9 +538,73 @@ async fn imported_signals_survive_queue_completion_and_restore() -> Result<()> {
     )?;
     assert_eq!(summary.closed_trades, 1);
     verify(&output)?;
+    let compact = case.dir().join("compact");
+    let restored = case.dir().join("restored-results");
+    let m = backup::compact_snapshot(&data, &compact, true).await?;
+    assert!(m.is_compact());
+    assert!(
+        m.files
+            .keys()
+            .all(|key| !key.ends_with(".bin") && !key.ends_with("bars.index"))
+    );
+    assert!(m.files.keys().any(|key| key.ends_with("signals.json")));
+    backup::restore(&compact, &restored).await?;
+    assert!(!restored.join(&folder).exists());
+    let record = restored
+        .join("workspaces")
+        .join(&workspace)
+        .join("signal-records")
+        .join(archive);
+    assert_eq!(
+        fs::read(record.join("signals.json"))?,
+        fs::read(data.join(&folder).join("signals.json"))?
+    );
+    let restored_db = Store::open(&restored).await?;
+    let restored_app = api::router(restored_db, case.dir().join("web"));
+    let (new_cookie, original) = http::user_session(&restored_app, "researcher", "login").await;
+    assert_eq!(original, workspace);
+    let view = format!("/api/desk/job?id={}", job["id"].as_str().unwrap());
+    let (status, before) = call(&app, &cookie, "GET", &view, Value::Null).await;
+    assert_eq!(status, 200, "{before}");
+    let (status, after) = call(&restored_app, &new_cookie, "GET", &view, Value::Null).await;
+    assert_eq!(status, 200, "{after}");
+    assert_eq!(after["result"]["archive_omitted"], true);
+    assert!(
+        after["result"]["order_fills"]
+            .as_array()
+            .is_some_and(|rows| !rows.is_empty())
+    );
+    for key in [
+        "order_fills",
+        "daily_equity",
+        "max_drawdown_pct",
+        "net_pnl",
+        "summary_csv",
+    ] {
+        assert_eq!(after["result"][key], before["result"][key], "{key}");
+    }
+    let again = case.dir().join("again");
+    let repeated = backup::compact_snapshot(&restored, &again, true).await?;
+    assert!(
+        repeated
+            .files
+            .keys()
+            .any(|key| key.ends_with("signals.json"))
+    );
+    fs::create_dir_all(restored.join(&folder))?;
+    for file in fs::read_dir(data.join(&folder))? {
+        let file = file?;
+        fs::copy(file.path(), restored.join(&folder).join(file.file_name()))?;
+    }
+    let back = call(&restored_app, &new_cookie, "GET", &view, Value::Null)
+        .await
+        .1;
+    assert_eq!(back["result"], before["result"]);
+    backup::compact_snapshot(&restored, &case.dir().join("reimported"), true).await?;
     fs::write(data.join(&folder).join("signals.json"), b"[]")?;
     let bad = case.dir().join("bad");
     assert!(backup::create(&data, &bad).await.is_err());
+    assert!(backup::compact_snapshot(&data, &bad, true).await.is_err());
     assert!(!bad.exists());
     Ok(())
 }

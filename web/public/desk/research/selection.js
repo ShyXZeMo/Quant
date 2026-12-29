@@ -475,7 +475,8 @@ function syncArchivePeriod(p){
       ...local?[["archive",QuantDesk.platform(local.instrument.exchange)+" · 归档"]]:sample?[["sample","示例行情"]]:[],
       ...QuantExecution.venues,...choices];
   if(clocks.signal.dataset.profile!==id||!clocks.signal.options.length){
-    const initial=publicModel(p)?config.venue:fixed?"workspace":publicOnly&&(local||sample)?QuantDesk.preferred():
+    const publicVenue=local&&Object.hasOwn(QuantDesk.venues,local.instrument.exchange)?local.instrument.exchange:QuantDesk.preferred();
+    const initial=publicModel(p)?config.venue:fixed?"workspace":publicOnly&&(local||sample)?publicVenue:
       local?"archive":sample?"sample":state.previousSample?.venue||venue.value||QuantDesk.venue();
     clocks.reset(p,{sample_seconds:fixed?config.interval:publicOnly?60:local?.interval_secs||(sample?10:60),
       runtime:{evaluation:"close",matching:fixed?"trades":"bars"}},initial);
@@ -484,9 +485,14 @@ function syncArchivePeriod(p){
   clocks.draw(sources,false,legacy?config.interval:null);
   if(local&&clocks.signal.value==="archive")clocks.draw(sources,false,local.interval_secs);
   clocks.evaluate.disabled=clocks.matching.disabled=!!legacy;
-  const archive=frozenSource(p),pinned=fixed||!!archive||externalHistory(p);
+  // A strategy can require a public feed while the chart is still browsing
+  // an imported file. Only an opened run can replace that chart's source.
+  const browsing=local&&!state.selected;
+  const archive=frozenSource(p),pinned=!browsing&&(fixed||!!archive||externalHistory(p));
   if(pinned&&!state.previousSample)state.previousSample={venue:venue.value,locked:venue.disabled};
-  if(pinned){
+  if(browsing){
+    venue.value=local.instrument.exchange;venue.disabled=true;state.previousSample=null;
+  }else if(pinned){
     venue.value=researchExchange();venue.disabled=true;
   }else if(state.previousSample){
     venue.value=state.previousSample.venue;venue.disabled=state.previousSample.locked;state.previousSample=null;
@@ -504,6 +510,7 @@ function syncArchivePeriod(p){
     "逐笔覆盖率以所选区间为准。缺口按 K 线估算，不推断成交先后。";
   else caption.textContent="K 线估算 · "+(requested<resolution?"可用 "+QuantExecution.time(resolution)+" 行情。":"")+
     (preview.evaluation==="close"?"按收盘判断。":"缺少逐笔的窗口仅在收盘评估。")+"按下一可成交开盘价撮合。";
+  if(browsing&&externalHistory(p))caption.textContent="图表回放本地归档。回测使用 "+QuantDesk.platform(researchExchange())+" 公开行情。"+caption.textContent;
 }
 function updateHint(){
   const p=profile(),type=strategyType(p);

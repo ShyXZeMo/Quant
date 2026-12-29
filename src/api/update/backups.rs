@@ -81,6 +81,8 @@ pub(in crate::api) struct Item {
     id: String,
     target: String,
     created: i64,
+    compact: bool,
+    stored_bytes: u64,
     bytes: u64,
     groups: BTreeMap<&'static str, u64>,
 }
@@ -93,6 +95,12 @@ fn target(id: &str) -> Option<&str> {
             .bytes()
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
     .then_some(tag)
+}
+
+// A 0.4.6 manager creates a v1 backup before the new binary takes over.
+// Keep older downloads byte-identical so existing local ZIPs still verify.
+fn compact_delivery(tag: &str) -> bool {
+    version(tag).is_ok_and(|v| v >= [0, 4, 8])
 }
 
 fn directory(root: &std::path::Path) -> Result<()> {
@@ -163,11 +171,13 @@ fn index(root: PathBuf) -> Result<Vec<Item>> {
         if !entry.file_type()?.is_dir() {
             continue;
         }
-        match archive::summary(&entry.path()) {
+        match archive::summary(&entry.path(), compact_delivery(tag)) {
             Ok(info) => items.push(Item {
                 id: id.to_owned(),
                 target: tag.to_owned(),
                 created: info.created,
+                compact: info.compact,
+                stored_bytes: info.stored_bytes,
                 bytes: info.bytes,
                 groups: info.groups,
             }),
@@ -240,7 +250,7 @@ pub(in crate::api) async fn confirm(
     Json(proof): Json<Proof>,
 ) -> Api<StatusCode> {
     let downloads = access(&ctl, peer, &user, &headers, true)?;
-    target(&id).ok_or_else(Failure::missing)?;
+    let reduce = compact_delivery(target(&id).ok_or_else(Failure::missing)?);
     if proof.bytes == 0
         || proof.sha256.len() != 64
         || !proof
@@ -265,7 +275,8 @@ pub(in crate::api) async fn confirm(
     let source = root.join(format!("before-{id}"));
     let outcome = tokio::task::spawn_blocking(move || -> Result<()> {
         directory(&root)?;
-        let archive = tokio::runtime::Handle::current().block_on(Archive::verified(source))?;
+        let archive =
+            tokio::runtime::Handle::current().block_on(Archive::transfer(source, reduce))?;
         retire(archive, proof, guard.as_ref())?;
         *guard = None;
         Ok(())
@@ -293,7 +304,7 @@ pub(in crate::api) async fn download(
     Path(id): Path<String>,
 ) -> Api<Response> {
     let downloads = access(&ctl, peer, &user, &headers, true)?;
-    target(&id).ok_or_else(Failure::missing)?;
+    let reduce = compact_delivery(target(&id).ok_or_else(Failure::missing)?);
     let guard = downloads.reserve()?;
     if let Some(manager) = &ctl.manager
         && manager.status().await.is_ok_and(|r| r.phase.active())
@@ -307,7 +318,8 @@ pub(in crate::api) async fn download(
     let source = root.join(format!("before-{id}"));
     let (archive, guard) = tokio::task::spawn_blocking(move || -> Result<_> {
         directory(&root)?;
-        let archive = tokio::runtime::Handle::current().block_on(Archive::verified(source))?;
+        let archive =
+            tokio::runtime::Handle::current().block_on(Archive::transfer(source, reduce))?;
         Ok((archive, guard))
     })
     .await

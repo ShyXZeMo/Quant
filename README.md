@@ -4,11 +4,13 @@
 
 [下载稳定版](https://github.com/ShyXZeMo/Quant/releases/latest) · [工作台](docs/workbench.md) · [安装与备份](docs/operations.md) · [软件更新](docs/updates.md) · [MCP 服务](docs/mcp-setup.md)
 
-## 0.4.7 · 策略行情、启动复核与备份迁移
+## 0.4.8 · 精简升级备份、策略行情与启动复核
 
 - 在「策略配置 → 数据输入」保存[持仓量来源](docs/workbench.md#跟随行情与聚合持仓量)。新建策略默认跟随主行情，可按策略选择附加交易所。启动和重新运行直接沿用，已有任务保留原快照。
 - 资金预算、杠杆等超限时，点击箭头可回到该账户的上限，输入过大的数值也会自动收至上限。启动前在「复核运行参数」弹窗核对各账户，返回修改后重新确认。
-- 开启备份下载的托管站点可在升级后自动将备份保存到更新者电脑。核验本机 ZIP 后逐份清理服务器副本。从旧版首次升级时请保持页面打开，下载结束后在[升级备份](docs/updates.md#下载升级备份)中核验或迁移历史文件。
+- 升级默认只保存账号与权限、工作区、策略与模型、交易账本和回测结果等核心数据。跳过独立行情与逐笔归档，同一份已完成任务的输入只存一次。需离线回放时可另做[完整备份](docs/operations.md#目录与备份)。
+- 开启备份下载的托管站点可在升级后自动将备份保存到更新者电脑。核验本机 ZIP 后逐份清理服务器副本。从 0.4.6 首次升级时请保持页面打开，下载结束后在[升级备份](docs/updates.md#下载升级备份)中核验或迁移历史文件。
+- 修复导入 OKX 等平台的行情后，策略列表加载可能把本地回放标为其他平台公开行情的问题。
 
 ## 0.4.6 · 持仓量跟随行情来源
 
@@ -200,7 +202,7 @@ cargo run --locked -- --data ./local/data web
 
 - 在 Windows 的开发环境运行 `powershell -File tools/build-windows.ps1`，或在 Linux 运行 `sh tools/build-linux.sh`。
 - 已构建时可执行 `python tools/notices.py` 和 `python tools/package.py windows` 或 `python tools/package.py linux`。运行 `python tools/package.py source` 可单独打包源码。打包工具只拷贝发布清单的资源。
-- 验证解压后的安装包可用 `python tools/smoke.py dist/QuantXZeMo-Windows-x64-v0.4.7`，Linux 换成对应目录。
+- 验证解压后的安装包可用 `python tools/smoke.py dist/QuantXZeMo-Windows-x64-v0.4.8`，Linux 换成对应目录。
 - [代码分层与扩展](docs/architecture.md) 说明从哪里添加函数、行情或新执行能力。依赖信息和随附声明见 `THIRD_PARTY_NOTICES.txt`。
 
 ### 兼容范围

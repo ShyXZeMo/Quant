@@ -1031,13 +1031,17 @@ window.GateIntraday=(()=>{
     function open(entry){
       endPreview();
       liveButton();
-      if(!entry&&location.hash.startsWith("#job=")){
+      if(entry?.archiveOmitted||!entry&&location.hash.startsWith("#job=")){
         abort();active=true;continuous=browse=false;
         feed=buffer=analysis=plot=null;allBars=[];bars=[];
+        if(entry?.archiveOmitted){
+          setExchange(entry.exchange);ui.symbol.value=entry.symbol;
+        }
         requested={symbol:ui.symbol.value,exchange:ui.venue.value,interval,offset:offset()};
         ui.quote.replaceChildren();ui.coverage.textContent="";
-        ui.empty.hidden=false;ui.empty.textContent="正在读取报告行情…";
-        status="loading";notify();paint();return;
+        ui.empty.hidden=false;ui.empty.textContent=entry?.archiveOmitted?
+          "精简备份未保存原始 K 线。重新导入对应行情归档后即可回放。":"正在读取报告行情…";
+        status=entry?.archiveOmitted?"error":"loading";notify();paint();return;
       }
       if(!entry&&QuantDesk.network()!=="archive"&&(!ui.date.value||feed?.live)&&
          !/^#profile=.*(?:start|end)=/.test(location.hash)){

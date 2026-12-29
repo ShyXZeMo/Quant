@@ -37,7 +37,7 @@
 
 `kind` 支持 strategy、indicators 和 model。PUT 传入 `{"base":0,"name":"示例","content":{}}` 这样的结构，将 content 换为完整策略、指标数组或模型对象。新建时 base=0，更新时使用上次返回的 revision。草稿和发布版本各有独立修订号，冲突返回 409。发布版本只追加。只读授权可编译、导入预览、查看和下载，不能保存、删除或提交任务。
 
-策略的 content 可为纯策略或完整任务。网页发布时使用完整任务。任务提交若指定 source_revision，纯策略版本须匹配所有策略参数，完整任务版本还须匹配合约、成本和输入数据。改过的配置可以不带 source_revision 直接提交为独立运行快照。工作区私有归档在发布、提交和备份时均会核验。
+策略的 content 可为纯策略或完整任务。网页发布时使用完整任务。任务提交若指定 source_revision，纯策略版本须匹配所有策略参数，完整任务版本还须匹配合约、成本和输入数据。改过的配置可以不带 source_revision 直接提交为独立运行快照。工作区私有归档在发布、提交和完整备份时均会核验。精简备份恢复后，缺少原归档的报告会在 `GET /api/desk/job?id=…` 返回 `result.archive_omitted=true`。客户端可显示原报告和完整成交，不能用其他行情代替原始回放。
 
 ## 软件更新
 
@@ -45,7 +45,7 @@
 
 站点开启[升级备份下载](updates.md#下载升级备份)且当前管理员拥有权限时，`backup_download` 表示可下载，`backup_transfer` 表示支持核验后移除服务器副本。接口沿用同源请求、会话和个人工作区校验，须带 `X-QuantXZeMo: 1`。不通过工作区 MCP 导出全站数据。
 
-- `GET /api/software/backups` 返回有效升级备份，每项有 `id`、`target`、`created`、未压缩的 `bytes` 及按数据类别计字节的 `groups`。
+- `GET /api/software/backups` 返回有效升级备份，每项有 `id`、`target`、`created`、是否下载精简包的 `compact`、服务器快照原始字节数 `stored_bytes`、下载内容未压缩的 `bytes` 及按数据类别计字节的 `groups`。以上大小均不含外层备份清单，不能作为 ZIP 长度核验依据。
 - `POST /api/software/backups/{id}` 在服务端校验后流式返回 ZIP，不改变备份。
 - `POST /api/software/backups/{id}/confirm` 仅在本机文件保存完成并独立回读后调用。传入 ZIP 的 `bytes` 和小写十六进制的 `sha256`。服务端重新验证原目录和清单，核对压缩文件的长度与摘要，匹配后只移除这份升级备份，成功返回 204。遇到冲突时刷新列表再核对，不能用原始数据大小代替 ZIP 大小。
 

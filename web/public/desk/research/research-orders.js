@@ -18,7 +18,7 @@ const researchOrders=(()=>{
     .replace("T"," ").replace(/(?:\.000)?Z$/,"");
   function reportPeriod(job,symbol){
     const r=job?.result;
-    if(!r||!symbol)return null;
+    if(!r||!symbol||r.archive_omitted)return null;
     const seconds=value=>typeof value==="string"?
       Date.parse(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?$/.test(value)?value+"Z":value)/1000:value;
     const start=seconds(r.oos_start??r.start_ts??r.start??job.start);
@@ -209,11 +209,12 @@ const researchOrders=(()=>{
       // A model version identifies both public replays and private snapshots.
       // Older reports only identified a plain public feed by its source key.
       const publicHistory=job?.public_history??(job?.source==="public");
-      const supported=publicHistory===true&&QuantDesk.selected()==="public"&&
+      const supported=!job.result?.archive_omitted&&publicHistory===true&&QuantDesk.selected()==="public"&&
         ["gate","okx","bitget","binance"].includes(job?.exchange);
       button.textContent="查看逐笔";
       button.disabled=!supported;
-      if(!supported)button.title="该报告或当前行情源不提供公开逐笔。可直接选择成交定位报告 K 线。";
+      if(!supported)button.title=job.result?.archive_omitted?"精简备份未保留逐笔行情。":
+        "该报告或当前行情源不提供公开逐笔。可直接选择成交定位报告 K 线。";
       button.setAttribute("aria-label",button.textContent+" · "+button.title);
       return button;
     }
@@ -372,7 +373,7 @@ const researchOrders=(()=>{
       }
     }
     function render(reveal=false,follow=false){
-      layer.hidden=!rows.length;
+      layer.hidden=!rows.length||!!job?.result?.archive_omitted;
       if(!job)return;
       const zone=offset()?"UTC+8":"UTC";
       const ready=matches()&&chart.status==="ready";
@@ -383,6 +384,7 @@ const researchOrders=(()=>{
       let message=warning;
       if(!rows.length)message=job.result.order_note||"这份报告没有可标注的成交。";
       else if(!filtered.length)message="此方向没有成交。";
+      else if(job.result.archive_omitted)message="已还原全部成交。逐根回放需补回原始行情归档。";
       else if(!message){
         if(!matches())message="图表平台或合约与报告不同。点「首笔」定位报告行情。";
         else if(chart.status==="loading")message="正在加载行情…";
@@ -409,6 +411,7 @@ const researchOrders=(()=>{
     }
     function jump(row,{fromList=true,inspect=false}={}){
       if(!row)return;
+      if(job?.result?.archive_omitted){selected=row.index;render(true);return;}
       if(!inspect)tape?.close();
       engine.pause();
       warning="";
@@ -437,7 +440,7 @@ const researchOrders=(()=>{
     function update(info){
       const before=chart;
       chart=info;
-      if(!job)return;
+      if(!job||job.result?.archive_omitted)return;
       if(before?.offset!==chart.offset)tape?.setOffset?.(offset());
       if(!!before?.browse!==!!info.browse||!!before?.continuous!==!!info.continuous||info.playing&&all()){
         page=0;scope.value=info.browse?"all":"played";
@@ -481,10 +484,15 @@ const researchOrders=(()=>{
         scope.value=report?.preview||chart?.browse?"all":"played";
       }
       job=report;symbol=report?.result?.symbol||report?.symbol||"";
+      const omitted=!!job?.result?.archive_omitted;
+      const overview=$("ir-restored");
+      if(omitted||overview?.hidden===false)restoredOverview(overview,job);
+      scope.disabled=omitted;
+      if(omitted)scope.value="all";
       fills=report?.result?.order_fills||[];
       const review=$("order-review");
       if(review&&globalThis.window?.QuantEntryReview){
-        review.hidden=!window.QuantEntryReview.eligible(job)||!fills.length||!job.result?.indicators?.length;
+        review.hidden=omitted||!window.QuantEntryReview.eligible(job)||!fills.length||!job.result?.indicators?.length;
         review.onclick=review.hidden?null:()=>window.QuantEntryReview.open(job);
       }
       rows=intradayStudy.indexFills(fills);
@@ -496,10 +504,14 @@ const researchOrders=(()=>{
       filterRows();
       list.replaceChildren();drawDetail(null);
       for(const id of ["order-context","order-message","order-note"])$(id).textContent="";
-      setLayer(extending?visible:!!report);
+      setLayer(!omitted&&(extending?visible:!!report));
       const period=reportPeriod(job,symbol);
       engine.setPeriod?.(period);
       render(!!extending&&selected!=null);
+      if(omitted){
+        if(align)engine.open({archiveOmitted:true,symbol,exchange:job.exchange});
+        return;
+      }
       if(align&&period&&chart?.status!=="closed"){
         if((state.tail||report?.follow_id)&&engine.latest){
           if(!extending)engine.latest({symbol,exchange:period.exchange,interval:chart?.interval||"5m"});

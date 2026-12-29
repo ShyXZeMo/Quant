@@ -117,6 +117,22 @@ async fn load(db: &Store, a: &Access, id: &str) -> Api<Value> {
         data["result"] = tokio::task::spawn_blocking(move || report::detail(&dir, &meta))
             .await
             .map_err(anyhow::Error::from)??;
+        // Never substitute today's public tape for historical fills. Check
+        // the exact content address again so reimport restores chart access.
+        if db.root.join("COMPACT_RESTORE").is_file()
+            && let Some(archive) = data["result"]["archive"].as_str()
+        {
+            let root = db.archive_root(&a.workspace, Some(archive))?;
+            let bundle = db.workspace(&a.workspace).join("signals").join(archive);
+            if !root.join(archive).join("bars.parquet").is_file()
+                && !crate::backtest::calibrated::bundle_ready(&bundle)
+            {
+                data["result"]["archive_omitted"] = json!(true);
+                if let Some(notes) = data["result"]["notes"].as_array_mut() {
+                    notes.push(json!("由精简备份还原。原始报告和成交记录可查阅。逐根回放需重新导入匹配的行情归档。"));
+                }
+            }
+        }
     }
     Ok(data)
 }

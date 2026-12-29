@@ -74,6 +74,26 @@
 .equity-chart .dd-area {fill:#48d9a51a}
 .equity-chart .dd-curve {stroke:#65d6ae}
 .equity-chart .dd-plot {height:clamp(160px,21vh,260px)}
+#ir-restored {display:none;margin:0;border:0}
+#workstation.with-tester #ir-restored:not([hidden]) {
+  display:flex;flex-direction:column;gap:14px;flex:1;min-height:0;min-width:0;overflow:auto;
+  padding:clamp(12px,2vw,30px);color:var(--ink);
+}
+#workstation.with-tester #ir-restored:not([hidden]) ~ :is(.ir-body,.ir-toolbar) {display:none}
+#ir-restored > .dd-head strong {font-size:17px}
+#ir-restored .dd-note {margin:0}
+#ir-restored .dd-reading {color:var(--lime);font-size:13px;flex-shrink:0}
+#ir-restored > div:has(.dd-plot) {display:flex;flex-direction:column;flex:1;min-height:155px;gap:4px}
+#ir-restored .dd-plot {height:auto;flex:1;min-height:105px}
+#ir-restored .dd-plot svg {height:100%;width:100%}
+#ir-restored .dd-scale {width:76px}
+#ir-restored .dd-dates {padding-right:84px}
+@media (max-width:720px) {
+  #ir-restored .dd-reading {text-wrap:balance;word-break:keep-all}
+  #ir-restored .dd-dates {padding:0;font-size:10px}
+  #ir-restored .dd-scale {width:58px;font-size:10px}
+}
+#view-replay #ir-restored .text-link {color:var(--lime);min-height:24px;padding:0}
 @media(min-width:1050px){
   .dd-detail {grid-template-columns:repeat(3,minmax(0,1fr))}
   .dd-stats {grid-template-columns:repeat(4,minmax(0,1fr))}

@@ -1,7 +1,8 @@
 //! Export an already published, verified snapshot. Never walk the directory
 //! when serving a download: the manifest is the complete list of data files.
-use super::{ACCOUNTS, Backup, MANIFEST, validate, verify};
+use super::{ACCOUNTS, Backup, MANIFEST, compact, validate, verify};
 use anyhow::{Result, ensure};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashSet},
     fs::{self, File},
@@ -12,6 +13,8 @@ use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
 pub(crate) struct Summary {
     pub created: i64,
+    pub compact: bool,
+    pub stored_bytes: u64,
     pub bytes: u64,
     pub groups: BTreeMap<&'static str, u64>,
 }
@@ -31,9 +34,19 @@ fn category(name: &str) -> &'static str {
     }
 }
 
-pub(crate) fn summary(root: &Path) -> Result<Summary> {
+pub(crate) fn summary(root: &Path, reduce: bool) -> Result<Summary> {
     let m = validate::manifest(root)?;
     ensure!(m.files.contains_key(ACCOUNTS), "备份缺少账号");
+    let stored_bytes = m
+        .files
+        .values()
+        .try_fold(0u64, |sum, f| sum.checked_add(f.bytes))
+        .ok_or_else(|| anyhow::anyhow!("备份大小无效"))?;
+    let m = if reduce && !m.is_compact() {
+        compact::project(&m)
+    } else {
+        m
+    };
     let mut bytes = 0u64;
     let mut groups = BTreeMap::new();
     for (name, entry) in &m.files {
@@ -44,6 +57,8 @@ pub(crate) fn summary(root: &Path) -> Result<Summary> {
     }
     Ok(Summary {
         created: m.created,
+        compact: m.is_compact(),
+        stored_bytes,
         bytes,
         groups,
     })
@@ -52,17 +67,32 @@ pub(crate) fn summary(root: &Path) -> Result<Summary> {
 pub(crate) struct Archive {
     root: PathBuf,
     manifest: Backup,
+    projection: Option<Backup>,
 }
 
 impl Archive {
     pub(crate) async fn verified(root: PathBuf) -> Result<Self> {
         let manifest = verify(&root).await?;
         ensure!(manifest.files.contains_key(ACCOUNTS), "备份缺少账号");
-        Ok(Self { root, manifest })
+        Ok(Self {
+            root,
+            manifest,
+            projection: None,
+        })
+    }
+
+    pub(crate) async fn transfer(root: PathBuf, reduce: bool) -> Result<Self> {
+        let mut source = Self::verified(root).await?;
+        if reduce && !source.manifest.is_compact() {
+            let projected = compact::project(&source.manifest);
+            validate::verify_references(&source.root.join("data"), &projected).await?;
+            source.projection = Some(projected);
+        }
+        Ok(source)
     }
 
     pub(crate) fn identity(&self) -> Result<String> {
-        crate::domain::fingerprint(&self.manifest)
+        crate::domain::fingerprint(&(&self.manifest, &self.projection))
     }
 
     // Only discard a verified, self-contained upgrade snapshot. An extra
@@ -117,6 +147,14 @@ impl Archive {
             .compression_method(CompressionMethod::Deflated)
             .compression_level(Some(1))
             .unix_permissions(0o600);
+        if let Some(projected) = &self.projection {
+            let mut bytes = serde_json::to_vec_pretty(projected)?;
+            bytes.push(b'\n');
+            zip.start_file(MANIFEST, options)?;
+            zip.write_all(&bytes)?;
+            zip.start_file("backup.sha256", options)?;
+            zip.write_all(hex::encode(Sha256::digest(bytes)).as_bytes())?;
+        }
         let mut add = |name: &str, size: Option<u64>| -> Result<()> {
             let path = self.root.join(name);
             let meta = fs::symlink_metadata(&path)?;
@@ -133,9 +171,11 @@ impl Archive {
             );
             Ok(())
         };
-        add(MANIFEST, None)?;
-        add("backup.sha256", None)?;
-        for (name, info) in &self.manifest.files {
+        if self.projection.is_none() {
+            add(MANIFEST, None)?;
+            add("backup.sha256", None)?;
+        }
+        for (name, info) in &self.projection.as_ref().unwrap_or(&self.manifest).files {
             add(&format!("data/{name}"), Some(info.bytes))?;
         }
         zip.finish()?.flush()?;
