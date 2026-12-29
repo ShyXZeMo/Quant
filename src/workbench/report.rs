@@ -19,22 +19,23 @@ use std::{fs::File, path::Path};
 #[derive(Default)]
 struct Executions {
     rows: Vec<Value>,
-    group: [u64; 2],
-    net: [f64; 2],
-    next: u64,
+    grouping: FillGroups,
     truncated: bool,
     calibrated: Option<super::calibrated::Breakdown>,
 }
 
-impl Executions {
-    // The seed and each later fill share the same trade grouping and net P&L,
-    // including positions opened before the first incremental close.
-    fn push(&mut self, job: &Job, row: &crate::engine::Fill) {
+/// The live chart and final report must use identical netting, labels and fees.
+#[derive(Default)]
+pub(crate) struct FillGroups {
+    group: [u64; 2],
+    net: [f64; 2],
+    next: u64,
+}
+pub(crate) const MAX_DISPLAY_FILLS: usize = 50_000;
+
+impl FillGroups {
+    pub(crate) fn row(&mut self, symbol: &str, lev: u16, row: &crate::engine::Fill) -> Value {
         use crate::engine::Action;
-        if self.rows.len() >= 50_000 {
-            self.truncated = true;
-            return;
-        }
         let i = row.side.index();
         let action = match row.action {
             Action::Open if self.group[i] > 0 => Action::Add,
@@ -50,10 +51,9 @@ impl Executions {
         self.net[i] += row.realized - row.fee;
         let qty = row.units;
         let price = row.price;
-        let lev = job.strategy.leverage;
         let mut fill = json!({"ts":row.at,"at_close":false,"trade_id":self.group[i],"side":row.side,
             "action":action,"order_id":row.order_id,"signal_at":row.signal_at,"visible_at":row.visible_at,
-            "reason":row.reason,"qty":qty,"unit":job.instrument.symbol.trim_end_matches("_USDT"),
+            "reason":row.reason,"qty":qty,"unit":symbol.trim_end_matches("_USDT"),
             "price":price,"fee":row.fee,"notional":qty*price,"margin":qty*price/f64::from(lev),
             "leverage":lev,"cash":row.cash});
         if action == Action::Close {
@@ -64,12 +64,25 @@ impl Executions {
             fill["pnl"] = json!(row.realized);
             fill["pnl_basis"] = json!("毛盈亏");
         }
-        self.rows.push(fill);
+        fill
+    }
+}
+
+impl Executions {
+    fn push(&mut self, job: &Job, row: &crate::engine::Fill) {
+        if self.rows.len() >= MAX_DISPLAY_FILLS {
+            self.truncated = true;
+            return;
+        }
+        self.rows.push(
+            self.grouping
+                .row(&job.instrument.symbol, job.strategy.leverage, row),
+        );
     }
     fn read(dir: &Path, job: &Job) -> Result<Self> {
         let reader = SerializedFileReader::new(File::open(dir.join("trades.parquet"))?)?;
         let mut trades = Self::default();
-        for row in reader.into_iter().take(50_001) {
+        for row in reader.into_iter().take(MAX_DISPLAY_FILLS + 1) {
             let r = row?;
             trades.push(
                 job,
@@ -507,6 +520,7 @@ impl Projection {
         out["notes"] = json!(notes);
         out["archive"] = json!(job.data.archive);
         out["replacements"] = json!(job.data.replacements);
+        out["backfill_exchanges"] = run.profile["backfill_exchanges"].clone();
         out["max_notional_usdt"] = json!(job.strategy.risk.max_notional_usdt);
         out["sizing"] = json!(job.strategy.sizing);
         out["simulation"] = json!(job.simulation);

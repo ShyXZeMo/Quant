@@ -112,6 +112,10 @@ impl Research {
     pub(crate) fn select_daily_history(&mut self, now: i64) -> Result<()> {
         if self.source != "public"
             || self.exchange != "binance"
+            // Fixed daily archives cannot apply configured price substitutions
+            // or an administrator's selected historical route.
+            || crate::market::sources::Backfill::from_profile(&self.profile)?.explicit_fallback()
+            || self.market_sources.is_some()
             || self.data_sources.is_some()
             || !self.aggregate_exchanges.is_empty()
             || self.signal_version.is_some()

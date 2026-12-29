@@ -104,6 +104,11 @@ function workDiff(before,after,expand=false){
   };
   function walk(a,b,path,field){
     if(a===b)return;
+    if(field==="backfill_exchanges"){
+      const label=QuantExecution.backfillLabel;
+      if(label(a)!==label(b))rows.push(["跨平台补齐",label(a),label(b)]);
+      return;
+    }
     if(field==="data_sources"){
       const label=value=>QuantExecution.describe({data_sources:value},"账户",!!(a?.open_interest||b?.open_interest));
       if(label(a)!==label(b))rows.push(["行情来源",label(a),label(b)]);

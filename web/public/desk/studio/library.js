@@ -1,6 +1,13 @@
 "use strict";
 
 const strategyInterest=QuantExecution.marketGroup("strategy-aggregate",$("strategy-step-1").querySelector(".paper-choices"));
+strategyInterest.box.after(strategyBackfill.box);
+strategyBackfill.box.onchange=()=>{
+  if(state.readOnly||state.profileBusy||!state.draft)return;
+  state.dirty=true;
+  a3Message("");
+  formControls();
+};
 strategyInterest.box.onchange=()=>{
   if(state.readOnly||state.profileBusy||!state.draft)return;
   state.dirty=true;
@@ -49,6 +56,7 @@ function editProfile(profile,isNew=false) {
     for(const id of ["strategy-identity","entry-model","market-model","news-control","work-review"])$(id).open=false;
   }
   state.modelSource=profile;state.originalScoreForm=null;
+  strategyBackfill.reset(profile);
   strategyInterest.draw("strategy",false,QuantExecution.strategyMarkets(profile),QuantExecution.needsInterest(QuantExecution.signalRule(profile)));
   if(QuantCalibration.mount(profile)){
     state.draft=structuredClone(profile);state.isNew=isNew;state.dirty=isNew;state.profileConflict=false;

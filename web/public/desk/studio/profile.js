@@ -258,6 +258,8 @@ $("performance-panel").addEventListener("input",e=>{
   state.performanceForm.edited=true;
 });
 function withInputSources(row){
+  delete row.backfill_exchanges;
+  Object.assign(row,strategyBackfill.params());
   if(strategyInterest.box.hidden)return row;
   delete row.aggregate_exchanges;
   delete row.data_sources;

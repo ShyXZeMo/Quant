@@ -252,7 +252,7 @@ impl Runner<'_> {
         )
         .await?;
         let mut notice = clock.notice(session.last());
-        if !self.task.feed(self.db, notice).await? {
+        if !self.task.activate(self.db, notice).await? {
             return Ok(());
         }
         let mut receipts = vec![];

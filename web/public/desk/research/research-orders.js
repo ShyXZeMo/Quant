@@ -245,7 +245,7 @@ const researchOrders=(()=>{
         const go=node("span","↗","order-go");
         go.setAttribute("aria-hidden","true");
         fill.append(dir,time,size,node("span",money(f.price)),node("span",money(f.notional,2)),pnl,go);
-        if(tape){
+        if(tape&&!job?.preview){
           const execution=node("div",undefined,"order-exec");
           execution.append(fill,printButton(row));
           container.append(execution);
@@ -312,7 +312,7 @@ const researchOrders=(()=>{
       toggle.setAttribute("aria-controls",inner.id);
       main.setAttribute("aria-pressed","false");
       line.append(toggle,main);wrap.append(line,inner);list.append(wrap);
-      if(tape)line.append(printButton(first,true));
+      if(tape&&!job?.preview)line.append(printButton(first,true));
       let active=null;
       function expand(open){
         inner.hidden=!open;
@@ -419,6 +419,7 @@ const researchOrders=(()=>{
       if(chart?.browse)entry.browse=true;
       const selection={index:row.index,entry,fromList,inspect};
       if(focus(selection))return;
+      if(job?.preview){warning="等待本次回测的成交行情。";render();return;}
       if(entry.until>Date.now()/1000){
         warning="该成交所在的 K 线尚未收盘。";render();return;
       }
@@ -474,7 +475,7 @@ const researchOrders=(()=>{
       render(reveal,follow);
     }
     function attach(report,align=false){
-      const extending=report?.preview&&job?.preview&&job.symbol===report.symbol&&job.exchange===report.exchange&&
+      const extending=report?.preview&&job?.preview&&job.id===report.id&&job.symbol===report.symbol&&job.exchange===report.exchange&&
         job.result.start===report.result.start&&report.result.end>=job.result.end||
         report?.rolling_snapshot&&job?.rolling_snapshot&&job.symbol===report.symbol&&job.exchange===report.exchange;
       pending=lastList=lastDetail=null;warning="";
@@ -487,7 +488,8 @@ const researchOrders=(()=>{
       const omitted=!!job?.result?.archive_omitted;
       const overview=$("ir-restored");
       if(omitted||overview?.hidden===false)restoredOverview(overview,job);
-      scope.disabled=omitted;
+      scope.disabled=omitted||!!job?.preview;
+      scope.hidden=!!job?.preview;
       if(omitted)scope.value="all";
       fills=report?.result?.order_fills||[];
       const review=$("order-review");
@@ -512,6 +514,7 @@ const researchOrders=(()=>{
         if(align)engine.open({archiveOmitted:true,symbol,exchange:job.exchange});
         return;
       }
+      if(report?.preview)return;
       if(align&&period&&chart?.status!=="closed"){
         if((state.tail||report?.follow_id)&&engine.latest){
           if(!extending)engine.latest({symbol,exchange:period.exchange,interval:chart?.interval||"5m"});

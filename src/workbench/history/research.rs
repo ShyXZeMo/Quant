@@ -91,6 +91,7 @@ impl Window {
                     last.rows += 1;
                 } else {
                     changes.push(Replacement {
+                        target: None,
                         spot: false,
                         aggregation,
                         exchange: venue.id().into(),
@@ -330,6 +331,7 @@ fn okx_tens(mut seconds: Vec<Bar>, start: i64, end: i64) -> Vec<Bar> {
 }
 
 async fn repair<F: Future<Output = Result<Vec<Bar>>> + Send>(
+    policy: &crate::market::sources::Backfill,
     inst: &Instrument,
     window: Window,
     mut rows: Vec<Bar>,
@@ -337,23 +339,17 @@ async fn repair<F: Future<Output = Result<Vec<Bar>>> + Send>(
 ) -> Result<(Vec<Bar>, Vec<Replacement>)> {
     let mut changes = Vec::new();
     let mut tried = vec![inst.exchange.clone()];
-    let sources: &[Venue] = if window.step == 10 {
-        &[Venue::Binance, Venue::Okx, Venue::Binance]
-    } else {
-        &[Venue::Binance, Venue::Okx, Venue::Bitget, Venue::Gate]
-    };
+    let sources = policy.candidates(&inst.exchange, window.step);
     let mut days = aggregate::Days::default();
     for (round, &venue) in sources.iter().enumerate() {
-        if venue.id() == inst.exchange {
-            continue;
-        }
         let mut gaps = window.gaps(&rows)?;
         if gaps.is_empty() {
             break;
         }
         let archive = venue == Venue::Binance && window.step == 10;
+        let fast = policy.automatic() && round == 0;
         if archive {
-            gaps = days.plan(gaps, round == 0, Utc::now().timestamp());
+            gaps = days.plan(gaps, fast, Utc::now().timestamp());
             if gaps.is_empty() {
                 continue;
             }
@@ -368,7 +364,7 @@ async fn repair<F: Future<Output = Result<Vec<Bar>>> + Send>(
             };
             let request = load(venue, part);
             let response = if archive {
-                days.read(part, round == 0, request).await
+                days.read(part, fast, request).await
             } else {
                 request.await
             };
@@ -393,7 +389,9 @@ async fn repair<F: Future<Output = Result<Vec<Bar>>> + Send>(
         window.merge(&mut rows, extra, Some((venue, &inst.symbol, &mut changes)))?;
     }
     if let Some(gap) = window.gaps(&rows)?.first() {
-        let advise = if window.step == 10 {
+        let advise = if sources.is_empty() {
+            "该周期未启用可用的备用交易所，请在策略的数据输入中设置跨平台补齐，或缩短回测区间。"
+        } else if window.step == 10 {
             "请使用同期完整的 10 秒归档，或改用 1 分钟采样重新回测。"
         } else {
             "请导入完整的同周期历史行情。"
@@ -463,6 +461,7 @@ async fn spot_window(inst: &Instrument, venue: Venue, w: Window) -> Result<Vec<B
 }
 
 pub(super) async fn spot_bars(
+    policy: &crate::market::sources::Backfill,
     inst: &Instrument,
     start: i64,
     end: i64,
@@ -473,7 +472,7 @@ pub(super) async fn spot_bars(
         step: 300,
     };
     let native = spot_window(inst, inst.exchange.parse()?, window).await?;
-    let (bars, mut changes) = repair(inst, window, native, |v, w| spot_window(inst, v, w))
+    let (bars, mut changes) = repair(policy, inst, window, native, |v, w| spot_window(inst, v, w))
         .await
         .context("历史现货价格未补齐")?;
     for r in &mut changes {
@@ -536,31 +535,19 @@ pub(super) async fn research_bars(
             .native(cache, inst, now)
             .await
             .with_context(|| format!("{} {} 公开历史读取失败", inst.exchange, inst.symbol))?;
-        if cache.native_prices {
-            if let Some(gap) = part.gaps(&native)?.first() {
-                let tip = if step < 300 {
-                    "可改用 5 分钟采样或缩短区间"
-                } else {
-                    "请缩短区间或提供同所离线行情"
-                };
-                anyhow::bail!(
-                    "{} {} 自 {} 起缺少 {step} 秒 K 线。持仓量策略只使用主行情的价格，不跨所补价。{tip}",
-                    inst.exchange,
-                    inst.symbol,
-                    crate::workbench::replay::readable(gap.start)
-                );
-            }
-            rows.extend(native);
-            cursor = stop;
-            continue;
-        }
-        let (data, segments) = repair(inst, part, native, |venue, window| async move {
-            if venue == Venue::Binance && window.step == 10 {
-                return aggregate::missing(cache, inst, window).await;
-            }
-            let provider = contracts::instrument(venue, &inst.symbol).await?;
-            window.native(cache, &provider, now).await
-        })
+        let (data, segments) = repair(
+            &cache.backfill,
+            inst,
+            part,
+            native,
+            |venue, window| async move {
+                if venue == Venue::Binance && window.step == 10 {
+                    return aggregate::missing(cache, inst, window).await;
+                }
+                let provider = contracts::instrument(venue, &inst.symbol).await?;
+                window.native(cache, &provider, now).await
+            },
+        )
         .await?;
         rows.extend(data);
         changes.extend(segments);

@@ -37,6 +37,7 @@ struct Case {
     root: TempDir,
     p: Profile,
     signals: Vec<Value>,
+    empty: Vec<bool>,
     quotes: Vec<f64>,
     marks: Vec<f64>,
     trades: Vec<f64>,
@@ -49,6 +50,7 @@ impl Case {
             root: tempfile::tempdir().unwrap(),
             p: fixture(),
             signals: vec![signal(1, T + 120, side)],
+            empty: vec![false; 181],
             quotes: vec![100.; 181],
             marks: vec![100.; 181],
             trades: vec![],
@@ -80,6 +82,9 @@ impl Case {
             "bars.bin",
             &bytes(self.quotes.iter().enumerate().flat_map(|(i, &close)| {
                 let t = T as f64 + 60. * i as f64;
+                if self.empty[i] {
+                    return [t, close, t, close, close, close, 0.];
+                }
                 let open = self.quotes[i.saturating_sub(1)];
                 [
                     t,
@@ -136,6 +141,61 @@ fn changes(v: &Value) -> Vec<i64> {
         .iter()
         .map(|l| l["change"].as_i64().unwrap())
         .collect()
+}
+
+#[test]
+fn flat_intervals_advance_every_close_through_empty_samples() {
+    let mut c = Case::new(1);
+    c.signals = vec![signal(1, T + 120, 1), signal(2, T + 7200, -1)];
+    // Several long idle periods. The second signal is followed by a
+    // tradable interval. No fill can use the idle spans or their old quote.
+    c.empty[15..120].fill(true);
+    c.empty[140..].fill(true);
+    let summary = c.full();
+    assert_eq!(summary.samples, 180);
+    assert_eq!(summary.closed_trades, 2);
+    assert_eq!(c.rows().len(), 2);
+    for row in c.rows() {
+        for leg in row["trade"]["legs"].as_array().unwrap() {
+            let t = leg["at"].as_f64().unwrap() - T as f64;
+            assert!(
+                t < 14. * 60. || (120. * 60. ..139. * 60.).contains(&t),
+                "{leg:?}"
+            );
+        }
+    }
+    let mut quiet = Case::new(1);
+    quiet.signals.clear();
+    quiet.empty[1..].fill(true);
+    let summary = quiet.full();
+    assert_eq!((summary.samples, summary.fills), (180, 0));
+    assert_eq!(summary.capital, summary.equity);
+}
+
+#[test]
+fn hedged_clock_never_jumps_over_a_confirmed_empty_range() {
+    // Hedge mode routes through the chronological portfolio clock. Its
+    // idle slots must be contiguous on both legs even without a next signal.
+    for quiet in [false, true] {
+        let mut c = Case::new(1);
+        c.p.execution_modules.hedge = true;
+        if quiet {
+            c.signals.clear();
+            c.empty[1..].fill(true);
+        } else {
+            c.signals.push(signal(2, T + 7200, -1));
+            c.empty[15..120].fill(true);
+            c.empty[140..].fill(true);
+        }
+        let summary = c.full();
+        assert_eq!(summary.samples, 180);
+        if quiet {
+            assert_eq!(summary.fills, 0);
+            assert_eq!(summary.capital, summary.equity);
+        } else {
+            assert_eq!((summary.closed_trades, summary.fills), (2, 4));
+        }
+    }
 }
 
 #[test]

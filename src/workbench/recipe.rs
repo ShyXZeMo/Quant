@@ -58,6 +58,7 @@ fn convert(p: &Value, fallback: &str) -> Result<Value> {
     for key in [
         "data_sources",
         "aggregate_exchanges",
+        "backfill_exchanges",
         "performance_risk",
         "components",
         "projection",

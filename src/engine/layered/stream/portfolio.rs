@@ -337,16 +337,8 @@ impl Portfolio {
         funding: Option<f64>,
         edges: Vec<Edge>,
     ) -> Result<Vec<Step>> {
-        ensure!(
-            end == self.primary.last_close as f64 + f64::from(d.cfg.context.interval),
-            "空采样时间不连续"
-        );
-        if let Some(delta) = funding {
-            self.fund(end, delta)?;
-        }
         for leg in self.legs_mut() {
-            leg.last_close = end as i64;
-            leg.samples += 1;
+            leg.advance_idle(d, end, funding)?;
         }
         let mut steps = self.marked(d, end, mark)?;
         if steps.is_empty() {

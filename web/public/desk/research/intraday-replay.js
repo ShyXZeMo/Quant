@@ -348,7 +348,6 @@ window.GateIntraday=(()=>{
       return workspace.preview(data,follow);
     },
     followPreview(){workspace?.followPreview();},
-    focusPreview(ts){return workspace?.focusPreview(ts)??false;},
     endPreview(restore=false){return workspace?.endPreview(restore)??false;},
     close(){workspace?.close();},
     pause(){workspace?.pause();},
@@ -452,6 +451,7 @@ window.GateIntraday=(()=>{
     const stamp=i=>(feed.continuous||feed.multiDay?day(barOpen(i),feed.offset).slice(overview()?0:5)+" ":"")+
       time(barOpen(i),feed.offset,barStep()<60||barOpen(i)%60!==0);
     const pressed=(node,set)=>node.setAttribute("aria-pressed",String(set));
+    const replayFrames={...frames,"4h":14400,"1d":86400};
     const frameButtons=Array.from(ui.frames.children);
     let active=false,feed=null,flight=null,interval="5m",allBars=[],bars=[],dayKey="";
     let continuous=false,browse=false,buffer=null,ahead=null,waiting=false,scrub=null,studyPending=false;
@@ -461,7 +461,7 @@ window.GateIntraday=(()=>{
     let plot=null,left=0,span=100,hover=null,drag=null,paintRequest=0;
     let requested=null,status="closed",played=[],orderHits=[],selectedOrder=null;
     let historyRequest=null,fitAll=false,listReview=false,indices=empty,orderWindow=null;
-    let savedMarket=null,previousChart=null,liveStudy=null,previewPoint=null,previewFit=false;
+    let savedMarket=null,previousChart=null,liveStudy=null,previewFit=false;
     const ctx=ui.chart.getContext("2d");
     let pendingView=null,readingView=null,zoomTimer=null;
     const barStep=()=>buffer?.step??feed?.step;
@@ -476,7 +476,8 @@ window.GateIntraday=(()=>{
       }
       if(!seconds&&interval==="10s")interval="1m";
       for(const btn of frameButtons){
-        btn.disabled=(!seconds&&btn.value==="10s")||!!sample&&frames[btn.value]%sample!==0;
+        btn.hidden=!frames[btn.value];
+        btn.disabled=btn.hidden||(!seconds&&btn.value==="10s")||!!sample&&frames[btn.value]%sample!==0;
         pressed(btn,btn.value===interval);
       }
     }
@@ -540,7 +541,7 @@ window.GateIntraday=(()=>{
       const target=played.find(row=>row.index===index);
       if(!target||position&&!position.includes(index))return false;
       pinHead();
-      if(feed.preview){feed.following=false;previewPoint=null;previewFit=false;}
+      if(feed.preview){feed.following=false;previewFit=false;updateStatus();}
       pause();tool();hover=null;
       orders.visible=true;selectedOrder=index;
       listReview=silent;
@@ -584,8 +585,9 @@ window.GateIntraday=(()=>{
         return;
       }
       if(feed?.preview){
+        liveButton();
         const stamp=day(feed.end,feed.offset).slice(5)+" "+time(feed.end,feed.offset,true);
-        ui.state.textContent=(feed.following?"跟随末端":"自由浏览")+" · 行情截至 "+stamp+" 北京时间";
+        ui.state.textContent=(feed.following?"跟随回测":"自由浏览")+" · 已模拟至 "+stamp+" 北京时间";
         return;
       }
       ui.state.textContent=!feed?"":browse?"全区间 · 拖动浏览":waiting?"正在读取下一段行情…":playing?"正在回放":atEnd()?"已到末尾":
@@ -698,11 +700,11 @@ window.GateIntraday=(()=>{
       const compact=columnStride>1?scaleName(columnStride*feed.step)+"聚合":"";
       ui.coverage.classList.toggle("ir-aggregate",overview()||!!compact);
       ui.coverage.classList.toggle("ir-warning",missing>0);
-      ui.coverage.title=compact?"缩小时合并显示 K 线和成交量。读数、均线与回撤按原始 "+(feed.step===10?"10 秒":"5 分钟")+"数据计算。":
+      ui.coverage.title=compact?"缩小时合并显示 K 线和成交量。读数、均线与回撤按原始 "+scaleName(feed.step)+"数据计算。":
         buffer.start<actualStart(feed)||buffer.end>actualEnd(feed)?"首尾 K 线仅统计报告区间内的行情。":"";
       if(feed.preview){
-        ui.coverage.textContent="连续回测 · "+(compact?compact+" · ":"")+
-          (feed.end%feed.step?"末根未收盘":"末根已收盘");
+        ui.coverage.textContent="回测至 "+day(feed.end,feed.offset).slice(5)+" "+time(feed.end,feed.offset,true)+
+          " · "+(compact||scaleName(feed.step))+(feed.end%feed.step?" · 形成中":"");
         return;
       }
       ui.coverage.textContent=overview()?
@@ -714,7 +716,15 @@ window.GateIntraday=(()=>{
     }
     let channel=null,streamMode="",oldest=false;
     function liveButton(){
-      ui.live.hidden=QuantDesk.network()==="archive"||!!feed?.preview;
+      if(feed?.preview){
+        ui.live.hidden=false;
+        pressed(ui.live,feed.following);
+        ui.live.dataset.mode="replay";
+        ui.live.textContent=feed.following?"暂停跟随":"跟随回测";
+        ui.live.title=feed.following?"固定视角，后台继续回测":"回到最新已计算的 K 线";
+        return;
+      }
+      ui.live.hidden=QuantDesk.network()==="archive";
       const on=!!channel&&(!feed||feed.following);
       pressed(ui.live,on);
       ui.live.dataset.mode=on?streamMode:"";
@@ -833,6 +843,10 @@ window.GateIntraday=(()=>{
       liveButton();updateStatus();catalog();
     }
     ui.live.onclick=()=>{
+      if(feed?.preview){
+        if(!feed.following)return followPreview();
+        feed.following=false;updateStatus();notify();paint();return;
+      }
       if(!channel||!allBars.length)return latest({},true);
       tool();hover=selectedOrder=selected=null;listReview=false;
       feed.following=true;follow();updateStatus();notify();paint();
@@ -925,16 +939,19 @@ window.GateIntraday=(()=>{
         selectedOrder,selected,listReview,left,span,anchors,range,showMA,basis:ui.basis.value,min:ui.min.value
       }:null;
     }
-    // The model publishes its own continuous 5m series and a possibly
-    // unfinished tail from observed 10s samples. Keep that tail out of the
-    // closed-candle cache and never use it to drive a historical replay.
+    // Only the worker's committed candles belong to this chart. A forming
+    // display candle never enters the normal chart cache or replay controls.
     const fitSpan=n=>Math.max(12,Math.ceil(n*1.04));
     const previewSpan=n=>Math.min(clamp(Math.round(ui.chart.clientWidth/8),45,140),fitSpan(n));
-    function preview({symbol,exchange=ui.venue.value,start,end,bars:data},auto){
-      const step=frames["5m"],grid=Math.floor(start/step)*step;
-      const same=feed?.preview&&feed.exchange===exchange&&feed.symbol===symbol&&actualStart(feed)===start;
+    function preview({symbol,exchange=ui.venue.value,start,end,bars:data,step=300,base=step,stream},auto){
+      const grid=Math.floor(start/step)*step;
+      const sameJob=feed?.preview&&feed.stream===stream&&feed.exchange===exchange&&feed.symbol===symbol&&actualStart(feed)===start;
+      const same=sameJob&&feed.step===step;
+      const priorSelection=sameJob?selectedOrder:null;
+      if(sameJob)auto=feed.following;
+      const anchor=sameJob&&!same&&!auto?feed.start+(left+span/2)*feed.step:null;
       if(same&&end<feed.end)return false;
-      if(!symbol||!Number.isSafeInteger(start)||start%10||!Number.isSafeInteger(end)||end%10||
+      if(!symbol||!Number.isSafeInteger(step)||step<base||step%base||!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||
          start>=end||!Array.isArray(data)||data.length!==Math.ceil((end-grid)/step))
         throw new Error("连续回测行情缺失或时间不连续");
       // The transport keeps closed candles immutable across delta responses.
@@ -954,14 +971,20 @@ window.GateIntraday=(()=>{
         abort();
         savedMarket??={symbol:ui.symbol.value,venue:ui.venue.value,zone:ui.zone.value,date:ui.date.value,interval};
         resetStudy();orderCard(null);
-        ui.symbol.value=symbol;ui.venue.value=exchange;ui.zone.value="8";interval="5m";
+        ui.symbol.value=symbol;ui.venue.value=exchange;ui.zone.value="8";
+        interval=Object.keys(replayFrames).find(k=>replayFrames[k]===step);
         root.classList.toggle("ir-preview",true);
-        for(const btn of frameButtons){pressed(btn,btn.value===interval);btn.disabled=true;}
-        selectedOrder=previewPoint=null;listReview=previewFit=false;columnStride=1;
+        for(const btn of frameButtons){
+          const seconds=replayFrames[btn.value];
+          btn.hidden=seconds>3600&&base<900;
+          pressed(btn,seconds===step);
+          btn.disabled=seconds<base||seconds%base!==0;
+        }
+        selectedOrder=null;listReview=previewFit=false;columnStride=1;
         // Start short runs at a useful scale without enabling sticky "fit
         // all". Later ticks keep the user's zoom and scroll to new closes.
         span=previewSpan(data.length);
-        feed={exchange,symbol,offset:beijing,interval,step,start:grid,startAt:start,continuous:true,preview:true,following:auto};
+        feed={exchange,symbol,offset:beijing,interval,step,start:grid,startAt:start,continuous:true,preview:true,following:auto,stream};
       }
       const added=data.length-bars.length;
       Object.assign(feed,{end,expected:data.length});
@@ -969,30 +992,26 @@ window.GateIntraday=(()=>{
       bars=allBars=data;
       if(same&&orderWindow?.rows.length===orders.indexed.length)orderWindow.bars=data;
       else orderWindow=null;
-      if(previewFit&&added&&!drag)fitLoaded();
-      else if(!same||feed.following&&!drag&&added)follow();
+      if(anchor!=null)left=previewLeft((anchor-grid)/step-span/2,span);
+      else if(previewFit&&added&&!drag)fitLoaded();
+      else if(!same||feed.following&&!drag&&added){
+        if(feed.following&&span<45&&span>=previewSpan(bars.length-added))span=previewSpan(bars.length);
+        follow();
+      }
       ui.progress.max=data.length;
       ui.date.min=day(start,feed.offset);ui.date.max=day(end-1,feed.offset);
-      setClock(!same||feed.following?end:clock);
+      setClock(!sameJob||feed.following?end:clock);
       syncPeriod();coverage();render();updateOrders();
+      if(!same&&priorSelection!=null)focusOrder(priorSelection,false,[priorSelection],{silent:true});
       return true;
     }
     function followPreview(){
       if(!feed?.preview)return;
       tool();
       feed.following=true;
-      selectedOrder=previewPoint=hover=null;listReview=previewFit=false;
+      selectedOrder=hover=null;listReview=previewFit=false;
       if(span>=bars.length)span=previewSpan(bars.length);
       follow();setClock(feed.end);updateClock();updateStatus();notify();paint();
-    }
-    function focusPreview(ts){
-      if(!active||!feed?.preview||!Number.isFinite(ts)||ts<actualStart(feed)||ts>feed.end)return false;
-      tool();selectedOrder=hover=null;listReview=previewFit=feed.following=false;
-      previewPoint=Math.min(bars.length-1,Math.floor((ts-feed.start)/feed.step));
-      left=previewLeft(previewPoint+.5-span/2,span);
-      setClock(Math.min(feed.end,bars[previewPoint].ts+feed.step));
-      updateClock();updateStatus();notify();paint();
-      return true;
     }
     function endPreview(restore=false){
       const prior=restore?previousChart:null;
@@ -1005,10 +1024,11 @@ window.GateIntraday=(()=>{
       for(const name of replayControls)ui[name].disabled=false;
       root.classList.toggle("ir-preview",false);
       continuous=browse=listReview=false;status="closed";
-      liveStudy=previewPoint=columns=null;previewFit=false;columnStride=1;
+      liveStudy=columns=null;previewFit=false;columnStride=1;
       ui.coverage.title="";
       feed=buffer=requested=plot=analysis=originTime=clock=selectedOrder=orderWindow=markerCache=null;
       bars=allBars=played=indices=empty;orderHits=[];dayKey="";
+      liveButton();
       if(prior){
         ({feed,buffer,allBars,bars,period,orders,dayKey,continuous,browse,clock,origin,originTime,
           selectedOrder,selected,listReview,left,span,anchors,range,showMA}=prior);
@@ -1489,7 +1509,7 @@ window.GateIntraday=(()=>{
       ui.period.textContent=n?(range?"选定区间":feed.live?"已收盘":browse?"浏览窗口":feed.continuous?"已播放窗口":"已播放")+" · "+stamp(from)+" – "+stamp(to)+" · "+(to-from+1)+" 根":"尚未开始";
       ui.note.textContent=(low?"最低价相对先前最高收盘价，收盘达到前峰即收复。":"按区间内收盘价逐根计算，收盘回到前峰即收复。")+
         "时间为 K 线开盘时间。"+(analysis.gaps?"数据缺口两侧独立计算。":"")+
-        (feed.live?"实时末根仅用于显示。":feed.preview?"连续回测，尚未收盘的 K 线按采样时价格计算。":
+        (feed.live?"实时末根仅用于显示。":feed.preview?"实时回测，末根 K 线仅包含已处理的采样。":
           overview()?"当前按 "+scaleName(barStep())+" 聚合，均线与价格回撤按聚合 K 线计算。":
           feed.continuous?"价格回撤按当前加载窗口计算。":"");
       const max=episodes[0],stats=ui.stats;stats.replaceChildren();
@@ -1533,7 +1553,7 @@ window.GateIntraday=(()=>{
           pause();tool();hover=null;
           selected=selected===e.peak?null:e.peak;
           if(feed.live){feed.following=selected===null;updateStatus();}
-          if(feed.preview){feed.following=selected===null;previewPoint=null;previewFit=false;notify();}
+          if(feed.preview){feed.following=selected===null;previewFit=false;notify();}
           if(selected===null)follow();
           else{
             const width=(e.recovery??e.last??analysis.to)-e.peak+1;
@@ -1626,7 +1646,7 @@ window.GateIntraday=(()=>{
         const when=new Date(Math.round((fill.ts+feed.offset)*1000)).toISOString()
           .slice(crossYear?0:5,23).replace("T"," ").replace(/\.000$/,"");
         add((buy?"买入":"卖出")+main.label,when);
-        if(feed.preview)add("来源","连续回测 · 模拟成交");
+        if(feed.preview)add("来源","实时回测 · 模拟成交");
         add("成交价",orderPrice.format(fill.price));
         if(orderValue(fill.qty))add("数量",fill.qty+(fill.unit?" "+fill.unit:""));
         if(fill.reason)add(orderExit(fill)?"退出原因":"成交原因",fill.reason);
@@ -1828,7 +1848,7 @@ window.GateIntraday=(()=>{
         ctx.strokeStyle="#101713";ctx.stroke();
       }
       const pinned=!mode&&!drag&&!listReview&&!hover?chosen:null;
-      const pointed=orderHover?.main.bar??hover?.index??pinned?.bar??previewPoint;
+      const pointed=orderHover?.main.bar??hover?.index??pinned?.bar;
       const cursor=pointed>=start&&pointed<stop?pointed:null;
       const pointerY=orderHover?undefined:hover?.y;
       const fillBar=browse&&!drag?chosen?.bar:null;
@@ -2042,7 +2062,7 @@ window.GateIntraday=(()=>{
         const next=clamp(span*factor,12,limit);
         if(next===limit)return fitLoaded();
         previewFit=false;
-        const selected=selectedOrder==null?previewPoint:played.find(r=>r.index===selectedOrder)?.bar;
+        const selected=selectedOrder==null?null:played.find(r=>r.index===selectedOrder)?.bar;
         const anchor=ratio??(selected!=null?clamp((selected+.5-left)/span,0,1):.5);
         left=previewLeft(ratio==null&&feed.following?bars.length-next*.96:left+(span-next)*anchor,next);
         span=next;hover=null;
@@ -2167,7 +2187,7 @@ window.GateIntraday=(()=>{
         if(anchors[1-drag.anchor].price!==a.price)anchors[drag.anchor]=a;
         renderFib();
       }else if(!mode){
-        if(feed.preview){previewPoint=null;previewFit=false;}
+        if(feed.preview){previewFit=false;}
         if(feed.preview&&feed.following){feed.following=false;updateStatus();notify();}
         listReview=true;
         hover=null;
@@ -2212,7 +2232,7 @@ window.GateIntraday=(()=>{
           focusOrder(hit.rows[(prev+1)%hit.rows.length].index,true);
           return;
         }
-        if(selectedOrder!=null||previewPoint!=null){selectedOrder=previewPoint=null;notify();}
+        if(selectedOrder!=null){selectedOrder=null;notify();}
       }
       choose(p);paint();
     };
@@ -2301,6 +2321,7 @@ window.GateIntraday=(()=>{
     ui.tomorrow.onclick=()=>{ui.date.stepUp();changeDate();};
     for(const button of frameButtons)button.onclick=()=>{
       if(button.disabled||button.value===interval||!ui.market.reportValidity())return;
+      if(feed?.preview)return api.onReplayFrame?.(replayFrames[button.value]);
       interval=button.value;
       if(channel)latest({interval});else load();
     };
@@ -2345,7 +2366,7 @@ window.GateIntraday=(()=>{
       if(e.key==="Escape"){
         if(mode)tool();
         else if(root.classList.contains("ir-expanded"))expand(false);
-        else {pause();hover=null;selectedOrder=previewPoint=null;notify();paint();}
+        else {pause();hover=null;selectedOrder=null;notify();paint();}
         return;
       }
       if(!feed||feed.preview||e.target.closest("input,select,textarea,[contenteditable],[role=separator]"))return;
@@ -2362,6 +2383,6 @@ window.GateIntraday=(()=>{
       }).observe(ui.stats);
     }
     else window.addEventListener("resize",paint);
-    return {open,latest,close,pause,focusOrder,updateOrders,syncPeriod,beginPreview,preview,followPreview,focusPreview,endPreview};
+    return {open,latest,close,pause,focusOrder,updateOrders,syncPeriod,beginPreview,preview,followPreview,endPreview};
   }
 })();

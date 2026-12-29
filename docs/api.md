@@ -87,6 +87,7 @@ v3 升级备份恢复后，已完成记录的列表和详情会返回 `summary_o
 | POST /follow/control | 传 id 和 action。pause 暂停续算，resume 沿用原进度，首轮失败或取消后重试会返回新的 id。save 返回固定回测报告 id |
 | GET /jobs?offset=0 | 每页 8 条，列表字段 research_jobs |
 | GET /job/status?id=ID、/job?id=ID | 分别返回轻量进度和完整报告，工作台的完成状态为 done。`public_history` 表示回测使用公开行情，适用于普通报告和使用公开行情的因子报告。工作区快照与公开回测可以有相同的 `source`，查看逐笔时应依据此标志和当前行情选择。result.replacements 列明跨平台补行情的交易所、交易对、UTC 秒区间、采样与根数。`spot: true` 表示现货，缺省为永续。10 秒永续补齐的 `aggregation` 为 `trades` 时使用逐笔原始时间并核对分钟线，为 `active_seconds` 时使用已确认的连续秒线并跳过无成交秒定价。旧版补齐和常规同周期行情省略该字段。直接任务的 /job 返回策略快照，状态为 direct |
+| GET /job/timeline?id=ID&stream=S&after=N | 读取当前回测已提交的 K 线和模拟成交增量。S 来自 `market.preview.replay.id`，N 首次为 0 |
 | GET /job/evidence?id=ID&before=N | 从信号序号 N 往前读取至多 100 条，下一次用返回的 before，0 表示已到起点 |
 | GET /job/signals?id=ID&start=T1&end=T2 | 从报告提取已记录的图表标记。按收盘秒 T1 < ts ≤ T2 查询，单次不超过 31 天及 50,000 个候选，包含方向、判断、价格和委托标记 |
 | POST /jobs/cancel、/jobs/delete | 传 id。删除将已结束的记录从工作台隐藏，正在运行或待对账的任务所引用的依据不可移除 |
@@ -114,12 +115,12 @@ v3 升级备份恢复后，已完成记录的列表和详情会返回 `summary_o
 
 **回测任务** 接受 UTC 日期、分钟或秒，需与所选采样周期对齐。成功后先返回任务编号，轮询 `GET /api/desk/job/status?id=...` 即可，不必保持提交连接。工作区中未完成的同一请求会返回同一编号。`market.phase` 在准备期间为 `waiting`、`checking`、`loading` 或 `writing`，提交完整输入快照后为空。`market.reused` 与 `market.fetched` 分别为复用和新增的主行情根数。计算阶段用 `completed_bars`、`total_bars` 读取进度。旧记录可能没有 `market`。
 
-任务运行时，`market.preview` 可包含以下只读数据。时间戳均为 UTC 秒。进度仅在当前任务租约内有效，取消、重试或结束后应清除界面上的预览。
+任务运行时，`market.preview` 提供只读进度。所有时间都是 UTC 秒。
 
-- `loading_from` 为正在试算的最近窗口的起点，`loaded_from` 为已加载区间的起点。两者的终点都是任务所选的结束时间。
-- `transfer` 包含当前 Gate 合约 `symbol`、UTC 月份 `month`（YYYYMM）、已接收字节数 `received` 和总字节数 `total`。相等时正在校验或缓存，尚未代表整个任务完成。
-- `activity` 表示当前窗口读取行情、准备辅助数据、计算信号或预览撮合的进度。有 `loading_from` 时，计数仅属于预览窗口，不计入全程回测的主行情根数。`label` 是当前阶段，`done` 和 `total` 只在该阶段内计数。`total=0` 时只展示阶段，不计算百分比。下载月档期间优先显示 `transfer`。
-- `latest` 是最近窗口的独立结果。进入正式计算后优先展示 `running`，它从原定起点累计至当前已计算的时刻。二者都含 `start`、`end`、`capital`、`equity`、`max_drawdown_pct`、平仓数 `trades`、盈利笔数 `wins`、成交数 `fills`、是否含补源 `replaced` 和至多 160 个 `[时间, 权益]` 点组成的 `curve`。最终统计以 `done` 时返回的报告为准。
+- `transfer` 包含合约 `symbol`、UTC 月份 `month`、已接收字节数 `received` 和总字节数 `total`。`activity` 提供当前阶段的 `label`、`done` 和 `total`。总量为零时仅展示阶段。
+- `replay` 由当次计算生成。`id` 标识本次尝试，`start` 是回测起点，`end` 是当前已模拟的右边界，`step` 是显示周期。`bars` 和 `fills` 分别为已封闭图表 K 线和已公布成交的累计数量。`partial` 是正在形成的显示 K 线，下一次更新直接替换。`truncated` 表示达到 50,000 笔成交的显示上限。
+- `GET /api/desk/job/timeline` 返回 `{head,after,events}`，K 线为 `[开盘秒,开,高,低,收,量]`，成交对象使用 `order_fills` 的字段。按顺序追加事件，使用本次响应中的 `head.bytes` 作为下次 `after`。即使字节数不变，末根 K 线也可能更新。只用 `head.end` 之前且已可见的成交。
+- 接口校验工作区、任务和租约。新尝试应清空旧游标。任务取消、租约失效或计算完成后返回 `null`，完成结果从 `/job` 读取。临时图表不进入备份或报告。
 
 **后台自动回测** 首次按请求区间生成或匹配一份普通回测。后续固定 `start`，只追加从 `cursor` 到下一个可用收盘的行情。`initial_end` 为初次请求的终点，`cursor` 和 `next_at` 为 UTC 秒，`cursor` 在首轮完成前为空。`last_count` 是最近一次续算根数，`added` 是首轮之后累计新增根数，不包含预热。`enabled` 表示允许续算，`ready` 表示首份报告可用。`phase` 可为首轮任务阶段、`following`、`updating`、`retry`、`paused`、`failed` 或 `cancelled`。重试期间可读取 `error` 和 `failures`。
 
@@ -156,9 +157,11 @@ v3 升级备份恢复后，已完成记录的列表和详情会返回 `summary_o
 
 自定义 K 线输入要求 60 或 300 秒完整收盘、K 线撮合，运行时 `signal_source` 设为 `account`。持仓量单独选源时也可使用其他原有时钟。`resolved_sources` 返回解析后的选择集合，预览尚未绑定账户时可为空。精简备份排除独立行情归档。离线任务可在 `data.signal_bars` 传入与成交行情完全同步的收盘数组，或传 `{"archive":"内容摘要"}` 引用同一私有行情目录中的归档。
 
+策略顶层的 `backfill_exchanges` 与 `data_sources` 相互独立。省略时自动补齐，`[]` 关闭，`["okx","binance"]` 表示按优先级依次补齐未覆盖的历史 K 线。元素必须是唯一的交易所代码。该顺序参与任务标识和缓存隔离。补齐不改变合约、实时执行、持仓量、标记价、资金费或逐笔成交。`result.replacements[].target` 是原市场，`exchange` 是补齐来源。旧记录可以没有 `target`。
+
 旧字段 `aggregate_exchanges` 只用于兼容既有附加列表，禁止与 `data_sources` 同传。配置参与任务复用和快照校验。显式 `open_interest` 快照、示例行情、本地快照、绑定模型与强制日档不能叠加在线选源。历史 K 线需要同所合约数据时，缓存中的跨所补价会触发同所重取。指标响应与回测详情的 `result` 中，`open_interest_coverage` 记录有效点数 `points`、内部缺口数 `missing`、首个缺口的 UTC 秒 `first_gap` 和最后一个观测 `last`。
 
-币安 BTC、ETH 的单次历史回测在符合[币安日档条件](workbench.md#币安历史回测)时返回 `source: "binance-daily"`。使用 `X-Quant-Tape: public`，向 `POST /api/desk/backtest` 提交 `require_daily: true` 可限定只用日档。这时必须提供已保存的 `strategy_id`、当前 `revision`、固定 UTC 时间 `start` 和 `end`，选择 `exchange: "binance"`，采样为 60 或 300 秒。不支持动态区间、自动回测或从日档报告启动账户。条件不符时直接拒绝，不切换行情源。
+币安 BTC、ETH 的单次历史回测在符合[币安日档条件](workbench.md#币安历史日档)时返回 `source: "binance-daily"`。使用 `X-Quant-Tape: public`，向 `POST /api/desk/backtest` 提交 `require_daily: true` 可限定只用日档。这时必须提供已保存的 `strategy_id`、当前 `revision`、固定 UTC 时间 `start` 和 `end`，选择 `exchange: "binance"`，采样为 60 或 300 秒。不支持动态区间、自动回测或从日档报告启动账户。条件不符时直接拒绝，不切换行情源。
 
 直接运行和历史研究都接收 `sample_seconds`（1、5、10、30、60、300）及 `runtime`。以下字段可放在回测或直接运行请求内。
 

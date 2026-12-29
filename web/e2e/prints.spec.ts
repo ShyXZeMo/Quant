@@ -100,7 +100,7 @@ test('订单逐笔取自各自的报告平台，切换时清空旧窗口并区�
         state.orders.attach({
           exchange,
           symbol: 'ETH_USDT',
-          preview: true,
+          status: 'done',
           source,
           public_history: publicHistory,
           result: {
@@ -111,6 +111,9 @@ test('订单逐笔取自各自的报告平台，切换时清空旧窗口并区�
             ],
           },
         })
+        const scope = document.querySelector<HTMLSelectElement>('#order-scope')!
+        scope.value = 'all'
+        scope.dispatchEvent(new Event('change'))
         showReport('orders')
       },
       { exchange, source, publicHistory, ts },

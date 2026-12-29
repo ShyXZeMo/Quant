@@ -29,6 +29,9 @@ pub enum Aggregation {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Replacement {
+    /// Requested market. Absent in older reports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub spot: bool,
     /// Absent for native-resolution candles and older reports.

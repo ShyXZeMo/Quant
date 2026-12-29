@@ -210,11 +210,8 @@ pub(crate) async fn prepare(
     progress: &Preparation,
 ) -> Result<Job> {
     let local = home::root(db, ws)?;
-    let root = progress
-        .scratch()
-        .map(|p| p.join("inputs"))
-        .unwrap_or_else(|| super::super::calibrated::root(db, ws));
-    let signal_cache = progress.scratch().unwrap_or(&local).join("cache");
+    let root = super::super::calibrated::root(db, ws);
+    let signal_cache = local.join("cache");
     let run = run.clone();
     let progress = progress.clone();
     let mut c = compile(&run.profile)?;
@@ -224,7 +221,11 @@ pub(crate) async fn prepare(
         "行情或模型在排队时已更新，请按新版本重新提交"
     );
     let data = if run.signal_source.is_some() {
-        let cache = super::super::history::cache::Cache::workspace(db, ws).await?;
+        let cache = super::super::history::cache::Cache::workspace(db, ws)
+            .await?
+            .with_backfill(crate::market::sources::Backfill::from_profile(
+                &run.profile,
+            )?);
         super::historical::download(&run, &local, original, &mut c, &progress, &cache).await?
     } else {
         original

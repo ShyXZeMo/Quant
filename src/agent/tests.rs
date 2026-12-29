@@ -284,7 +284,10 @@ async fn saved_interest_group_is_per_strategy_and_unset_is_different_from_empty(
         "open_interest":{"mode":"custom","exchanges":["binance"]}
     });
     let save = json!({"revision":2,"strategy_id":"OI-SET","target_id":"OI-SET","replace":true,
-        "changes":{"/data_sources":policy}});
+        "changes":{"/data_sources":policy,"/backfill_exchanges":["bitget","okx","binance"]}});
+    let mut invalid = save.clone();
+    invalid["changes"]["/backfill_exchanges"] = json!(["gate", "gate"]);
+    assert!(dispatch(&ctx, "strategy_save", invalid).await.is_err());
     let mut bad = save.clone();
     bad["changes"]["/data_sources"]["open_interest"]["exchanges"] = json!([]);
     assert!(dispatch(&ctx, "strategy_save", bad).await.is_err());
@@ -307,6 +310,25 @@ async fn saved_interest_group_is_per_strategy_and_unset_is_different_from_empty(
     let fresh = dispatch(&ctx, "backtest_submit", request.clone()).await?;
     let spec = &fresh["jobs"][0];
     assert_eq!(spec["data_sources"], policy);
+    assert_eq!(
+        spec["backfill_exchanges"],
+        json!(["bitget", "okx", "binance"])
+    );
+    let order = dispatch(
+        &ctx,
+        "strategy_get",
+        json!({"strategy_id":"OI-SET","path":"/backfill_exchanges"}),
+    )
+    .await?;
+    assert_eq!(order["profile"], spec["backfill_exchanges"]);
+    let mut reordered = request.clone();
+    reordered["variants"][0]["changes"] = json!({"/backfill_exchanges":["okx","bitget","binance"]});
+    let second = dispatch(&ctx, "backtest_submit", reordered).await?;
+    assert_ne!(second["jobs"][0]["job_id"], spec["job_id"]);
+    assert_eq!(
+        second["jobs"][0]["resolved_sources"],
+        spec["resolved_sources"]
+    );
     assert_eq!(
         spec["resolved_sources"],
         json!({"price":["okx","binance"],"volume":["gate"],"open_interest":["binance"]})

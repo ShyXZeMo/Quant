@@ -5,6 +5,69 @@ use anyhow::{Result, ensure};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+/// Historical candle gap policy. Omitted keeps the legacy automatic
+/// order. An explicit list is authoritative, including an empty list.
+/// Keep the order separate from the unordered sets used for aggregation.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub(crate) struct Backfill(Option<Vec<Venue>>);
+
+impl Backfill {
+    pub fn from_profile(profile: &serde_json::Value) -> Result<Self> {
+        let Some(value) = profile.get("backfill_exchanges") else {
+            return Ok(Self::default());
+        };
+        let venues: Vec<Venue> = serde_json::from_value(value.clone())
+            .map_err(|_| anyhow::anyhow!("跨平台补齐须为按优先级排列的交易所列表"))?;
+        ensure!(
+            venues.iter().copied().collect::<MarketGroup>().len() == venues.len(),
+            "跨平台补齐不能重复选择同一交易所"
+        );
+        Ok(Self(Some(venues)))
+    }
+    pub fn explicit_fallback(&self) -> bool {
+        self.0.as_ref().is_some_and(|venues| !venues.is_empty())
+    }
+    pub fn automatic(&self) -> bool {
+        self.0.is_none()
+    }
+    pub fn candidates(&self, primary: &str, step: u32) -> Vec<Venue> {
+        use Venue::*;
+        let defaults: &[Venue] = if step == 10 {
+            // The first automatic archive pass handles large gaps quickly.
+            // The final pass can fetch older, slower days. Explicit priority
+            // uses one full pass in exactly the requested position.
+            &[Binance, Okx, Binance]
+        } else {
+            &[Binance, Okx, Bitget, Gate]
+        };
+        self.0
+            .as_deref()
+            .unwrap_or(defaults)
+            .iter()
+            .copied()
+            .filter(|v| v.id() != primary && (step != 10 || matches!(v, Binance | Okx)))
+            .collect()
+    }
+    pub fn allows(&self, primary: &str, step: u32, source: &str) -> bool {
+        self.candidates(primary, step)
+            .iter()
+            .any(|v| v.id() == source)
+    }
+    /// A constituent must never be counted twice in a price or volume basket.
+    pub fn excluding(&self, omit: &MarketGroup) -> Self {
+        if omit.is_empty() {
+            return self.clone();
+        }
+        Self(Some(
+            self.candidates("", 60)
+                .into_iter()
+                .filter(|v| !omit.contains(v))
+                .collect(),
+        ))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Selection {

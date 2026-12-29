@@ -1406,9 +1406,9 @@ test('盘中窗口进度和真实错误分开展示，恢复后显示逐笔评�
     follow: true,
     remote: false,
     symbol: record.symbol,
-    state: 'running',
+    state: 'starting',
     generation: 1,
-    feed_state: 'connecting',
+    feed_state: 'warming',
     error: '',
   }
   await page.route('**/api/desk/job?id=' + record.id, (route) =>
@@ -1435,6 +1435,20 @@ test('盘中窗口进度和真实错误分开展示，恢复后显示逐笔评�
   await page.goto(base + '/#run')
   await page.locator('.rail-task-link').click()
   const summary = page.locator('#qx-run-summary [data-feed]')
+  for (const [phase, label] of [
+    ['warming', '准备行情'],
+    ['aligning', '对齐行情'],
+    ['checking', '核对设置'],
+    ['adjusting', '修改设置'],
+    ['verifying', '复核设置'],
+    ['verified', '复核通过'],
+  ]) {
+    task.feed_state = phase
+    await expect(page.locator('#qx-run-state')).toHaveText(label)
+    await expect(summary).toHaveAttribute('title', /尚未进入运行状态/)
+    await expect(page.locator('.rail-task-link')).toContainText(label)
+  }
+  task.state = 'running'
   for (const [phase, label] of [
     ['connecting', '连接中'],
     ['aligning', '对齐中'],
@@ -2216,31 +2230,33 @@ test('补齐账本区分旧聚合成交、已核验逐笔和秒线，分钟线�
   expect(errors).toEqual([])
 })
 
-test('最新窗口独立预览，分片进度和全程权益随任务切换，取消后清空', async ({ page }) => {
+test('实时回测只在主图与订单列表推进，缩放和成交定位可暂停跟随，重载续看，取消后清空', async ({
+  page,
+}) => {
   const errors = await register(page)
-  const end = Date.parse('2025-12-28T00:00:00Z') / 1000
-  const start = end - 86400 * 31
-  let phase = 0
+  const start = Date.parse('2025-11-27T00:00:00Z') / 1000
   let stage = 0
-  const view = (a: number, b: number, amount: number) => ({
-    start: a,
-    end: b,
-    capital: 10,
-    equity: amount,
-    trades: 8,
-    wins: 5,
-    fills: 19,
-    max_drawdown_pct: 3.82,
-    replaced: true,
-    curve: [10, 10.16, 9.98, 10.07, 10.28, 10.2, 10.52, 10.61, 10.45, 10.73, 10.56, amount].map(
-      (n, i) => [a + ((b - a) * i) / 11, n],
-    ),
+  let count = 0
+  let stopped = false
+  const cursors: number[] = []
+  const id = '980fedcabcd012345678901234567890'
+  const stream = 'replay-1234567890ABCDEF'
+  const head = () => ({
+    id: stream,
+    start,
+    end: start + 60 * count,
+    step: 60,
+    bars: count,
+    bytes: 100 * count,
+    fills: [42, 97, 112].filter((i) => i < count).length,
+    partial: null,
+    truncated: false,
   })
-  await page.route('**/api/desk/job?id=980fedcabcd012345678901234567890', (route) =>
+  await page.route('**/api/desk/job?id=' + id, (route) =>
     route.fulfill({
       json: {
-        id: '980fedcabcd012345678901234567890',
-        status: phase === 2 ? 'cancelled' : 'running',
+        id,
+        status: stopped ? 'cancelled' : 'running',
         created_at: Math.floor(Date.now() / 1000) - 45,
         start: '2025-11-27T00:00',
         end: '2025-12-28T00:00',
@@ -2248,19 +2264,18 @@ test('最新窗口独立预览，分片进度和全程权益随任务切换，�
         exchange: 'gate',
         source: 'public',
         profile: { id: 'A3-1', name: 'A3-1' },
-        total_bars: 267840,
-        completed_bars: phase ? 86400 : 0,
-        progress: '86,400 / 267,840 根',
+        sample_seconds: 60,
+        total_bars: 44640,
+        completed_bars: count,
+        progress: count + ' / 44,640 根',
         playback: { estimated: true },
         market: {
-          phase: phase ? null : 'loading',
+          phase: count ? null : 'loading',
           reused: 8640,
           fetched: 51840,
           preview: {
-            latest: view(end - 7 * 86400, end, 10.85),
-            running: phase ? view(start, start + 10 * 86400, 9.42) : null,
-            loading_from: !phase && stage === 3 ? end - 30 * 86400 : null,
-            activity: phase
+            replay: count && !stopped ? head() : null,
+            activity: count
               ? null
               : [
                   null,
@@ -2269,7 +2284,7 @@ test('最新窗口独立预览，分片进度和全程权益随任务切换，�
                   { label: '读取 K 线', done: 60480, total: 259200 },
                 ][stage],
             transfer:
-              phase || stage
+              count || stage
                 ? null
                 : { symbol: 'ETH_USDT', month: '202512', received: 115343360, total: 241641442 },
           },
@@ -2277,49 +2292,111 @@ test('最新窗口独立预览，分片进度和全程权益随任务切换，�
       },
     }),
   )
-  await page.goto(base + '/research/#job=980fedcabcd012345678901234567890')
-  const card = page.locator('.bt-projection')
-  await expect(card).toContainText('最近 7 天 · 独立预览')
-  await expect(card).toContainText('2025-12-28 08:00')
-  await expect(card).toContainText('含跨平台补源')
-  await expect(card).toContainText('K 线估算')
-  await expect(card.locator('svg')).toBeVisible()
-  await expect(card.locator('.bt-balance')).toContainText('+8.5%')
-  await expect(page.locator('.bt-background')).toContainText('下载 Gate 月档')
-  await expect(page.locator('.bt-background progress')).toHaveAttribute('value', '115343360')
+  await page.route('**/api/desk/job/timeline?**', async (route) => {
+    const params = new URL(route.request().url()).searchParams
+    expect(params.get('id')).toBe(id)
+    expect(params.get('stream')).toBe(stream)
+    const after = Number(params.get('after'))
+    cursors.push(after)
+    const events: unknown[] = []
+    const price = (i: number) => 3210 + Math.sin(i * 0.34) * 8 + Math.sin(i * 0.1) * 13 + i * 0.16
+    for (let i = after / 100; i < count; i++) {
+      const ts = start + i * 60,
+        o = price(i),
+        c = price(i + 1)
+      events.push([
+        ts,
+        o,
+        Math.max(o, c) + 1.5,
+        Math.min(o, c) - 1,
+        c,
+        20 + 28 * Math.abs(Math.cos(i * 0.9)),
+      ])
+      if ([42, 97, 112].includes(i))
+        events.push({
+          ts,
+          at_close: false,
+          trade_id: i === 112 ? 2 : 1,
+          order_id: i,
+          signal_at: ts - 60,
+          visible_at: ts,
+          action: i === 97 ? 'close' : 'open',
+          side: i === 112 ? 'short' : 'long',
+          price: o,
+          qty: 0.1,
+          unit: 'ETH',
+          fee: 0.05,
+          leverage: 10,
+          notional: o * 0.1,
+          margin: o * 0.01,
+          reason: 'signal',
+          ...(i === 97 ? { pnl: 1.25, pnl_basis: '整笔净盈亏' } : {}),
+        })
+    }
+    await route.fulfill({ json: { after, head: head(), events } })
+  })
+  await page.goto(base + '/research/#job=' + id)
+  const progress = page.locator('.bt-background')
+  await expect(progress).toContainText('下载 Gate 月档')
+  await expect(progress.locator('progress')).toHaveAttribute('value', '115343360')
+  await expect(page.locator('.bt-projection,.bt-recent')).toHaveCount(0)
   await expect(page.locator('#report-tabs')).toBeHidden()
-  await expect(page.locator('#ir-date')).toHaveValue('2025-12-28')
+  await expect(page.locator('#report-orders')).toBeHidden()
+  stage = 3
+  await expect(progress).toContainText('读取 K 线')
+  await expect(progress.locator('progress')).toHaveAttribute('max', '259200')
+  await expect(progress.locator('progress')).toHaveAttribute('value', '60480')
+  stage = 1
+  await expect(progress).toContainText('准备指标与参照行情')
+  await expect(progress.locator('progress')).not.toHaveAttribute('value', /.+/)
+  stage = 2
+  await expect(progress).toContainText('准备历史价格模型')
+  await expect(progress.locator('progress')).toHaveAttribute('value', '2')
+  await expect(progress.locator('progress')).toHaveAttribute('max', '5')
+  const replay = page.locator('#view-replay'),
+    orders = page.locator('#order-list .order-row'),
+    follow = page.locator('#ir-live')
+  count = 35
+  await expect(replay).toHaveClass(/ir-preview/)
+  await expect(page.locator('#ir-coverage')).toContainText('08:35:00')
+  await expect(page.locator('#order-message')).toContainText('尚无模拟成交')
+  await expect(progress).toHaveCount(0)
+  count = 85
+  await expect(orders).toHaveCount(1)
+  await expect(page.locator('#layer-toggle')).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.locator('#order-context')).toContainText('1 笔成交')
+  await expect(page.locator('#report-orders .order-prints')).toHaveCount(0)
+  await expect(follow).toHaveText('暂停跟随')
+  await expect(page.locator('#report-tabs')).toBeHidden()
+  await expect(page.locator('#result')).toBeEmpty()
+  await page.locator('#ir-frames [value="5m"]').click()
+  await expect(page.locator('#ir-frames [value="5m"]')).toHaveAttribute('aria-pressed', 'true')
+  await page.locator('#ir-frames [value="1m"]').click()
+  await page.locator('#ir-in').click()
+  await orders.first().click()
+  await expect(follow).toHaveText('跟随回测')
+  await expect(page.locator('#order-detail')).toContainText('开多')
+  count = 125
+  await expect(orders).toHaveCount(2)
+  await expect(page.locator('#order-context')).toContainText('3 笔成交')
+  await expect(follow).toHaveText('跟随回测')
+  await expect(page.locator('#order-detail')).toContainText('开多')
+  await follow.click()
+  await expect(follow).toHaveText('暂停跟随')
+  expect(cursors).toContain(8500)
   await fits(page)
-  await shot(page, 'preview-tail')
+  await shot(page, 'replay-active')
   await page.setViewportSize({ width: 390, height: 844 })
   await fits(page)
-  await card.scrollIntoViewIfNeeded()
-  expect(await card.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
-  await shot(page, 'preview-mobile')
-  stage = 3
-  await expect(page.locator('.bt-background')).toContainText('预览 · 读取 K 线')
-  await expect(page.locator('.bt-background')).toContainText('最近 30 天')
-  await expect(page.locator('.bt-background progress')).toHaveAttribute('max', '259200')
-  await expect(page.locator('.bt-background progress')).toHaveAttribute('value', '60480')
-  await expect(card).toContainText('最近 7 天 · 独立预览')
-  await fits(page)
-  stage = 1
-  await expect(page.locator('.bt-background')).toContainText('准备指标与参照行情')
-  await expect(page.locator('.bt-background progress')).not.toHaveAttribute('value', /.+/)
-  stage = 2
-  await expect(page.locator('.bt-background')).toContainText('准备历史价格模型')
-  await expect(page.locator('.bt-background progress')).toHaveAttribute('value', '2')
-  await expect(page.locator('.bt-background progress')).toHaveAttribute('max', '5')
-  await expect(card).toContainText('最近 7 天 · 独立预览')
-  phase = 1
-  await expect(card).toContainText('全程回测进行中')
-  await expect(card.locator('.bt-balance')).toContainText('-5.8%')
-  await expect(page.locator('.bt-recent')).toContainText('+8.5%')
+  await shot(page, 'replay-mobile')
   await page.reload()
-  await expect(card).toContainText('全程回测进行中')
-  phase = 2
+  await expect(orders).toHaveCount(2)
+  expect(cursors.at(-1)).toBe(0)
+  stopped = true
   await expect(page.locator('#status')).toHaveText('已取消')
-  await expect(card).toHaveCount(0)
+  await expect(replay).not.toHaveClass(/ir-preview/)
+  await expect(page.locator('#report-orders')).toBeHidden()
+  await expect(orders).toHaveCount(0)
   expect(errors).toEqual([])
 })
 

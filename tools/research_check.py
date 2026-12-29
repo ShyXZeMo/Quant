@@ -45,7 +45,7 @@ def check_follow(api, criteria, seed, count):
           f"{count}-bar report, no duplicate jobs", flush=True)
 
 
-def check(binary, web, follow=False):
+def check(binary, web, follow=False, timeline=False):
     start = datetime(2019, 1, 1, tzinfo=UTC)
     end = datetime(2026, 12, 1, tzinfo=UTC)
     sample_count = int((end - start).total_seconds()) // 60
@@ -81,6 +81,9 @@ def check(binary, web, follow=False):
                 "strategy_id": "D2-1", "symbol": "ETH_USDT", "exchange": "gate",
                 "end": end.date().isoformat(), "sample_seconds": 60, "revision": revision,
             }
+            if timeline:
+                # UT-A1 has deterministic entries and exits on the offline sample tape.
+                criteria.update(strategy_id="UT-A1", research_settings={"initial_usdt": 3000})
             bounds = api("range", criteria)
             assert bounds["start"] == "2019-01-01T00:00"
             assert bounds["end"] == "2026-12-01T00:00"
@@ -91,14 +94,53 @@ def check(binary, web, follow=False):
             ident = job["id"]
             queued = time.monotonic()
             print(f"Queued {sample_count} trading minutes in {queued - before:.2f}s", flush=True)
+            stream = None
+            cursor = updates = 0
+            candles, fills = [], []
             while job["status"] in ("queued", "running"):
                 if time.monotonic() - before > 900:
                     raise TimeoutError(job["progress"])
                 time.sleep(0.5)
                 job = api("job/status?id=" + ident)
+                progress = (job.get("market") or {}).get("preview") or {}
+                assert not any(progress.get(key) for key in ("latest", "running", "loading_from"))
+                current = progress.get("replay")
+                if not timeline or not current or current["bytes"] == cursor:
+                    continue
+                if stream is None:
+                    stream = current["id"]
+                assert stream == current["id"] and job["status"] == "running"
+                assert not job.get("result") and not job["market"]["phase"]
+                params = urlencode({"id": ident, "stream": stream, "after": cursor})
+                delta = api("job/timeline?" + params)
+                if not delta:
+                    continue  # Completion can race the final read.
+                head = delta["head"]
+                assert head["id"] == stream and delta["after"] == cursor <= head["bytes"]
+                assert start.timestamp() == head["start"] < head["end"] <= end.timestamp()
+                for row in delta["events"]:
+                    if isinstance(row, list):
+                        assert row[0] == head["start"] + len(candles) * head["step"]
+                        assert row[0] + head["step"] <= head["end"]
+                        assert row[3] <= min(row[1], row[4]) <= max(row[1], row[4]) <= row[2]
+                        candles.append(row)
+                    else:
+                        assert row["ts"] < head["end"] and row["visible_at"] <= head["end"]
+                        fills.append(row)
+                assert len(candles) == head["bars"] and len(fills) == head["fills"]
+                cursor = head["bytes"]
+                updates += 1
             assert job["status"] == "done", job.get("error")
             finished = time.monotonic()
             result = api("job?id=" + ident)["result"]
+            if timeline:
+                assert updates >= 2 and candles and fills, (updates, len(candles), len(fills))
+                assert fills == result["order_fills"][:len(fills)]
+                params = urlencode({"id": ident, "stream": stream, "after": 0})
+                assert api("job/timeline?" + params) is None
+                assert not list(Path(root).glob("workspaces/*/cache/replay-*"))
+                print(f"PASS {updates} updates, {len(candles)} candles, {len(fills)} receipts "
+                      "identical to the final report. Temporary data removed.", flush=True)
             archive = result["archive"]
             assert result["samples"] == sample_count and len(archive) == 64
             assert result["exchange"] == "gate" and result["sample_seconds"] == 60
@@ -129,6 +171,8 @@ if __name__ == "__main__":
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--web", type=Path, default=Path("web/dist"))
     parser.add_argument("--follow", action="store_true",
-                        help="Continue the same D2 report up to the latest closed minute")
+                        help="Continue the same report up to the latest closed minute")
+    parser.add_argument("--timeline", action="store_true",
+                        help="Compare the active chart and fills with the final report")
     opts = parser.parse_args()
-    check(opts.binary.resolve(), opts.web.resolve(), opts.follow)
+    check(opts.binary.resolve(), opts.web.resolve(), opts.follow, opts.timeline)

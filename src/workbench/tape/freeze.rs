@@ -33,11 +33,7 @@ impl Source {
             progress,
             cache,
         } = input;
-        let root = progress
-            .scratch()
-            .map(|dir| dir.to_owned())
-            .unwrap_or_else(|| db.workspace(&access.workspace))
-            .join("inputs");
+        let root = db.workspace(&access.workspace).join("inputs");
         let store = db.clone();
         let instrument = inst.clone();
         let archive = if let Source::File {

@@ -290,6 +290,17 @@ async fn check(venue: Venue, case: Scenario) -> Result<()> {
         api,
         access: &access,
     };
+    assert!(task.preparing(&db, "warming").await?);
+    assert!(task.preparing(&db, "aligning").await?);
+    assert!(!task.feed(&db, Some("streaming")).await?);
+    assert!(!task.activate(&db, Some("streaming")).await?);
+    let phase = || {
+        sqlx::query_as::<_, (String, Option<String>)>(
+            "SELECT state,feed_state FROM desk_tasks WHERE id='t'",
+        )
+        .fetch_one(&db.app)
+    };
+    assert_eq!(phase().await?, ("starting".into(), Some("aligning".into())));
     let result = runner.prepare_settings("ETH_USDT", to, 8, 10.).await;
     assert_eq!(
         result.is_ok(),
@@ -313,6 +324,38 @@ async fn check(venue: Venue, case: Scenario) -> Result<()> {
                 .await
                 .is_err()
         );
+    }
+    if let Err(error) = result {
+        assert!(!task.activate(&db, Some("streaming")).await?);
+        if case == Scenario::Expired {
+            assert!(error.to_string().contains("180 秒"));
+        }
+    } else {
+        assert_eq!(phase().await?, ("starting".into(), Some("verified".into())));
+        // Waiting for a later candle requires a fresh readback, never
+        // another write or a new approval.
+        assert!(task.preparing(&db, "aligning").await?);
+        assert!(!task.activate(&db, Some("streaming")).await?);
+        if case == Scenario::Ready && venue == Venue::Gate {
+            book.lock().unwrap().lever[0] = 7;
+            assert!(
+                runner
+                    .verify_settings("ETH_USDT", to, 8, 10.)
+                    .await
+                    .is_err()
+            );
+            assert!(!task.activate(&db, Some("streaming")).await?);
+            book.lock().unwrap().lever[0] = 8;
+        }
+        runner.verify_settings("ETH_USDT", to, 8, 10.).await?;
+        let mut stale = task.clone();
+        stale.generation += 1;
+        assert!(!stale.activate(&db, Some("streaming")).await?);
+        assert!(task.activate(&db, Some("streaming")).await?);
+        assert_eq!(phase().await?, ("running".into(), Some("streaming".into())));
+        assert!(!task.activate(&db, Some("streaming")).await?);
+        assert!(!task.preparing(&db, "checking").await?);
+        assert!(task.feed(&db, Some("idle")).await?);
     }
     let writes = book.lock().unwrap().posts.clone();
     match case {

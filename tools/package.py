@@ -47,6 +47,7 @@ SHARED = (
     "examples/public/candles.json",
     "examples/public/events.json",
     "docs/api.md",
+    "docs/screenshots/interactive-backtest.png",
     "docs/calibrated.md",
     "docs/components.md",
     "docs/architecture.md",
@@ -168,6 +169,11 @@ def add_files(dst, platform, binary):
         (dst / relative).parent.mkdir(exist_ok=True, parents=True)
         shutil.copy2(path, dst / relative)
     shutil.copytree(ROOT / "web/dist", dst / "web")
+    # Published web assets are at web/ rather than the source tree's web/public/.
+    readme = dst / "README.md"
+    readme.write_text(readme.read_text(encoding="utf8").replace(
+        'src="web/public/quantxzemo.png"', 'src="web/quantxzemo.png"'
+    ), encoding="utf8", newline="\n")
     if linux:
         for name in ["Dockerfile", ".dockerignore", "compose.yaml"]:
             shutil.copy2(ROOT / "deploy/docker" / name, dst / name)

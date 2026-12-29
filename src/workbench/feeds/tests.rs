@@ -243,6 +243,39 @@ async fn gate_hscan_freezes_only_matching_oi_for_each_contract_and_rechecks_gran
         };
         assert!(run.compile()?.0.library.uses_open_interest());
         assert!(Plan::research(&db, &run, false).await?.binding().is_none());
+        if symbol == SYMBOL {
+            let mut price = provider();
+            price.kind = Kind::Candles;
+            price.url.push_str("&interval={period}");
+            price.columns = None;
+            price.validate()?;
+            let channels = Config {
+                providers: vec![price, sample()],
+                connected: true,
+            };
+            let mut backfill = run.clone();
+            backfill.profile["backfill_exchanges"] = json!(["binance", "okx"]);
+            let selected = Plan::for_config(&db, &backfill, false, &channels)?
+                .binding()
+                .unwrap();
+            assert_eq!(selected.names, ["备用甲"]);
+            assert!(!selected.sampled);
+            assert!(
+                Plan::for_config(&db, &backfill, true, &channels)?
+                    .binding()
+                    .is_none()
+            );
+            backfill.profile["backfill_exchanges"] = json!([]);
+            assert!(
+                Plan::for_config(&db, &backfill, false, &channels)?
+                    .binding()
+                    .is_none()
+            );
+            backfill.exchange = "binance".into();
+            backfill.profile["backfill_exchanges"] = json!(["okx", "gate"]);
+            backfill.select_daily_history(1791899200)?;
+            assert!(!backfill.binance_daily());
+        }
         run.aggregate_exchanges.insert(Venue::Binance);
         let original = run.key()?;
         let mut independent = run.clone();

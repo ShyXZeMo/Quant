@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 /// A missing request inherits the saved policy. A supplied new policy is
 /// complete. Old additive inputs remain readable without changing old jobs.
 pub(crate) fn data_sources(p: &Value) -> Result<Option<crate::market::sources::DataSources>> {
+    crate::market::sources::Backfill::from_profile(p)?;
     let Some(value) = p.get("data_sources") else {
         return Ok(None);
     };
@@ -103,6 +104,7 @@ pub(crate) fn compile(p: &Value, symbol: &str, settings: &Settings) -> Result<(P
     if let Some(object) = base.as_object_mut() {
         object.remove("aggregate_exchanges");
         object.remove("data_sources");
+        object.remove("backfill_exchanges");
     }
     let components = base.as_object_mut().and_then(|m| m.remove("components"));
     let p = &base;

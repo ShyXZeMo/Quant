@@ -349,7 +349,8 @@ pub(super) async fn download(
     m.tick_size = inst.tick_size;
     let clock = run.playback.and_then(|p| p.marks);
     let key = fingerprint(&(
-        "public-signals-v6",
+        "public-signals-v7",
+        run.profile.get("backfill_exchanges"),
         historical_fit,
         clock,
         &original.hash,
@@ -364,12 +365,7 @@ pub(super) async fn download(
         c.plan.strategy.period_secs,
     ))?;
     let key = crate::workbench::history::public_key(key, &inst.exchange, step, start, end)?;
-    let folder = p
-        .scratch()
-        .unwrap_or(local)
-        .join("cache")
-        .join("public")
-        .join(key);
+    let folder = local.join("cache").join("public").join(key);
     let width = i64::from(step);
     let count = ((end - start) / width) as u64;
     if folder.try_exists()? {

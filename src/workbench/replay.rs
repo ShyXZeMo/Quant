@@ -724,17 +724,7 @@ impl Research {
         } else {
             fingerprint(&base)
         }?;
-        // Previous ordinary public reports could mix replacement candles
-        // with a single venue's contract statistics. Keep them viewable but
-        // never reuse them as a native-price run.
-        let key = if self.source == "public"
-            && self.profile.get("rules").is_some()
-            && self
-                .compile()
-                .is_ok_and(|(p, _)| p.library.uses_open_interest())
-        {
-            fingerprint(&(key, "contract-prices-v1", &self.aggregate_exchanges))?
-        } else if self.aggregate_exchanges.is_empty() {
+        let key = if self.aggregate_exchanges.is_empty() {
             key
         } else {
             fingerprint(&(key, "aggregate_exchanges", &self.aggregate_exchanges))?
@@ -891,7 +881,7 @@ impl Research {
                 self.sample_seconds,
                 first,
                 self.until,
-                cache,
+                cache.map(|c| (c, &mut replacements)),
             ))
             .await?
         } else {
@@ -967,7 +957,7 @@ impl Research {
                 300,
                 first,
                 boundary,
-                research.map(|(c, _)| c),
+                research,
             ))
             .await?;
             return Ok((boundary, bars));
@@ -1059,9 +1049,7 @@ impl Research {
             );
         }
         let basis = self.research_basis(db, a, &plan).await?;
-        if progress.scratch().is_none()
-            && let Some((instrument, data)) = self.prepared_market(db, a, &source, &plan).await?
-        {
+        if let Some((instrument, data)) = self.prepared_market(db, a, &source, &plan).await? {
             progress.add(
                 ((self.until - self.from) / i64::from(self.sample_seconds)) as u64,
                 0,
@@ -1081,7 +1069,9 @@ impl Research {
             Some(
                 super::history::cache::Cache::open(db, a)
                     .await?
-                    .with_native_prices(plan.library.uses_open_interest() || self.custom_bars()),
+                    .with_backfill(crate::market::sources::Backfill::from_profile(
+                        &self.profile,
+                    )?),
             )
         } else {
             None
@@ -1111,11 +1101,7 @@ impl Research {
         data.version = format!("{} / {}s / {}", inst.exchange, step, &meta.id[..12]);
         data.archive = Some(meta.id);
         if self.custom_bars() {
-            let root = progress
-                .scratch()
-                .map(|p| p.to_owned())
-                .unwrap_or_else(|| db.workspace(&a.workspace))
-                .join("inputs");
+            let root = db.workspace(&a.workspace).join("inputs");
             let store = db.clone();
             let contract = inst.clone();
             data = tokio::task::spawn_blocking(move || -> Result<Dataset> {
@@ -1202,6 +1188,7 @@ impl Research {
                 continue;
             };
             if prior.market_sources != self.market_sources
+                || prior.profile.get("backfill_exchanges") != self.profile.get("backfill_exchanges")
                 || prior.data_sources != self.data_sources
                 || prior.aggregate_exchanges != self.aggregate_exchanges
                 || prior.input_shape(source, &p)? != shape
@@ -1216,8 +1203,7 @@ impl Research {
                 continue;
             }
             if matches!(source, Source::Public)
-                && ((!old.data.open_interest.is_empty() && !old.data.replacements.is_empty())
-                    || old.data.replacements.iter().any(|r| r.legacy_aggregation()))
+                && old.data.replacements.iter().any(|r| r.legacy_aggregation())
             {
                 continue;
             }

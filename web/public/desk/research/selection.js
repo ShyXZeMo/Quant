@@ -37,6 +37,7 @@ function syncButtons(){
   $("cancel").disabled=state.busy;
 }
 function stopPolling(){
+  ResearchProgress.clear();
   clearTimeout(state.timer);state.timer=0;state.selection++;
 }
 function blankViewer(){
@@ -241,7 +242,7 @@ function syncPeriodMenu(){
     "全部历史从所选行情和策略共同可用的起点开始。长区间分段读取，保留原采样周期。";
   const data=componentSource(p);
   if(data?.public_history&&externalHistory(p)){
-    note.textContent="优先读取 "+QuantDesk.platform(researchExchange())+" 公开行情，缺失 K 线按同一交易对从其他平台补齐，报告列出来源。";
+    note.textContent="优先读取 "+QuantDesk.platform(researchExchange())+" 公开行情。跨平台补齐 · "+QuantExecution.backfillLabel(p.backfill_exchanges)+"，报告列出实际来源。";
     if(p.components?.price?.kind==="ensemble")note.textContent+=beijingTime(data.start)+" 前的模型按周用当时已收盘行情训练，结果标为估算。";
   }
   const modules=p?.execution_modules;
@@ -524,6 +525,6 @@ function updateHint(){
   if(state.toolbar)state.toolbar.sync();
   const mode=state.followLatest?"按收盘自动回测":state.tail?"按最新收盘倒推区间":"固定起止时间";
   const version=$("profile").value===DRAFT?"使用当前草稿":"使用已保存版本";
-  $("hint").textContent=frozenSource(p)?[version,mode,sourceTitle(p)].join(" · "):[version,mode,externalHistory(p)?QuantDesk.platform(researchExchange())+" 公开行情":QuantDesk.label()].join(" · ")+(externalHistory(p)||QuantDesk.network()==="mainnet"?"。缺失 K 线自动跨平台补齐，报告注明来源。":"。缺失连续行情会中止计算。");
+  $("hint").textContent=frozenSource(p)?[version,mode,sourceTitle(p)].join(" · "):[version,mode,externalHistory(p)?QuantDesk.platform(researchExchange())+" 公开行情":QuantDesk.label()].join(" · ")+(externalHistory(p)||QuantDesk.network()==="mainnet"?"。跨平台补齐 · "+QuantExecution.backfillLabel(p?.backfill_exchanges)+"，报告注明实际来源。":"。缺失连续行情会中止计算。");
   $("fresh").hidden=!(state.job?.reused_report&&!state.followLatest);syncButtons();
 }

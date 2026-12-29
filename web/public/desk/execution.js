@@ -13,6 +13,7 @@ const QuantExecution=(()=>{
   const hasCandles=plan=>plan?.data_sources?.price?.mode==="custom"||["account","custom"].includes(plan?.data_sources?.volume?.mode);
   const names=xs=>[...new Set(xs)].map(v=>QuantDesk.venues[v]||v).join(" + ");
   const marketLabel=(venue,extras=[])=>names([venue,...extras]);
+  const backfillLabel=order=>!Array.isArray(order)?"自动":order.length?order.map(v=>QuantDesk.platform(v)).join(" → "):"关闭";
   function describe(input,market,oi=true,account=market){
     const s=input?.data_sources||{},old=input?.aggregate_exchanges||[];
     const read=(k,d)=>s[k]?.mode==="custom"?names(s[k].exchanges):s[k]?.mode==="account"?account:d;
@@ -174,5 +175,5 @@ const QuantExecution=(()=>{
     }
     return {signal,sample,evaluate,matching,read,reset,draw,group};
   }
-  return {venues,intervals,time,controls,clock,frequency,matching,evaluation,match,marketGroup,marketLabel,groupNote,needsInterest,interestNote,strategyMarkets,signalRule,hasCandles,describe};
+  return {venues,intervals,time,backfillLabel,controls,clock,frequency,matching,evaluation,match,marketGroup,marketLabel,groupNote,needsInterest,interestNote,strategyMarkets,signalRule,hasCandles,describe};
 })();

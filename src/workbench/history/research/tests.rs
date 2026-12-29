@@ -41,11 +41,17 @@ async fn december_gate_404_repairs_only_missing_times_and_records_provenance() -
         gate_error(404).context("ETH_USDT 的 20261201 公开归档尚不可用")
     ))?);
     native.push(bar(day + DAY + 60, 2450.));
-    let (rows, changes) = repair(&inst, period, native, |venue, gap| async move {
-        assert_eq!(venue, Venue::Binance);
-        assert_eq!((gap.start, gap.end, gap.step), (day, day + DAY, 60));
-        Ok((1..=1440).map(|k| bar(day + k * 60, 2420.)).collect())
-    })
+    let (rows, changes) = repair(
+        &Default::default(),
+        &inst,
+        period,
+        native,
+        |venue, gap| async move {
+            assert_eq!(venue, Venue::Binance);
+            assert_eq!((gap.start, gap.end, gap.step), (day, day + DAY, 60));
+            Ok((1..=1440).map(|k| bar(day + k * 60, 2420.)).collect())
+        },
+    )
     .await?;
     assert_eq!(rows.len(), 1442);
     assert_eq!(rows[0].close, 2400.);
@@ -54,6 +60,7 @@ async fn december_gate_404_repairs_only_missing_times_and_records_provenance() -
     assert_eq!(
         changes,
         vec![Replacement {
+            target: None,
             aggregation: None,
             spot: false,
             exchange: "binance".into(),
@@ -94,13 +101,19 @@ async fn ten_second_fills_record_their_own_aggregation_method() -> Result<()> {
         end: start + 40,
         step: 10,
     };
-    let (rows, changes) = repair(&inst, w, vec![bar(start + 10, 18.)], |v, p| async move {
-        if v == Venue::Okx {
-            return Ok(vec![bar(p.start + 10, 19.)]);
-        }
-        assert_eq!(v, Venue::Binance);
-        Ok(vec![bar(p.start + 10, 20.), bar(p.start + 20, 21.)])
-    })
+    let (rows, changes) = repair(
+        &Default::default(),
+        &inst,
+        w,
+        vec![bar(start + 10, 18.)],
+        |v, p| async move {
+            if v == Venue::Okx {
+                return Ok(vec![bar(p.start + 10, 19.)]);
+            }
+            assert_eq!(v, Venue::Binance);
+            Ok(vec![bar(p.start + 10, 20.), bar(p.start + 20, 21.)])
+        },
+    )
     .await?;
     assert_eq!(
         rows.iter().map(|v| v.close).collect::<Vec<_>>(),
@@ -128,16 +141,22 @@ async fn sparse_pages_can_use_multiple_venues_without_replacing_available_bars()
         step: 60,
     };
     let original = vec![bar(t + 120, 15.), bar(t + 300, 16.)];
-    let (bars, segments) = repair(&inst, window, original, |venue, part| async move {
-        match venue {
-            Venue::Binance => Ok(vec![bar(part.start + 60, 11.)]),
-            Venue::Okx => {
-                assert_eq!((part.start, part.end), (t + 180, t + 240));
-                Ok(vec![bar(t + 240, 12.)])
+    let (bars, segments) = repair(
+        &Default::default(),
+        &inst,
+        window,
+        original,
+        |venue, part| async move {
+            match venue {
+                Venue::Binance => Ok(vec![bar(part.start + 60, 11.)]),
+                Venue::Okx => {
+                    assert_eq!((part.start, part.end), (t + 180, t + 240));
+                    Ok(vec![bar(t + 240, 12.)])
+                }
+                _ => panic!("unnecessary donor"),
             }
-            _ => panic!("unnecessary donor"),
-        }
-    })
+        },
+    )
     .await?;
     assert_eq!(
         bars.iter().map(|b| b.close).collect::<Vec<_>>(),
@@ -150,7 +169,7 @@ async fn sparse_pages_can_use_multiple_venues_without_replacing_available_bars()
             .collect::<Vec<_>>(),
         ["binance", "binance", "okx"]
     );
-    let (_, unchanged) = repair(&inst, window, bars, |_, _| async {
+    let (_, unchanged) = repair(&Default::default(), &inst, window, bars, |_, _| async {
         panic!("complete tapes must stay native")
     })
     .await?;
@@ -169,6 +188,7 @@ async fn unsupported_gaps_are_reported_without_interpolation_or_downsampling_min
         step: 10,
     };
     let err = repair(
+        &Default::default(),
         &inst,
         window,
         vec![bar(start + 10, 11.)],
@@ -290,11 +310,17 @@ async fn september_timeout_uses_daily_then_repairs_only_the_remaining_holes() ->
         .await?;
     assert_eq!(calls, 31);
     let inst = Source::Sample.instrument("gate", "ETH_USDT").await?;
-    let (bars, origins) = repair(&inst, period, rows, |venue, gap| async move {
-        assert_eq!(venue, Venue::Binance);
-        assert_eq!((gap.start, gap.end), (start + 12 * DAY, start + 13 * DAY));
-        Ok((1..=1440).map(|i| bar(gap.start + i * 60, 20.)).collect())
-    })
+    let (bars, origins) = repair(
+        &Default::default(),
+        &inst,
+        period,
+        rows,
+        |venue, gap| async move {
+            assert_eq!(venue, Venue::Binance);
+            assert_eq!((gap.start, gap.end), (start + 12 * DAY, start + 13 * DAY));
+            Ok((1..=1440).map(|i| bar(gap.start + i * 60, 20.)).collect())
+        },
+    )
     .await?;
     assert_eq!(bars.len(), 43200);
     assert_eq!(origins.len(), 1);
@@ -359,15 +385,21 @@ async fn short_second_gaps_can_still_use_one_verified_day_if_the_other_source_is
         step: 10,
     };
     let mut requests = vec![];
-    let (bars, origins) = repair(&inst, w, vec![bar(t + 30, 150.)], |v, part| {
-        requests.push((v, part.start, part.end));
-        std::future::ready(Ok(match v {
-            Venue::Okx if part.start == t => vec![bar(t + 10, 101.)],
-            Venue::Okx => vec![bar(t + 50, 99.)],
-            Venue::Binance => vec![bar(t + 20, 102.), bar(t + 30, 1.), bar(t + 40, 98.)],
-            _ => panic!("unexpected source"),
-        }))
-    })
+    let (bars, origins) = repair(
+        &Default::default(),
+        &inst,
+        w,
+        vec![bar(t + 30, 150.)],
+        |v, part| {
+            requests.push((v, part.start, part.end));
+            std::future::ready(Ok(match v {
+                Venue::Okx if part.start == t => vec![bar(t + 10, 101.)],
+                Venue::Okx => vec![bar(t + 50, 99.)],
+                Venue::Binance => vec![bar(t + 20, 102.), bar(t + 30, 1.), bar(t + 40, 98.)],
+                _ => panic!("unexpected source"),
+            }))
+        },
+    )
     .await?;
     assert_eq!(
         requests,
@@ -512,4 +544,80 @@ fn confirmed_empty_seconds_cannot_set_the_open_high_or_low() {
     assert_eq!(plus[2].liquidity_lots, Some(0));
     seconds.remove(3);
     assert_eq!(okx_tens(seconds, start, start + 30), plus[1..]);
+}
+
+#[tokio::test]
+async fn explicit_order_preserves_primary_closes_and_never_uses_unselected_donors() -> Result<()> {
+    use crate::market::sources::Backfill;
+    let inst = Source::Sample.instrument("gate", "ETH_USDT").await?;
+    let t = parse("2026-12-01")?;
+    let window = Window {
+        start: t,
+        end: t + 180,
+        step: 60,
+    };
+    for order in [["okx", "bitget"], ["bitget", "okx"]] {
+        let policy = Backfill::from_profile(&json!({
+            "backfill_exchanges":["gate",order[0],order[1]],
+            "data_sources":{"open_interest":{"mode":"custom","exchanges":["binance"]}}
+        }))?;
+        let (rows, origins) = repair(
+            &policy,
+            &inst,
+            window,
+            vec![bar(t + 60, 42.)],
+            |venue, w| async move {
+                assert_eq!(w.end, t + 180);
+                if venue.id() == order[0] {
+                    assert_eq!(w.start, t + 60);
+                    Ok(vec![bar(t + 120, 15.)])
+                } else {
+                    assert_eq!(venue.id(), order[1]);
+                    assert_eq!(w.start, t + 120);
+                    Ok(vec![bar(t + 180, 20.)])
+                }
+            },
+        )
+        .await?;
+        assert_eq!(
+            rows.iter().map(|b| b.close).collect::<Vec<_>>(),
+            [42., 15., 20.]
+        );
+        assert_eq!(
+            origins
+                .iter()
+                .map(|r| r.exchange.as_str())
+                .collect::<Vec<_>>(),
+            order
+        );
+    }
+    let strict = Backfill::from_profile(&json!({"backfill_exchanges":[]}))?;
+    let err = repair(&strict, &inst, window, vec![], |_, _| async {
+        panic!("disabled")
+    })
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("跨平台补齐"));
+    for invalid in [
+        json!(["gate", "gate"]),
+        json!(["other"]),
+        json!(false),
+        json!(null),
+    ] {
+        assert!(Backfill::from_profile(&json!({"backfill_exchanges":invalid})).is_err());
+    }
+    let policy = Backfill::from_profile(&json!({"backfill_exchanges":["binance","okx"]}))?;
+    let (_, spans) = repair(
+        &policy,
+        &inst,
+        Window { step: 10, ..window },
+        vec![],
+        |v, w| async move {
+            assert_eq!(v, Venue::Binance);
+            Ok((1..=18).map(|i| bar(w.start + 10 * i, 18.)).collect())
+        },
+    )
+    .await?;
+    assert_eq!(spans[0].rows, 18);
+    Ok(())
 }

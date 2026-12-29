@@ -125,7 +125,7 @@ pub fn run(
     output: &Path,
     progress: impl FnMut(u64, u64) -> Result<()>,
 ) -> Result<Summary> {
-    run_observed(job, dir, output, progress, &mut |_, _| {})
+    run_observed(job, dir, output, progress, None)
 }
 
 pub(super) fn run_observed(
@@ -133,7 +133,7 @@ pub(super) fn run_observed(
     dir: &Path,
     output: &Path,
     mut progress: impl FnMut(u64, u64) -> Result<()>,
-    observe: &mut super::Observe<'_>,
+    observe: super::Observe,
 ) -> Result<Summary> {
     let total = validate(job)?;
     let start = job.data.trade_from.unwrap();
@@ -162,7 +162,7 @@ pub(super) fn run_observed(
         job.simulation.maintenance_bps * 1e-4 + d.fee,
         d.lot,
     );
-    let journal = journal::Journal::open(report)?;
+    let journal = journal::Journal::open(report, observe)?;
     let mut session = Session {
         d,
         tape,
@@ -174,6 +174,7 @@ pub(super) fn run_observed(
         basis: 0.,
     };
     let mut history = History::default();
+    let mut displayed = session.tape.bars.upper(start as f64)?;
     for (i, row) in rows.iter().enumerate() {
         let when = row.entry.at;
         if when < start as f64 {
@@ -182,6 +183,9 @@ pub(super) fn run_observed(
         if when >= session.until || session.last >= session.until || session.account.cash <= 0. {
             break;
         }
+        session
+            .journal
+            .through(&mut session.tape, &mut displayed, when)?;
         progress(((when as i64 - start) / session.tape.step) as u64, total)?;
         // An incoming signal interrupts a deferred exit. Never hand the next
         // observation or its features to the strategy.
@@ -192,6 +196,9 @@ pub(super) fn run_observed(
             .process(row, next, &mut history)
             .with_context(|| format!("校准指令 {} 回放失败", row.entry.id))?;
     }
+    session
+        .journal
+        .through(&mut session.tape, &mut displayed, session.until)?;
     let bars = &mut session.tape.bars;
     let samples = bars.upper(session.until)? - bars.upper(start as f64)?;
     let close = bars.known(session.until)?[1];

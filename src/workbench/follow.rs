@@ -128,8 +128,11 @@ async fn read_part(db: &Store, lease: &Lease, head: &mut Head, end: i64) -> Resu
     let run = super::report::decode(&metadata)?;
     let routes = super::feeds::Plan::pinned(db, &run, false).await?;
     let source = Source::open(db, &a, &key)?;
+    let backfill = crate::market::sources::Backfill::from_profile(&run.profile)?;
     let part = routes
-        .scope(Box::pin(read_market(db, lease, head, end, source)))
+        .scope(Box::pin(read_market(
+            db, lease, head, end, source, backfill,
+        )))
         .await?;
     if let Some(tag) = routes.interest_tag() {
         super::feeds::merge_interest_tag(&mut head.job.data.version, &tag);
@@ -143,6 +146,7 @@ async fn read_market(
     head: &Head,
     end: i64,
     source: Source,
+    backfill: crate::market::sources::Backfill,
 ) -> Result<Part> {
     let a = lease.access();
     let start = lease.cursor;
@@ -151,17 +155,7 @@ async fn read_market(
     let cache = if matches!(source, Source::Public) {
         let contract = source.instrument(&inst.exchange, &inst.symbol).await?;
         ensure!(&contract == inst, "合约规格发生变化，请核对后新建自动回测");
-        Some(
-            cache::Cache::open(db, &a).await?.with_native_prices(
-                !head.job.data.open_interest.is_empty()
-                    || head
-                        .job
-                        .data
-                        .data_sources
-                        .as_ref()
-                        .is_some_and(|s| s.custom_bars()),
-            ),
-        )
+        Some(cache::Cache::open(db, &a).await?.with_backfill(backfill))
     } else {
         None
     };
@@ -181,9 +175,15 @@ async fn read_market(
         cache.as_ref().map(|c| (c, &mut changes)),
     )
     .await?;
-    cache::coalesce(&mut changes);
     let open_interest = super::interest::next(&head.job, inst, start, end, cache.as_ref()).await?;
-    let signal_bars = Box::pin(super::inputs::next(&head.job, start, end, cache.as_ref())).await?;
+    let signal_bars = Box::pin(super::inputs::next(
+        &head.job,
+        start,
+        end,
+        cache.as_ref().map(|c| (c, &mut changes)),
+    ))
+    .await?;
+    cache::coalesce(&mut changes);
     Ok(Part {
         bars,
         signal_bars,

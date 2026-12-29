@@ -149,6 +149,7 @@ impl Preview {
 }
 
 pub(super) struct Details {
+    observe: super::Observe,
     trades: Table<Fill>,
     equity: Table<Equity>,
     signals: Table<Signal>,
@@ -161,7 +162,12 @@ pub(super) struct Details {
 }
 
 impl Details {
-    pub fn new(dest: &Path, prior: Option<&Path>, audit: bool) -> Result<Self> {
+    pub fn new(
+        dest: &Path,
+        prior: Option<&Path>,
+        audit: bool,
+        observe: super::Observe,
+    ) -> Result<Self> {
         fn start<T: Record>(name: &str, dir: &Path, prior: Option<&Path>) -> Result<Table<T>> {
             let mut table = Table::create(&dir.join(name))?;
             if let Some(p) = prior {
@@ -181,6 +187,7 @@ impl Details {
             }
         }
         Ok(Self {
+            observe,
             trades: start("trades.parquet", dest, prior)?,
             equity: start("equity.parquet", dest, prior)?,
             signals: start("signals.parquet", dest, prior)?,
@@ -197,6 +204,15 @@ impl Details {
         })
     }
 
+    pub(super) fn close_bar(&mut self, bar: crate::domain::Bar) {
+        if let Some(observe) = &mut self.observe {
+            observe(super::Observation::Close(bar));
+        }
+    }
+    pub(super) fn observing(&self) -> bool {
+        self.observe.is_some()
+    }
+
     pub fn push(&mut self, number: u64, step: Step) -> Result<()> {
         self.preview.sample(number, &step);
         self.last = Some(step.point.clone());
@@ -210,6 +226,9 @@ impl Details {
     }
     fn events(&mut self, step: Step) -> Result<()> {
         for row in step.fills {
+            if let Some(observe) = &mut self.observe {
+                observe(super::Observation::Fill(&row));
+            }
             self.trades.push(row)?;
         }
         if let Some(signal) = step.signal {

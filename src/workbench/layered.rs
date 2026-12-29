@@ -489,7 +489,7 @@ pub(super) async fn execute(
     } else {
         Broker::Paper(Paper::new(runtime.matching))
     };
-    if !task.feed(db, Some("aligning")).await? {
+    if !task.preparing(db, "aligning").await? {
         return Ok(());
     }
     let start = markets.start(step);
@@ -511,11 +511,21 @@ pub(super) async fn execute(
         return Ok(());
     }
     book.restore(&mut flow).await?;
+    if let Broker::Connected { runner, .. } = &broker {
+        runner
+            .verify_settings(
+                &run.symbol,
+                PositionMode::required(cfg.hedge),
+                m.leverage,
+                d.cfg.costs.simulation.capital,
+            )
+            .await?;
+    }
     ensure!(
         now_ms() < (start + step.max(15)) * 1000,
         "预热数据已过期，请检查网络后重试"
     );
-    if !task.feed(db, Some("streaming")).await? {
+    if !task.activate(db, Some("streaming")).await? {
         return Ok(());
     }
     let mut live = live.clock()?;

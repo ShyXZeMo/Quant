@@ -494,6 +494,26 @@ impl Flow {
         }
         Ok(())
     }
+    // Only a confirmed no-trade interval can advance the clock without
+    // changing the last executable quote or the price history.
+    pub(crate) fn advance_idle(
+        &mut self,
+        d: &Decisions<'_>,
+        end: f64,
+        funding: Option<f64>,
+    ) -> Result<()> {
+        ensure!(
+            end == self.last_close as f64 + f64::from(d.cfg.context.interval),
+            "空采样时间不连续"
+        );
+        if let Some(delta) = funding {
+            self.pay(end, delta)?;
+        }
+        self.last_close = end as i64;
+        self.samples += 1;
+        Ok(())
+    }
+
     fn pay(&mut self, settled: f64, delta: f64) -> Result<()> {
         ensure!(
             delta.is_finite() && self.settled.is_none_or(|t| t < settled),

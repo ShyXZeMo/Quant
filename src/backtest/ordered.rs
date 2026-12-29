@@ -86,7 +86,9 @@ impl Replay {
         self.orders
             .track(&self.engine.account, bar.ts * 1000, &step.orders);
         self.settlements.observe(bar.ts, &self.engine.account.stats);
-        self.details.push(self.engine.samples, step)
+        self.details.push(self.engine.samples, step)?;
+        self.details.close_bar(bar);
+        Ok(())
     }
 
     fn play(
@@ -238,6 +240,7 @@ pub(super) fn run(
     archives: &Path,
     output: &Path,
     mut progress: impl FnMut(u64, u64) -> Result<()>,
+    observe: super::Observe,
 ) -> Result<Summary> {
     let plan = job.compile()?;
     let clock = job.data.ordered.context("缺少执行时钟")?;
@@ -260,7 +263,7 @@ pub(super) fn run(
         plan,
         orders: PaperBook::default(),
         trigger: Trigger::default(),
-        details: Details::new(dir, None, true)?,
+        details: Details::new(dir, None, true, observe)?,
         settlements: Settlements::default(),
     };
     replay.play(&mut tape, first, |at| {

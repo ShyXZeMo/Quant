@@ -14,7 +14,6 @@
     <script type="module" src="/src/main.ts"></script>
     <script defer src="/desk/session-sync.js"></script>
     <script defer src="/desk/session.js"></script>
-    <script defer src="/desk/entry-review.js"></script>
     <script defer src="/desk/user-menu.js"></script>
     <script defer src="/desk/agent-remote.js"></script>
     <script defer src="/desk/agent.js"></script>
@@ -48,6 +47,7 @@
     <script defer src="/desk/studio/budget.js"></script>
     <script defer src="/desk/studio/review.js"></script>
     <script defer src="/desk/studio/stages.js"></script>
+    <script defer src="/desk/studio/backfill.js"></script>
     <script defer src="/desk/studio/library.js"></script>
     <script defer src="/desk/shell/workspace.js"></script>
     <script defer src="/desk/studio/legacy-import.js"></script>
@@ -57,7 +57,6 @@
     <script defer src="/desk/studio/preview.js"></script>
     <script defer src="/desk/studio/script.js"></script>
     <script defer src="/desk/studio/transfer.js"></script>
-    <script defer src="/desk/studio/daily.js"></script>
     <script defer src="/desk/studio/history.js"></script>
     <script defer src="/desk/shell/startup.js"></script>
     <script defer src="/desk/shell/events.js"></script>
@@ -433,55 +432,6 @@
         <button type="button" class="button" id="remove-strategy-cancel" autofocus>取消</button>
         <button type="button" class="button" id="remove-strategy-accept">确认删除策略</button>
       </div>
-    </dialog>
-    <dialog id="daily-dialog" aria-labelledby="daily-title">
-      <form id="daily-form">
-        <div class="dialog-head">
-          <h2 id="daily-title">币安历史回测</h2>
-          <button class="text-link" id="daily-close" type="button">关闭</button>
-        </div>
-        <p id="daily-strategy"></p>
-        <div class="daily-fields">
-          <label>
-            开始时间（北京时间）
-            <input type="datetime-local" id="daily-start" required />
-          </label>
-          <label>
-            结束时间（北京时间）
-            <input type="datetime-local" id="daily-end" required />
-          </label>
-          <label>
-            期初权益（USDT）
-            <input
-              type="number"
-              min="0.00000001"
-              max="1000000000000"
-              step="any"
-              id="daily-capital"
-              required
-            />
-          </label>
-          <label>
-            采样周期
-            <select id="daily-sample">
-              <option value="300">5 分钟</option>
-              <option value="60">1 分钟</option>
-            </select>
-          </label>
-        </div>
-        <p class="form-note" id="daily-source"></p>
-        <p class="form-note" id="daily-costs"></p>
-        <p class="form-note">
-          仅回测已保存版本，按收盘判断，使用下一根 K
-          线开盘价模拟成交。未计历史资金费和数据发布延迟。不会开启自动跟踪或交易。
-        </p>
-        <div class="qx-actions">
-          <button id="daily-submit" class="button primary" type="submit">开始回测</button>
-          <button id="daily-review" class="button secondary" type="button" hidden>逐笔复核</button>
-          <a id="daily-report" class="text-link" hidden>查看任务和报告 ↗</a>
-        </div>
-        <p class="form-note" id="daily-status" role="status" aria-live="polite"></p>
-      </form>
     </dialog>
     <dialog id="qx-sources" aria-labelledby="qx-sources-title">
       <div class="dialog-head">
@@ -1380,9 +1330,6 @@
                       <span id="edit-state">等待读取</span>
                       <span class="compare-divider" aria-hidden="true">·</span>
                       对比
-                    </button>
-                    <button type="button" class="button secondary" id="daily-open" hidden>
-                      币安历史回测
                     </button>
                     <button type="submit" class="button primary" id="save-profile">保存版本</button>
                   </div>

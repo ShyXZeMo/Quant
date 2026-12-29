@@ -21,6 +21,10 @@ impl Runner<'_> {
         leverage: u16,
         capital: f64,
     ) -> Result<()> {
+        ensure!(
+            self.task.preparing(self.db, "checking").await?,
+            "任务已停止，取消核对"
+        );
         let from = self.flat_mode(capital).await?;
         let proposal = self
             .api
@@ -46,6 +50,10 @@ impl Runner<'_> {
         if let Some(proposal) = proposal {
             let permit =
                 ContractPermit::claim(self.db, self.task, &self.account, &proposal).await?;
+            ensure!(
+                self.task.preparing(self.db, "adjusting").await?,
+                "任务已停止，取消修改"
+            );
             if from != to {
                 self.prepare_mode(from, to, capital).await?;
             }
@@ -54,11 +62,32 @@ impl Runner<'_> {
                     "交易所设置未核对通过，已停止启动，未下单。部分修改可能已生效，请核对账户。{e}"
                 )
             })?;
-        } else {
-            ready().await?;
         }
+        self.verify_settings(symbol, to, leverage, capital).await
+    }
+
+    // Re-check from the exchange, including identity, not the cached review.
+    pub(in crate::workbench) async fn verify_settings(
+        &self,
+        symbol: &str,
+        to: PositionMode,
+        leverage: u16,
+        capital: f64,
+    ) -> Result<()> {
+        ensure!(
+            self.task.preparing(self.db, "verifying").await?,
+            "任务已停止，取消复核"
+        );
+        ensure!(
+            self.flat_mode(capital).await? == to,
+            "持仓模式已变化，请重新核对"
+        );
+        self.api.verify_flat_orders().await?;
         self.api.verify_leverage(symbol, leverage, to).await?;
-        ensure!(self.task.current(self.db).await?, "任务已停止");
+        ensure!(
+            self.task.preparing(self.db, "verified").await?,
+            "任务已停止"
+        );
         Ok(())
     }
 

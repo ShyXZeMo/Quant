@@ -54,7 +54,21 @@ pub(in crate::workbench) async fn execute(
     } else {
         None
     };
-    if !task.feed(db, Some("aligning")).await? {
+    // A long exchange candle can take longer than the 180s one-use
+    // settings permit. Consume it after local validation, before waiting
+    // for that boundary, and do a fresh read-only check just before arming.
+    let long_wait = warm.job.data.interval_secs > 60;
+    if long_wait && let Some(runner) = &runner {
+        runner
+            .prepare_settings(
+                &run.symbol,
+                mode,
+                warm.job.strategy.leverage,
+                warm.job.simulation.capital,
+            )
+            .await?;
+    }
+    if !task.preparing(db, "aligning").await? {
         return Ok(());
     }
     {
@@ -72,16 +86,27 @@ pub(in crate::workbench) async fn execute(
             return Ok(());
         }
         let job = desk.session.job();
-        runner
-            .prepare_settings(
-                &run.symbol,
-                mode,
-                job.strategy.leverage,
-                job.simulation.capital,
-            )
-            .await?;
+        if long_wait {
+            runner
+                .verify_settings(
+                    &run.symbol,
+                    mode,
+                    job.strategy.leverage,
+                    job.simulation.capital,
+                )
+                .await?;
+        } else {
+            runner
+                .prepare_settings(
+                    &run.symbol,
+                    mode,
+                    job.strategy.leverage,
+                    job.simulation.capital,
+                )
+                .await?;
+        }
     }
-    if !task.feed(db, Some("streaming")).await? {
+    if !task.activate(db, Some("streaming")).await? {
         return Ok(());
     }
     let mut checked = Instant::now();

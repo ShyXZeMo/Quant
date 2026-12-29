@@ -61,7 +61,7 @@ fn brief(p: &Value) -> Value {
     } else {
         rules["hedge"].as_bool()
     };
-    json!({"id":p["id"],"name":p["name"],"data_sources":p.get("data_sources"),"aggregate_exchanges":p.get("aggregate_exchanges"),"kind":kind,"symbol":symbol(p),"minutes":rules["minutes"],"hedge":hedge})
+    json!({"id":p["id"],"name":p["name"],"data_sources":p.get("data_sources"),"backfill_exchanges":p.get("backfill_exchanges"),"aggregate_exchanges":p.get("aggregate_exchanges"),"kind":kind,"symbol":symbol(p),"minutes":rules["minutes"],"hedge":hedge})
 }
 pub(super) async fn list(ctx: &Context<'_>, q: Search) -> Result<Value> {
     let c = Catalog::load(ctx.db, ctx.access(), None).await?;
@@ -125,7 +125,9 @@ pub(super) async fn get(ctx: &Context<'_>, q: Read) -> Result<Value> {
     let fallback = json!(margin.code());
     let markets;
     let source_default = json!({});
-    let content = if path == "/data_sources" {
+    let content = if path == "/backfill_exchanges" {
+        &p["backfill_exchanges"]
+    } else if path == "/data_sources" {
         p.get("data_sources").unwrap_or(&source_default)
     } else if path == "/aggregate_exchanges" {
         markets = json!(crate::workbench::profile::interest_markets(p, None)?);
@@ -272,6 +274,17 @@ pub(super) fn edit(base: &Value, changes: &Changes) -> Result<Value> {
                 !changes.contains_key(&path[..pos]),
                 "不能同时覆盖父字段及其子字段"
             );
+        }
+        if path == "/backfill_exchanges" {
+            if value.is_null() {
+                p.as_object_mut()
+                    .context("策略格式无效")?
+                    .remove("backfill_exchanges");
+            } else {
+                p["backfill_exchanges"] = value.clone();
+                crate::market::sources::Backfill::from_profile(&p)?;
+            }
+            continue;
         }
         if path == "/data_sources" {
             ensure!(

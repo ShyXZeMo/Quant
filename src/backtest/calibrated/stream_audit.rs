@@ -101,16 +101,7 @@ impl Feed<'_> {
         let mut prev = self.flow.start as f64;
         loop {
             let next = updates.front().map_or(self.until, |u| u.0);
-            if self.flow.active.is_none() && self.flow.pending.is_none() && next > prev + 1800. {
-                // Only observed closes needed by the pullback lookback must
-                // be retained while completely flat.
-                let from = next
-                    - f64::from(self.d.cfg.allocation.lookback_secs)
-                    - 2. * self.tape.step as f64;
-                if from > prev {
-                    i = self.tape.bars.lower(from)?;
-                }
-            }
+            // Advance the same close clock even with no live orders.
             if i >= self.tape.bars.len {
                 break;
             }
@@ -151,13 +142,23 @@ impl Feed<'_> {
                 // Same-clock interruptions precede a passive crossing. Do
                 // not include admissions whose confirmation lands later.
                 releases.append(&mut opening);
-                self.flow.sample(
-                    &self.d,
-                    [bar, quote, first, open],
-                    mark,
-                    settlement,
-                    releases,
-                )?;
+                if first == bar {
+                    self.flow
+                        .advance_idle(&self.d, bar, settlement.map(|(_, v)| v))?;
+                    if self.flow.marked(&self.d, bar, mark)?.is_none() {
+                        for edge in releases {
+                            self.flow.edge(&self.d, bar, edge)?;
+                        }
+                    }
+                } else {
+                    self.flow.sample(
+                        &self.d,
+                        [bar, quote, first, open],
+                        mark,
+                        settlement,
+                        releases,
+                    )?;
+                }
                 i += 1;
             } else {
                 ensure!(

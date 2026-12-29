@@ -82,12 +82,16 @@ pub fn run(
     resume: Option<&Path>,
     progress: impl FnMut(u64, u64) -> Result<()>,
 ) -> Result<Summary> {
-    run_observed(job, archives, output, resume, progress, &mut |_, _| {})
+    run_observed(job, archives, output, resume, progress, None)
 }
 
 // A read-only projection of state after settlement. It cannot feed data,
 // make decisions, change clocks, or publish a partial checkpoint.
-pub(crate) type Observe<'a> = dyn FnMut(&crate::engine::Equity, &crate::engine::Stats) + 'a;
+pub(crate) enum Observation<'a> {
+    Close(crate::domain::Bar),
+    Fill(&'a crate::engine::Fill),
+}
+pub(crate) type Observe = Option<Box<dyn FnMut(Observation<'_>) + Send>>;
 
 pub(crate) fn run_observed(
     job: &Job,
@@ -95,11 +99,11 @@ pub(crate) fn run_observed(
     output: &Path,
     resume: Option<&Path>,
     mut progress: impl FnMut(u64, u64) -> Result<()>,
-    observe: &mut Observe<'_>,
+    observe: Observe,
 ) -> Result<Summary> {
     if job.data.ordered.is_some() {
         ensure!(resume.is_none(), "固定逐笔归档使用自己的回放区间");
-        return ordered::run(job, archives, output, progress);
+        return ordered::run(job, archives, output, progress, observe);
     }
     if job.strategy.calibrated.is_some() {
         ensure!(resume.is_none(), "固定校准归档不支持增量续算");
@@ -129,7 +133,7 @@ pub(crate) fn run_observed(
     progress(0, total)?;
     let stage = Staging::new(output)?;
     let dir = stage.path();
-    let mut details = report::Details::new(dir, resume, job.data.trade_from.is_some())?;
+    let mut details = report::Details::new(dir, resume, job.data.trade_from.is_some(), observe)?;
     let mut from = 0;
     let mut digest = TapeHash::default();
     for (index, row) in rows.enumerate() {
@@ -153,10 +157,8 @@ pub(crate) fn run_observed(
         }
         let step = replay_step(&mut engine, job, &plan, bar)?;
         settlements.observe(bar.visible(), &engine.account.stats);
-        if n.is_multiple_of(128) || n == total || !step.fills.is_empty() {
-            observe(&step.point, &engine.account.stats);
-        }
         details.push(n, step)?;
+        details.close_bar(bar);
     }
     ensure!(engine.samples == total, "输入条数与清单不符");
     if let Some(id) = &job.data.archive {

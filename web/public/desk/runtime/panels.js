@@ -3,7 +3,8 @@
 const QuantTerminal = (()=>{
   const E=QuantEvidence;
   const {facts,num,clock,dir}=E;
-  const runLabel=t=>({reconcile:"待对账",starting:t?.direct||t?.remote?"启动中":"回放中",running:t?.remote?"运行中":t?.follow?"跟随中":"回放中",finished:"已核对",stopped:"已暂停",failed:"运行异常"})[t?.state]||"待启动";
+  const preparation={warming:"准备行情",aligning:"对齐行情",checking:"核对设置",adjusting:"修改设置",verifying:"复核设置",verified:"复核通过"};
+  const runLabel=t=>({reconcile:"待对账",starting:preparation[t?.feed_state]||(t?.direct||t?.remote?"启动中":"回放中"),running:t?.remote?"运行中":t?.follow?"跟随中":"回放中",finished:"已核对",stopped:"已暂停",failed:"运行异常"})[t?.state]||"待启动";
   const environment=m=>QuantAccounts.modes[m.account?.environment]||(m.task?.remote?"交易所账户":"本地模拟");
   const getSignals=m=>{
     const signals=new Map();
@@ -74,14 +75,19 @@ const QuantTerminal = (()=>{
     document.addEventListener("keydown",e=>{if(e.key==="Escape")dismiss(e);});
   }
   function rail(m){
-    const stamp=JSON.stringify([m.id,m.busy,m.runnerOnline,m.task?.id,m.accounts,QuantAccounts.current(),m.profile?.id,m.directRuns.map(r=>r.id),m.reports,m.tasks.map(t=>[t.id,t.generation,t.state,t.error]),state.profiles?.revision]);
+    const stamp=JSON.stringify([m.id,m.busy,m.runnerOnline,m.task?.id,m.accounts,QuantAccounts.current(),m.profile?.id,m.directRuns.map(r=>r.id),m.reports,m.tasks.map(t=>[t.id,t.generation,t.state,t.feed_state,t.error]),state.profiles?.revision]);
     if(stamp===railKey)return;
     railKey=stamp;
     QuantAccounts.rail(m,callbacks,runLabel);
   }
   function feedStatus(m){
     const key=m.task?.feed_state;
-    if(m.task?.state!=="running"||!key||m.runnerOnline===false||m.task.error)return null;
+    if(!key||m.runnerOnline===false||m.task?.error)return null;
+    if(m.task?.state==="starting"&&preparation[key]){
+      const label=preparation[key];
+      return {key,label,detail:label+" · 尚未进入运行状态"};
+    }
+    if(m.task?.state!=="running")return null;
     const job=m.job,step=job?.sample_seconds,at=m.activity?.view?.last_ts;
     const rate=QuantExecution.frequency(job);
     const close=at&&step?"下次收盘 "+clock(at+step) :"首根采样尚未收盘";
@@ -113,7 +119,7 @@ const QuantTerminal = (()=>{
     selectStrategy.style.setProperty("--name-width",Math.min(30,Math.max(8,Array.from(name).reduce((n,c)=>n+(c.charCodeAt(0)>255?1:.61),0)+2.6))+"em");
     txt("qx-run-symbol",[QuantDesk.platform(m.record?.exchange||QuantDesk.venue()),m.symbol,m.account?.label,m.account&&environment(m)].filter(Boolean).join(" · "));
     const feed=feedStatus(m);
-    const summary=!m.id||m.job?.direct||feed?facts([["杠杆",num(r?.leverage??p?.rules?.leverage??p?.custom_position?.leverage)+"×"],["评估",feed?.label||(r?QuantExecution.frequency(m.job):"启动时选")],["任务权益",num(m.activity?.point?.equity)],["成交",num(m.activity?.view?.fills)]]):facts([["杠杆",num(r?.leverage??p?.rules?.leverage??p?.custom_position?.leverage)+"×"],["收益率",pct(r?.return_pct,true)],
+    const summary=!m.id||m.job?.direct||feed?facts([["杠杆",num(r?.leverage??p?.rules?.leverage??p?.custom_position?.leverage)+"×"],[t?.state==="starting"?"启动阶段":"评估",feed?.label||(r?QuantExecution.frequency(m.job):"启动时选")],["任务权益",num(m.activity?.point?.equity)],["成交",num(m.activity?.view?.fills)]]):facts([["杠杆",num(r?.leverage??p?.rules?.leverage??p?.custom_position?.leverage)+"×"],["收益率",pct(r?.return_pct,true)],
       ["最大回撤",pct(r?.max_drawdown_pct)],["成交",r?.fills??"—"]]);
     if(feed){
       const cell=summary.children[1];
@@ -260,7 +266,8 @@ const QuantTerminal = (()=>{
     if(!t)return m.id?"历史区间":"待启动";
     if(!m.active)return runLabel(t);
     if(t.error)return t.error;
-    if(!v)return t.state==="starting"?"正在预热指标":"等待首次采样";
+    if(t.state==="starting")return runLabel(t);
+    if(!v)return "等待首次采样";
     if(v.source==="projection"){
       if(v.matching?.pending)return "等待"+E.action(v.matching.pending)+"回执";
       const sides=v.allocations||[v.allocation].filter(Boolean);

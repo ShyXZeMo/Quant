@@ -14,26 +14,10 @@ use std::{sync::Mutex, time::Duration};
 use uuid::Uuid;
 
 #[derive(Clone, Default)]
-pub(crate) struct Preparation(
-    std::sync::Arc<Mutex<MarketProgress>>,
-    Option<std::sync::Arc<tempfile::TempDir>>,
-);
+pub(crate) struct Preparation(std::sync::Arc<Mutex<MarketProgress>>);
 tokio::task_local! {static DOWNLOAD: Preparation;}
 
 impl Preparation {
-    pub(super) fn temporary(&self, db: &Store, access: &Access) -> Result<Self> {
-        let root = db.workspace(&access.workspace).join("cache");
-        std::fs::create_dir_all(&root)?;
-        let temp = tempfile::Builder::new()
-            .prefix(".preview-")
-            .tempdir_in(root)?;
-        // A tail reports into the same view. Its counts and stages must
-        // stay in preview.activity, never in the official market totals.
-        Ok(Self(self.0.clone(), Some(std::sync::Arc::new(temp))))
-    }
-    pub(crate) fn scratch(&self) -> Option<&std::path::Path> {
-        self.1.as_ref().map(|dir| dir.path())
-    }
     pub(super) fn change(&self, update: impl FnOnce(&mut preview::Display)) {
         update(
             self.0
@@ -44,9 +28,7 @@ impl Preparation {
         )
     }
     pub(crate) fn loaded(&self, start: i64) {
-        if self.scratch().is_none() {
-            self.change(|v| v.loaded_from = Some(start.min(v.loaded_from.unwrap_or(start))));
-        }
+        self.change(|v| v.loaded_from = Some(start.min(v.loaded_from.unwrap_or(start))));
     }
     pub(crate) fn transfer(symbol: &str, month: &str, received: u64, total: u64) {
         let _ = DOWNLOAD.try_with(|p| {
@@ -61,12 +43,6 @@ impl Preparation {
         });
     }
     pub(crate) fn phase(&self, phase: &str) {
-        if self.scratch().is_some() {
-            if phase == "writing" {
-                self.activity("校验撮合数据", 0, 0);
-            }
-            return;
-        }
         let mut p = self.0.lock().unwrap();
         p.phase = Some(phase.into());
         if phase == "writing"
@@ -84,32 +60,18 @@ impl Preparation {
             })
         });
     }
-    pub(super) fn matching(&self, done: u64, total: u64, trading: u64) {
-        // Preparation, trading and the engine's physical input can all
-        // have different lengths. Keep each numerator with its own total.
-        let label = if total > trading {
-            "模拟撮合（含预热）"
-        } else {
-            "模拟撮合"
-        };
-        self.activity(label, done.min(total), total);
-    }
     // Calibration scans the same observations counted during the public
     // download. Report its own progress without changing the market totals.
     pub(crate) fn scanned(&self, reused: u64, fetched: u64) {
         let mut p = self.0.lock().unwrap();
         if let Some(activity) = p.preview.as_mut().and_then(|v| v.activity.as_mut()) {
             activity.done = (activity.done + reused + fetched).min(activity.total);
-        } else if self.scratch().is_none() {
+        } else {
             p.reused += reused;
             p.fetched += fetched;
         }
     }
     pub(crate) fn add(&self, reused: u64, fetched: u64) {
-        if self.scratch().is_some() {
-            self.scanned(reused, fetched);
-            return;
-        }
         let mut p = self.0.lock().unwrap();
         p.reused += reused;
         p.fetched += fetched;
@@ -396,7 +358,6 @@ pub(super) async fn materialize(
     };
     progress.phase("checking");
     let prepare = async {
-        Box::pin(preview::prepare(db, &access, lease, &run, &progress)).await?;
         let (job, tape_hash) = if run.binance_daily() {
             (run.prepare_daily(db, &access, &progress).await?, None)
         } else if run.trade_archive().is_some() {

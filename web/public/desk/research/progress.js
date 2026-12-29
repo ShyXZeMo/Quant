@@ -1,86 +1,27 @@
 "use strict";
 
-// The in-progress projection never enters the report, order or export paths.
+// A job publishes a cursor into its own committed prefix. A new attempt,
+// navigation or cancellation invalidates the cursor and any request in flight.
 const ResearchProgress=(()=>{
   const when=t=>beijingTime(t,t%60!==0);
   const span=(a,b)=>when(a)+" → "+when(b)+" 北京时间";
-  const amount=n=>number(n,Math.abs(n)<1?6:4);
-  const gain=v=>100*(v.equity/v.capital-1);
-  const signed=n=>(n>0?"+":"")+number(n,3)+"%";
-  function duration(seconds){
-    if(seconds>=86400&&seconds%86400===0)return number(seconds/86400,0)+" 天";
-    if(seconds>=3600)return number(seconds/3600,1)+" 小时";
-    return number(seconds/60,1)+" 分钟";
-  }
-  function svg(tag,attrs){
-    const el=document.createElementNS("http://www.w3.org/2000/svg",tag);
-    for(const [k,v] of Object.entries(attrs))el.setAttribute(k,String(v));
-    return el;
-  }
-  function curve(view){
-    const values=(view.curve||[]).filter(([t,v])=>Number.isFinite(t)&&Number.isFinite(v)&&t>=view.start&&t<=view.end);
-    if(values.length<2||view.end<=view.start)return null;
-    const money=values.map(p=>p[1]),lo=Math.min(...money),hi=Math.max(...money);
-    const x=t=>4+392*(t-view.start)/(view.end-view.start);
-    const y=v=>hi===lo?39:69-60*(v-lo)/(hi-lo);
-    const plot=svg("svg",{viewBox:"0 0 400 78",preserveAspectRatio:"none",role:"img",
-      "aria-label":"预览权益曲线，期初 "+amount(view.capital)+" USDT，当前 "+amount(view.equity)+" USDT"});
-    const path=values.map(([t,v])=>x(t).toFixed(2)+","+y(v).toFixed(2)).join(" L");
-    const base=y(view.capital);
-    plot.append(svg("path",{d:"M4,"+base+" H396",class:"bt-origin"}),
-      svg("path",{d:"M"+path+" V74 H4 Z",class:"bt-area"}),
-      svg("path",{d:"M"+path,class:"bt-line","vector-effect":"non-scaling-stroke"}),
-      svg("circle",{cx:396,cy:y(view.equity),r:3.4}));
-    return plot;
-  }
-  function performance(job,view,running){
-    const card=node("article",undefined,"bt-projection");
-    const ret=gain(view);
-    card.dataset.tone=ret>0?"up":ret<0?"down":"flat";
-    const title=node("header"),name=running?"全程回测进行中":"最近 "+duration(view.end-view.start)+" · 独立预览";
-    title.append(node("strong",name),node("small",job.symbol));
-    const equity=node("div",undefined,"bt-balance");
-    equity.append(node("span","权益"),node("strong",amount(view.equity)),node("small","USDT"),node("b",signed(ret)));
-    const stats=node("dl");
-    const metrics=[["最大回撤",number(view.max_drawdown_pct,2)+"%"],["平仓",number(view.trades,0)+" 笔"],
-      ["胜率",view.trades?number(100*view.wins/view.trades,1)+"%":"—"],["成交",number(view.fills,0)+" 笔"]];
-    for(const [label,value] of metrics){
-      const group=node("div");
-      group.append(node("dt",label),node("dd",value));
-      stats.append(group);
-    }
-    card.append(title,node("time",span(view.start,view.end)),equity);
-    const plot=curve(view);
-    if(plot)card.append(plot);
-    card.append(stats);
-    const hints=[running?"按所选起点累计，完成后生成报告":"期初 "+amount(view.capital)+" USDT，分段收益不累加"];
-    if(view.replaced)hints.push("含跨平台补源");
-    if(job.playback?.estimated)hints.push("K 线估算");
-    if(job.source==="sample")hints.push("示例行情");
-    card.append(node("small",hints.join(" · "),"bt-preview-note"));
-    return card;
-  }
+  let current=null;
+
   function title(job){
     const view=job.market?.preview;
     if(view?.transfer)return view.transfer.received===view.transfer.total?"校验 Gate 月档":"下载 Gate 月档";
-    if(view?.activity&&job.market.phase)return (view.loading_from?"预览 · ":"")+view.activity.label;
-    if(view?.loading_from)return view.latest?"扩展回测预览":"回测最近时段";
+    if(view?.activity&&job.market.phase)return view.activity.label;
+    if(view?.replay&&!job.market.phase)return "实时回测";
     return "";
   }
   function details(job){
-    const {transfer,loading_from,loaded_from,activity}=job.market?.preview||{};
+    const {transfer,activity,loaded_from}=job.market?.preview||{};
     if(transfer){
       const mib=n=>number(n/1048576,1);
       return transfer.symbol+" · "+transfer.month.slice(0,4)+" 年 "+transfer.month.slice(4)+" 月 · "+
         mib(transfer.received)+" / "+mib(transfer.total)+" MiB";
     }
-    if(activity&&job.market.phase){
-      const range=loading_from?"最近 "+duration(utcSeconds(job.end)-loading_from)+" · ":"";
-      if(activity.total>0)return range+"已完成 "+number(activity.done,0)+" / "+number(activity.total,0);
-      if(loading_from)return "预览区间 "+span(loading_from,utcSeconds(job.end));
-      return "主行情已就绪 · "+span(utcSeconds(job.start),utcSeconds(job.end));
-    }
-    if(loading_from)return "预览区间 "+span(loading_from,utcSeconds(job.end));
+    if(activity?.total>0&&job.market.phase)return "已完成 "+number(activity.done,0)+" / "+number(activity.total,0);
     if(loaded_from&&job.market.phase==="loading"){
       const start=Math.max(loaded_from,utcSeconds(job.start));
       return "已加载 "+span(start,utcSeconds(job.end));
@@ -104,23 +45,124 @@ const ResearchProgress=(()=>{
     }
     header.append(node("strong",label),node("span",(bar.hasAttribute("value")?number(bar.value/bar.max*100,1)+"% · ":"")+
       Math.floor(elapsed/60)+" 分 "+elapsed%60+" 秒"));
-    detail.append(node("span",phase?(waiting?(view?.loading_from?"从所选结束时间向前加载":"等待后台处理"):marketSummary(job)):job.progress));
+    detail.append(node("span",phase?(waiting?"等待后台处理":marketSummary(job)):job.progress));
     const link=node("a","回测记录 ↗","text-link");
     link.href="#records";detail.append(link);
     section.append(header,bar);
     const extra=details(job);
     if(extra)section.append(node("small",extra,"bt-transfer"));
     section.append(detail,node("small","任务已保存，关闭页面后仍会继续。"));
-    const current=view?.running||view?.latest;
-    if(!current)return section;
-    const box=node("div",undefined,"bt-stream");
-    box.append(performance(job,current,!!view.running));
-    if(view.running&&view.latest){
-      const tail=view.latest;
-      box.append(node("small","最近 "+duration(tail.end-tail.start)+" 独立预览收益 "+signed(gain(tail)),"bt-recent"));
-    }
-    box.append(section);
-    return box;
+    return section;
   }
-  return {title,render};
+
+  function clear(restore=true){
+    if(!current)return;
+    const previous=current;
+    current=null;
+    previous.controller?.abort();
+    if(previous.displayed){
+      window.GateIntraday.onReplayFrame=null;
+      window.GateIntraday.endPreview(restore);
+      state.orders?.attach(null);
+      $("report-orders").hidden=true;
+    }
+  }
+
+  function candle(row){
+    if(!Array.isArray(row)||row.length!==6||!row.every(Number.isFinite))throw new Error("回测 K 线格式错误");
+    const [ts,open,high,low,close,volume]=row;
+    return {ts,open,high,low,close,volume};
+  }
+
+  function group(data,width,step){
+    if(width===step)return data;
+    const out=[];
+    for(const b of data){
+      const ts=Math.floor(b.ts/width)*width,prior=out.at(-1);
+      if(prior?.ts===ts){
+        prior.high=Math.max(prior.high,b.high);prior.low=Math.min(prior.low,b.low);
+        prior.close=b.close;prior.volume+=b.volume;
+      }else out.push({...b,ts});
+    }
+    return out;
+  }
+
+  function update(session){
+    if(current!==session||!session.head||state.section!=="replay")return;
+    const {head,closed,fills,job}=session;
+    const rows=head.partial?[...closed,candle(head.partial)]:closed;
+    const width=session.width||head.step;
+    const bars=group(rows,width,head.step);
+    const chart=window.GateIntraday;
+    if(!session.displayed)chart.beginPreview();
+    if(!chart.preview({symbol:job.symbol,exchange:job.exchange,start:head.start,end:head.end,
+        bars,step:width,base:head.step,stream:head.id}))return;
+    session.displayed=true;
+    chart.onReplayFrame=next=>{
+      if(current!==session||next<head.step||next%head.step)return;
+      session.width=next;update(session);
+    };
+    if(session.attached!==fills){
+      session.attached=fills;
+      const hint=!fills.length?"回测推进中，尚无模拟成交。":head.truncated?"仅显示前 50,000 笔成交。":"回测进行中，最终结果以完成的报告为准。";
+      state.orders.attach({id:job.id,preview:true,status:"running",symbol:job.symbol,exchange:job.exchange,
+        sample_seconds:job.sample_seconds,result:{start:head.start,end:head.end,order_fills:fills,order_note:hint}});
+    }
+    present(session);
+  }
+  function present(session){
+    const job=session.job;
+    $("result").replaceChildren();
+    $("report-tabs").hidden=true;
+    $("report-orders").hidden=false;
+    const percent=job.total_bars>0?Math.min(100,100*job.completed_bars/job.total_bars):null;
+    $("status").textContent="实时回测"+(Number.isFinite(percent)?" · "+number(percent,1)+"%":"");
+    $("status").title="已模拟至 "+when(session.head.end)+" 北京时间 · "+session.fills.length+" 笔成交";
+  }
+
+  async function extend(session){
+    const controller=session.controller=new AbortController();
+    const q=new URLSearchParams({id:session.job.id,stream:session.id,after:String(session.after)});
+    try{
+      const response=await QuantDesk.request("/api/job/timeline?"+q,{cache:"no-store",
+        signal:AbortSignal.any([controller.signal,AbortSignal.timeout(15000)])});
+      if(!response.ok)throw new Error("读取实时回测失败");
+      const data=await response.json();
+      if(current!==session||!data||state.selected!==session.job.id||!active(state.job))return;
+      const {head,events,after}=data;
+      if(head.id!==session.id||after!==session.after||head.bytes<after||head.end<=(session.head?.end??head.start)||
+         head.end>utcSeconds(session.job.end)||head.start!==utcSeconds(session.job.start))return;
+      const more=[],fills=[];
+      for(const event of events){
+        if(Array.isArray(event))more.push(candle(event));
+        else if(Number.isFinite(event.ts)&&event.ts>=head.start&&event.ts<head.end&&event.visible_at<=head.end)fills.push(event);
+        else throw new Error("成交超过已计算的时段");
+      }
+      if(head.bars!==session.closed.length+more.length||head.fills!==session.fills.length+fills.length)throw new Error("回测进度不连续");
+      if(more.length)session.closed=session.closed.concat(more);
+      if(fills.length)session.fills=session.fills.concat(fills);
+      session.after=head.bytes;session.head=head;
+      update(session);
+    }catch(error){
+      if(current!==session||controller.signal.aborted)return;
+      $("status").textContent="正在重新同步回测";
+      $("status").title=error.message;
+      session.after=0;session.closed=[];session.fills=[];session.head=null;
+    }finally{session.controller=null;}
+  }
+  function sync(job){
+    const head=job.market?.preview?.replay;
+    if(!head||job.status!=="running"||job.market?.phase||state.section!=="replay"||!state.orders||!window.GateIntraday){
+      clear();return false;
+    }
+    if(current?.id!==head.id||current?.job.id!==job.id){
+      clear();
+      current={job,id:head.id,after:0,closed:[],fills:[]};
+    }
+    current.job=job;
+    if(!current.controller&&(!current.head||head.end>current.head.end||head.bytes>current.after))extend(current);
+    if(current.displayed&&current.head){present(current);return true;}
+    return false;
+  }
+  return {title,render,sync,clear,showing:()=>!!current?.displayed};
 })();

@@ -2,8 +2,16 @@
 //! A venue common to price and volume is read once. All private market fields
 //! (mark, funding and executable liquidity) stay on the execution tape.
 use super::{history::cache::Cache, quotes, replay::check_range, tape::Source};
-use crate::{config::Job, domain::Bar, exchange::venue::Venue, market::sources::Resolved};
+use crate::market::archive::Replacement;
+use crate::{
+    config::Job,
+    domain::Bar,
+    exchange::venue::{MarketGroup, Venue},
+    market::sources::Resolved,
+};
 use anyhow::{Context, Result, ensure};
+use std::collections::BTreeMap;
+type History<'a> = (&'a Cache, &'a mut Vec<Replacement>);
 
 fn merge(
     group: &Resolved,
@@ -60,13 +68,75 @@ fn finish(group: &Resolved, out: &mut [Bar], step: u32) -> Result<()> {
     Ok(())
 }
 
+// A replacement cannot be a second copy of a member of the same
+// basket. Price and volume may still independently use the same venue.
+fn peers(group: &Resolved, venue: Venue) -> MarketGroup {
+    let mut other = MarketGroup::new();
+    for channel in [&group.price, &group.volume] {
+        if channel.contains(&venue) {
+            other.extend(channel);
+        }
+    }
+    other.remove(&venue);
+    other
+}
+/// Reserve a substitute only for the exact range in which another member
+/// already uses it. Price and volume may share a source across separate baskets.
+fn allocations(
+    used: &[Replacement],
+    peers: &MarketGroup,
+    start: i64,
+    end: i64,
+) -> Result<Vec<(i64, i64, MarketGroup)>> {
+    let mut events = BTreeMap::<i64, Vec<(Venue, i32)>>::new();
+    for r in used {
+        if !peers.iter().any(|v| Some(v.id()) == r.target.as_deref())
+            || r.to <= start
+            || r.from >= end
+        {
+            continue;
+        }
+        let source = r.exchange.parse::<Venue>()?;
+        events
+            .entry(r.from.max(start))
+            .or_default()
+            .push((source, 1));
+        events.entry(r.to.min(end)).or_default().push((source, -1));
+    }
+    events.entry(end).or_default();
+    let mut active = BTreeMap::<Venue, i32>::new();
+    let mut windows: Vec<(i64, i64, MarketGroup)> = Vec::new();
+    let mut cursor = start;
+    for (at, changes) in events {
+        if cursor < at {
+            let omit: MarketGroup = peers.iter().chain(active.keys()).copied().collect();
+            if let Some((_, hi, prior)) = windows.last_mut()
+                && *prior == omit
+            {
+                *hi = at;
+            } else {
+                windows.push((cursor, at, omit));
+            }
+            cursor = at;
+        }
+        for (source, delta) in changes {
+            let count = active.entry(source).or_default();
+            *count += delta;
+            if *count == 0 {
+                active.remove(&source);
+            }
+        }
+    }
+    Ok(windows)
+}
+
 pub(crate) async fn load(
     group: &Resolved,
     symbol: &str,
     step: u32,
     start: i64,
     end: i64,
-    cache: Option<&Cache>,
+    mut research: Option<History<'_>>,
 ) -> Result<Vec<Bar>> {
     let width = i64::from(step);
     ensure!(
@@ -87,19 +157,29 @@ pub(crate) async fn load(
         "独立信号行情超过 100 万根，请缩短区间或使用更大周期"
     );
     let mut out = Vec::new();
+    let mut used = Vec::<Replacement>::new();
     for venue in group.candles() {
         let rows = Box::pin(async {
             let inst = Source::Public.instrument(venue.id(), symbol).await?;
-            if let Some(cache) = cache {
+            if let Some((cache, changes)) = research.as_mut() {
+                let peers = peers(group, venue);
+                let mut changes_for_venue = Vec::new();
                 let mut rows = Vec::new();
-                let mut changes = Vec::new();
-                let mut cursor = start;
-                while cursor < end {
-                    let hi = super::history::next_month(cursor)?.min(end);
-                    rows.extend(cache.bars(&inst, step, cursor, hi, &mut changes).await?.0);
-                    ensure!(changes.is_empty(), "独立信号行情不允许跨所替补");
-                    cursor = hi;
+                for (mut cursor, stop, omit) in allocations(&used, &peers, start, end)? {
+                    let cache = cache.excluding(&omit);
+                    while cursor < stop {
+                        let hi = super::history::next_month(cursor)?.min(stop);
+                        rows.extend(
+                            cache
+                                .bars(&inst, step, cursor, hi, &mut changes_for_venue)
+                                .await?
+                                .0,
+                        );
+                        cursor = hi;
+                    }
                 }
+                used.extend(changes_for_venue.iter().cloned());
+                changes.extend(changes_for_venue);
                 Ok(rows)
             } else if end == start + width && matches!(step, 60 | 300) {
                 Ok(vec![quotes::closed(&inst, step, start).await?])
@@ -128,7 +208,7 @@ pub(super) async fn next(
     job: &Job,
     start: i64,
     end: i64,
-    cache: Option<&Cache>,
+    cache: Option<History<'_>>,
 ) -> Result<Vec<Bar>> {
     let Some(s) = job.data.data_sources.as_ref().filter(|s| s.custom_bars()) else {
         return Ok(vec![]);
@@ -150,6 +230,51 @@ pub(super) async fn next(
 mod tests {
     use super::*;
     use Venue::*;
+    #[test]
+    fn overlapping_gaps_advance_priority_only_while_a_donor_is_busy() -> Result<()> {
+        let group = Resolved {
+            price: [Gate, Okx].into(),
+            volume: [Binance].into(),
+            open_interest: [Bitget].into(),
+        };
+        let booked = |target: &str, from, to| Replacement {
+            target: Some(target.into()),
+            exchange: "binance".into(),
+            from,
+            to,
+            step: 60,
+            rows: 1,
+            symbol: "ETH_USDT".into(),
+            spot: false,
+            aggregation: None,
+        };
+        let runs = allocations(
+            &[booked("gate", 60, 120), booked("gate", 120, 180)],
+            &peers(&group, Okx),
+            0,
+            240,
+        )?;
+        let policy = crate::market::sources::Backfill::from_profile(
+            &serde_json::json!({"backfill_exchanges":["binance","gate","bitget"]}),
+        )?;
+        let actual = runs
+            .into_iter()
+            .map(|(lo, hi, omit)| (lo, hi, policy.excluding(&omit).candidates("okx", 60)))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            actual,
+            vec![
+                (0, 60, vec![Binance, Bitget]),
+                (60, 180, vec![Bitget]),
+                (180, 240, vec![Binance, Bitget])
+            ]
+        );
+        assert_eq!(
+            allocations(&[booked("gate", 60, 120)], &peers(&group, Binance), 0, 240)?,
+            vec![(0, 240, MarketGroup::new())]
+        );
+        Ok(())
+    }
     fn candle(n: f64) -> Bar {
         Bar {
             ts: 300,

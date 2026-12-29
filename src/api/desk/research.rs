@@ -220,6 +220,14 @@ pub(super) async fn entry_review(
     Ok(Json(result))
 }
 
+pub(super) async fn timeline(
+    State(db): State<Store>,
+    Extension(a): Extension<Access>,
+    Query(q): Query<crate::jobs::preview::Query>,
+) -> Api<Json<Value>> {
+    Ok(Json(crate::jobs::preview::read(&db, &a, q).await?))
+}
+
 pub(super) async fn status(
     State(db): State<Store>,
     Extension(a): Extension<Access>,

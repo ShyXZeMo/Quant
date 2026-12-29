@@ -1,11 +1,10 @@
 use super::*;
 use crate::workbench::{
     catalog::Catalog,
-    replay::{Request, parse},
+    replay::{Request, Research, parse},
+    tape::Source,
 };
 use serde_json::json;
-
-const DAY: i64 = 86400;
 
 #[test]
 fn market_progress_does_not_count_a_signal_scan_twice() {
@@ -33,98 +32,12 @@ fn market_progress_does_not_count_a_signal_scan_twice() {
     assert_eq!((status.reused, status.fetched), (3, 12));
 }
 
-#[test]
-fn preheated_input_cannot_show_completed_progress_at_the_trading_window_size() {
-    let p = Preparation::default();
-    let trading = 8640;
-    let total = trading + 27990;
-    p.activity("读取 K 线（含预热）", 0, total);
-    p.add(8000, 640);
-    let work = p.snapshot().preview.unwrap().activity.unwrap();
-    assert_eq!((work.done, work.total), (trading, total));
-    p.matching(trading, total, trading);
-    let work = p.snapshot().preview.unwrap().activity.unwrap();
-    assert_eq!((work.done, work.total), (trading, total));
-    assert_eq!(work.label, "模拟撮合（含预热）");
-    p.matching(total, total, trading);
-    assert_eq!(p.snapshot().preview.unwrap().activity.unwrap().done, total);
-    p.matching(1, trading, trading);
-    let work = p.snapshot().preview.unwrap().activity.unwrap();
-    assert_eq!(work.label, "模拟撮合");
-    assert_eq!((work.done, work.total), (1, trading));
-    let market = p.snapshot();
-    assert_eq!((market.reused, market.fetched), (8000, 640));
-}
-
-#[test]
-fn tails_end_at_the_selected_close_and_work_is_bounded() {
-    assert!(windows(0, 12 * 3600, 10).is_empty());
-    assert_eq!(windows(0, DAY, 10), [18 * 3600]);
-    assert_eq!(windows(0, 7 * DAY, 10), [6 * DAY]);
-    let end = 1_766_880_030;
-    assert_eq!(
-        windows(end - 365 * DAY, end, 10),
-        [end - DAY, end - 7 * DAY, end - 30 * DAY]
-    );
-    for width in [1, 5, 10, 30, 60, 300] {
-        for length in [1, 2, 3, 7, 30, 100, 366, 3650] {
-            let tails = windows(0, length * DAY, width);
-            assert!(tails.windows(2).all(|p| p[1] < p[0]));
-            assert!(tails.iter().all(|&at| at > 0 && at % i64::from(width) == 0));
-            let overhead: i64 = tails.iter().map(|at| length * DAY - at).sum();
-            assert!(overhead * 3 <= length * DAY * 2);
-        }
-    }
-}
-
-#[test]
-fn repeated_compaction_keeps_early_months_and_the_deepest_drawdown_visible() {
-    let start = 1_766_854_800;
-    let mut view = Snapshot {
-        start,
-        end: start,
-        capital: 100.,
-        equity: 100.,
-        max_drawdown_pct: 0.,
-        trades: 0,
-        wins: 0,
-        fills: 0,
-        replaced: false,
-        curve: vec![(start, 100.)],
-    };
-    // An early drawdown inside one bucket followed by a year of dense
-    // updates. Keep the peak before the fall, even after a higher peak.
-    for h in 1..=365 * 24 {
-        let value = match h {
-            3 => 110.,
-            4 => 52.,
-            5 => 130.,
-            _ => 100. + (h % 19) as f64,
-        };
-        view.point(start + h * 3600, value);
-        assert!(view.curve.len() <= 160);
-        if h % (30 * 24) == 0 {
-            assert!(view.curve.windows(2).all(|w| {
-                let gap = w[1].0 - w[0].0;
-                gap > 0 && gap <= (view.end - start) / 15
-            }));
-        }
-    }
-    assert_eq!(view.curve[0], (start, 100.));
-    assert!(view.curve.contains(&(start + 3 * 3600, 110.)));
-    assert!(view.curve.contains(&(start + 4 * 3600, 52.)));
-    assert!(view.curve.contains(&(start + 5 * 3600, 130.)));
-    view.point(view.end, 120.);
-    assert_eq!(view.curve.last(), Some(&(start + 365 * DAY, 120.)));
-    assert!(view.curve.windows(2).all(|w| w[0].0 < w[1].0));
-}
-
 #[tokio::test]
-async fn temporary_tail_is_recoverable_but_never_an_executable_report() -> Result<()> {
+async fn replay_is_an_isolated_append_only_prefix_and_never_an_executable_report() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let db = Store::open(dir.path()).await?;
     let access = Access {
-        workspace: "tail-test".into(),
+        workspace: "timeline-test".into(),
         role: "editor".into(),
     };
     let other = Access {
@@ -147,103 +60,87 @@ async fn temporary_tail_is_recoverable_but_never_an_executable_report() -> Resul
     let id = db.reserve_research(&access, &run, false).await?;
     let lease = db.claim().await?.unwrap();
     let tracker = Preparation::default();
-    tracker.phase("checking");
-    {
-        let window = tracker.temporary(&db, &access)?;
-        tracker.change(|v| v.loading_from = Some(run.until - DAY));
-        window.phase("loading");
-        window.activity("读取 K 线", 0, 1440);
-        window.add(720, 36);
-        window.loaded(run.until - 756 * 60);
-        let state = tracker.snapshot();
-        assert_eq!(state.phase.as_deref(), Some("checking"));
-        assert_eq!((state.reused, state.fetched), (0, 0));
-        let view = state.preview.unwrap();
-        assert!(view.loaded_from.is_none());
-        assert_eq!(
-            view.message().as_deref(),
-            Some("预览 · 读取 K 线 · 756 / 1440")
-        );
-        window.activity("计算策略信号", 0, 1440);
-        window.scanned(1, 15);
-        assert_eq!(
-            tracker.snapshot().preview.unwrap().activity.unwrap().done,
-            16
-        );
-    }
-    // A writer may already be in the middle of a renewal. The tail
-    // computation must finish without opening a second write transaction.
-    let renewal = db.app.begin_with("BEGIN IMMEDIATE").await?;
-    prepare(&db, &access, &lease, &run, &tracker).await?;
-    renewal.rollback().await?;
-    let state = tracker.snapshot();
-    assert_eq!((state.reused, state.fetched), (0, 0));
-    let preview = state.preview.unwrap();
-    assert!(
-        preview.latest.is_some() && preview.activity.is_none() && preview.loading_from.is_none()
-    );
-    assert!(
-        db.job(&access, &id)
-            .await?
-            .unwrap()
-            .market
-            .unwrap()
-            .preview
-            .is_none()
-    );
-    assert!(super::super::research::heartbeat(&db, &lease, tracker.snapshot()).await?);
-    let reopened = Store::open(dir.path()).await?;
-    let view = reopened.job(&access, &id).await?.unwrap();
-    let mut snapshot = view.market.unwrap().preview.context("缺少独立预览")?;
-    let shown = snapshot.latest.as_ref().unwrap();
-    assert_eq!(
-        (shown.start, shown.end, shown.capital),
-        (run.until - DAY, run.until, 37.25)
-    );
-    assert!(shown.curve.len() >= 2 && shown.curve.len() <= 160);
-    assert_eq!(shown.curve[0], (shown.start, shown.capital));
-    assert_eq!(*shown.curve.last().unwrap(), (run.until, shown.equity));
-    assert!(view.summary.is_none() && reopened.report_path(&access, &id).await?.is_none());
-    assert!(reopened.job(&other, &id).await?.is_none());
-    assert!(!lease.path(&db).exists() && !db.workspace(&access.workspace).join("inputs").exists());
-    assert_eq!(
-        std::fs::read_dir(db.workspace(&access.workspace).join("cache"))?.count(),
-        0
-    );
-    snapshot.running = snapshot.latest.clone();
-    for i in 1..10000 {
-        let curve = snapshot.running.as_mut().unwrap();
-        curve.point(
-            run.until + i,
-            if i == 151 {
-                999.
-            } else if i == 170 {
-                -100.
-            } else {
-                10.
-            },
-        );
-        assert!(curve.curve.len() <= 160);
-    }
-    let points = &snapshot.running.as_ref().unwrap().curve;
-    assert!(
-        points.contains(&(run.until + 151, 999.)) && points.contains(&(run.until + 170, -100.))
-    );
-    assert!(points.windows(2).all(|p| p[0].0 < p[1].0));
+    let start = run.from;
+    let (mut tape, folder) = timeline::Tape::new(
+        &db.workspace(&access.workspace).join("cache"),
+        "ETH_USDT",
+        10,
+        start,
+        run.until,
+        60,
+    )?;
+    let bar = |ts, close| crate::domain::Bar {
+        ts,
+        open: 100.,
+        high: 102.,
+        low: 98.,
+        close,
+        volume: 1.,
+        ..Default::default()
+    };
+    let fill = crate::engine::Fill {
+        order_id: 1,
+        signal_at: start,
+        at: start + 60,
+        visible_at: start + 60,
+        action: crate::engine::Action::Open,
+        side: crate::domain::Side::Long,
+        reason: crate::engine::Reason::Signal,
+        lots: 1,
+        remaining: 0,
+        units: 1.,
+        price: 101.,
+        fee: 0.3,
+        realized: 0.,
+        trade_net: None,
+        cash: 36.95,
+    };
+    use backtest::Observation::*;
+    tape.accept(Close(bar(start, 99.)), &tracker)?;
+    tape.accept(Fill(&fill), &tracker)?;
+    tape.accept(Close(bar(start + 60, 101.)), &tracker)?;
+    let snapshot = tracker.snapshot().preview.context("缺少回测进度")?;
     publish(&db, &lease, &snapshot).await?;
-    let current = db
-        .job(&access, &id)
-        .await?
-        .unwrap()
-        .market
-        .unwrap()
-        .preview
-        .unwrap();
-    assert!(current.running.is_some() && current.latest.is_some());
+    let query = |after| Query {
+        id: id.clone(),
+        stream: folder
+            .path()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned(),
+        after,
+    };
+    let first = read(&db, &access, query(0)).await?;
+    assert_eq!(first["head"]["bars"], 1);
+    assert_eq!(first["head"]["fills"], 0);
+    assert_eq!(first["head"]["end"], start + 60);
+    assert_eq!(
+        first["events"],
+        json!([[start as f64, 100., 102., 98., 101., 1.]])
+    );
+    assert!(read(&db, &other, query(0)).await?.is_null());
+    assert!(read(&db, &access, query(1)).await.is_err());
+    let after = first["head"]["bytes"].as_u64().unwrap();
+    tape.accept(Close(bar(start + 120, 102.)), &tracker)?;
+    tape.publish(&tracker)?;
+    // Unpublished bytes in a separate worker cannot escape its committed prefix.
+    assert_eq!(read(&db, &access, query(0)).await?, first);
+    let snapshot = tracker.snapshot().preview.unwrap();
+    publish(&db, &lease, &snapshot).await?;
+    let next = read(&db, &access, query(after)).await?;
+    assert_eq!(next["head"]["fills"], 1);
+    assert_eq!(next["events"][0][0], (start + 60) as f64);
+    assert_eq!(next["events"][1]["ts"], start + 60);
+    assert_eq!(next["events"][1]["trade_id"], 1);
+    assert_eq!(next["events"][1]["price"], 101.);
+    assert!(db.report_path(&access, &id).await?.is_none());
+    assert!(db.job(&access, &id).await?.unwrap().summary.is_none());
     sqlx::query("UPDATE jobs SET lease_until=unixepoch()-1 WHERE id=?")
         .bind(&id)
         .execute(&db.app)
         .await?;
+    assert!(read(&db, &access, query(0)).await?.is_null());
     let next = db.claim().await?.unwrap();
     assert_ne!(next.attempt, lease.attempt);
     publish(&db, &lease, &snapshot).await?;
@@ -263,9 +160,14 @@ async fn temporary_tail_is_recoverable_but_never_an_executable_report() -> Resul
         .fetch_one(&db.app)
         .await?;
     assert_eq!(left, 0);
+    assert!(read(&db, &access, query(0)).await?.is_null());
+    drop(tape);
+    let temp = folder.path().to_path_buf();
+    drop(folder);
+    assert!(!temp.exists());
 
     // The final result has exactly the same tape and balances as a
-    // direct chronological run with no previews or intermediate state.
+    // direct chronological run with no chart or intermediate state.
     let submitted = db.reserve_research(&access, &run, false).await?;
     assert!(crate::jobs::once(&db).await?);
     let final_job = db.job_snapshot(&access, &submitted).await?;
@@ -281,5 +183,40 @@ async fn temporary_tail_is_recoverable_but_never_an_executable_report() -> Resul
     assert_eq!(official.summary.as_ref(), Some(&control));
     assert_eq!((control.start, control.end), (run.from, run.until));
     assert!(official.market.unwrap().preview.is_none());
+    Ok(())
+}
+
+#[test]
+fn grouped_candles_never_include_data_after_the_last_close() -> Result<()> {
+    use backtest::Observation::Close;
+    let root = tempfile::tempdir()?;
+    let p = Preparation::default();
+    let (mut tape, _dir) = timeline::Tape::new(root.path(), "BTC_USDT", 2, 0, 86400 * 42, 10)?;
+    for i in 1..=31 {
+        let price = 100. + i as f64;
+        tape.accept(
+            Close(crate::domain::Bar {
+                ts: i * 10,
+                open: price - 1.,
+                high: price,
+                low: price - 1.,
+                close: price,
+                volume: 1.,
+                ..Default::default()
+            }),
+            &p,
+        )?;
+        if i == 29 {
+            let head = serde_json::to_value(&tape.head)?;
+            assert_eq!(head["step"], 300);
+            assert_eq!(head["bars"], 0);
+            assert_eq!(head["partial"], json!([0., 100., 129., 100., 129., 29.]));
+        }
+    }
+    let head = serde_json::to_value(&tape.head)?;
+    assert_eq!(head["bars"], 1);
+    assert_eq!(head["partial"], json!([300., 130., 131., 130., 131., 1.]));
+    assert_eq!(head["end"], 310);
+    assert!(head.get("equity").is_none());
     Ok(())
 }

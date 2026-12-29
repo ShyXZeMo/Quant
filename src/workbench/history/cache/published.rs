@@ -81,6 +81,7 @@ mod tests {
         let old = Block {
             rows: (1..=6).map(|i| bar(t + i * 10, 10.)).collect(),
             origins: vec![Replacement {
+                target: None,
                 from: t + 10,
                 to: t + 60,
                 rows: 5,

@@ -104,6 +104,51 @@ impl Task {
     ) -> Result<bool> {
         self.progress(db, state, error, None).await
     }
+    // Feed readiness never arms an account. A restarted local simulation
+    // can already be running. Remote generations can only start once.
+    pub(super) async fn preparing(&self, db: &Store, phase: &str) -> Result<bool> {
+        let _guard = db.execution_guard().await?;
+        if db.root.join("TRADING_DISABLED").try_exists()? {
+            return Ok(false);
+        }
+        let changed = sqlx::query(
+            "UPDATE desk_tasks SET feed_state=?,touched=unixepoch()
+             WHERE id=? AND workspace=? AND generation=? AND account_id=? AND source_id=? AND
+               (state='starting' OR (remote=0 AND state='running'))",
+        )
+        .bind(phase)
+        .bind(&self.id)
+        .bind(&self.workspace)
+        .bind(self.generation)
+        .bind(&self.account_id)
+        .bind(&self.job_id)
+        .execute(&db.app)
+        .await?;
+        Ok(changed.rows_affected() == 1)
+    }
+    // Transition once, after the exact account settings have been read back.
+    // No delayed feed callback may restart a stopped/replaced task.
+    pub(super) async fn activate(&self, db: &Store, phase: Option<&str>) -> Result<bool> {
+        let _guard = db.execution_guard().await?;
+        if db.root.join("TRADING_DISABLED").try_exists()? {
+            return Ok(false);
+        }
+        let changed = sqlx::query(
+            "UPDATE desk_tasks SET touched=unixepoch(),state='running',error=NULL,feed_state=?
+             WHERE id=? AND workspace=? AND generation=? AND account_id=? AND source_id=?
+               AND ((remote=0 AND state IN ('starting','running')) OR
+                    (remote=1 AND state='starting' AND feed_state='verified'))",
+        )
+        .bind(phase)
+        .bind(&self.id)
+        .bind(&self.workspace)
+        .bind(self.generation)
+        .bind(&self.account_id)
+        .bind(&self.job_id)
+        .execute(&db.app)
+        .await?;
+        Ok(changed.rows_affected() == 1)
+    }
     pub(super) async fn feed(&self, db: &Store, phase: Option<&str>) -> Result<bool> {
         self.progress(db, "running", None, phase).await
     }
@@ -127,8 +172,19 @@ impl Task {
         } else {
             state
         };
-        let changed=sqlx::query("UPDATE desk_tasks SET touched=unixepoch(),state=?,error=?,feed_state=? WHERE workspace=? AND id=? AND generation=? AND state IN ('starting','running')")
-            .bind(state).bind(error).bind(phase).bind(&self.workspace).bind(&self.id).bind(self.generation).execute(&db.app).await?;
+        let changed = sqlx::query(
+            "UPDATE desk_tasks SET touched=unixepoch(),state=?1,error=?2,feed_state=?3
+            WHERE workspace=?4 AND id=?5 AND generation=?6
+              AND (state='running' OR (state='starting' AND ?1<>'running'))",
+        )
+        .bind(state)
+        .bind(error)
+        .bind(phase)
+        .bind(&self.workspace)
+        .bind(&self.id)
+        .bind(self.generation)
+        .execute(&db.app)
+        .await?;
         Ok(changed.rows_affected() == 1)
     }
     pub(super) async fn run(&self, db: &Store) -> Result<()> {
@@ -194,6 +250,9 @@ impl Task {
     }
 
     async fn execute(&self, db: &Store) -> Result<()> {
+        if (self.remote || self.follow) && !self.preparing(db, "warming").await? {
+            return Ok(());
+        }
         let a = Access {
             workspace: self.workspace.clone(),
             role: "editor".into(),
@@ -257,7 +316,7 @@ impl Task {
         let step = i64::from(stream.job().data.interval_secs);
         let mut clock = Clock::new(&stream.job().instrument, &run, &stream.job().strategy)?;
         let mut notice = clock.notice(stream.last());
-        if !self.feed(db, notice).await? {
+        if !self.activate(db, notice).await? {
             return Ok(());
         }
         let mut tries = 0u64;

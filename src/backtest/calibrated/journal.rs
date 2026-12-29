@@ -73,9 +73,9 @@ pub(super) struct Journal {
     realized: f64,
 }
 impl Journal {
-    pub fn open(path: &Path) -> Result<Self> {
+    pub fn open(path: &Path, observe: super::super::Observe) -> Result<Self> {
         Ok(Self {
-            details: Details::new(path, None, true)?,
+            details: Details::new(path, None, true, observe)?,
             audit: BufWriter::new(File::create(path.join("execution.jsonl"))?),
             sequence: 0,
             cancelled: 0,
@@ -90,6 +90,32 @@ impl Journal {
             liquidations: 0,
             realized: 0.,
         })
+    }
+    pub fn close_bar(&mut self, [ts, close, _, open, high, low, volume]: [f64; 7]) {
+        self.details.close_bar(crate::domain::Bar {
+            ts: ts as i64,
+            open,
+            high,
+            low,
+            close,
+            volume,
+            ..Default::default()
+        });
+    }
+    // Legacy instruction archives can process several fills per signal.
+    // Only publish their tape up to the settled event clock.
+    pub fn through(&mut self, tape: &mut super::Tape, index: &mut usize, at: f64) -> Result<()> {
+        if self.details.observing() {
+            while *index < tape.bars.len {
+                let row = tape.bars.row(*index)?;
+                if row[0] > at {
+                    break;
+                }
+                self.close_bar(row);
+                *index += 1;
+            }
+        }
+        Ok(())
     }
     fn emit(
         &mut self,

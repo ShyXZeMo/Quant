@@ -200,15 +200,11 @@ function appendEquity(container,job,points,closed){
   const block=node("section",undefined,"dd-study equity-chart"),head=node("div",undefined,"dd-head");
   const replay=node("a","回放所选时刻 →","text-link");
   block.setAttribute("aria-label",title);
-  head.append(node("strong",title),node("small",closed?"按平仓时刻 · 不含浮盈亏":job.preview?"5 分钟及末次估值":r.sample_seconds?"每 "+r.sample_seconds+" 秒估值 · 北京时间":"每日估值 · 北京时间"),replay);
+  head.append(node("strong",title),node("small",closed?"按平仓时刻 · 不含浮盈亏":r.sample_seconds?"每 "+r.sample_seconds+" 秒估值 · 北京时间":"每日估值 · 北京时间"),replay);
   const {plot,readout,dates,inspect}=reportPlot(points,closed,title,"equity",p=>{
     const target="#replay/"+encodeURIComponent(job.exchange||"gate")+"/"+encodeURIComponent(job.result.symbol||job.symbol)+"/"+p.ts;
     replay.hidden=!!r.archive_omitted||!replayEntry(target);
     if(!replay.hidden)replay.href=target;
-    if(job.preview){
-      replay.textContent="定位图表 →";
-      replay.onclick=e=>{e.preventDefault();window.GateIntraday.focusPreview(p.ts);};
-    }
   });
   inspect(points.length-1);
   block.append(head,readout,plot,dates,node("p","点选曲线固定时刻，按 ← → 切换采样点，Esc 取消固定。","dd-note"));
@@ -235,7 +231,7 @@ function appendDrawdown(container,job){
   const block=node("section",undefined,"dd-study"),head=node("div",undefined,"dd-head");
   const title=closed?"平仓净值回撤":"策略权益回撤";
   block.setAttribute("aria-label",title);
-  head.append(node("strong",title),node("small",closed?"按平仓时刻 · 北京时间":job.preview?"5 分钟及末次估值 · 北京时间":r.sample_seconds?"每 "+r.sample_seconds+" 秒估值 · 北京时间":"每日估值 · 北京时间"));
+  head.append(node("strong",title),node("small",closed?"按平仓时刻 · 北京时间":r.sample_seconds?"每 "+r.sample_seconds+" 秒估值 · 北京时间":"每日估值 · 北京时间"));
   const metrics=node("div",undefined,"dd-stats");
   metric(metrics,"采样最大回撤",percent(runs[0]?.trough.depth??0));
   metric(metrics,"末次回撤",percent(last.depth));
@@ -271,18 +267,13 @@ function appendDrawdown(container,job){
       const target="#replay/"+encodeURIComponent(job.exchange||"gate")+"/"+encodeURIComponent(symbol)+"/"+trough.ts;
       if(!r.archive_omitted&&replayEntry(target)){
         replay.href=target;
-        if(job.preview){
-          replay.textContent="定位图表谷底 →";
-          replay.onclick=e=>{e.preventDefault();window.GateIntraday.focusPreview(trough.ts);};
-        }
         detail.append(replay);
       }
       inspect(points.indexOf(trough));
     };
     block.append(controls,detail);picker.onchange();
   }else inspect(points.length-1);
-  block.append(node("p",job.preview?"按 5 分钟和末次有效估值绘图。绩效中的最大回撤按更细的 10 秒采样统计。":
-    closed?"按期初权益与累计平仓净盈亏计算，同秒平仓合并，不含持仓浮盈亏。":
+  block.append(node("p",closed?"按期初权益与累计平仓净盈亏计算，同秒平仓合并，不含持仓浮盈亏。":
     "按期初和每天最后一次有效估值重算，水下时间从峰值到恢复或末次采样。日内波动可能使报告最大回撤更大。","dd-note"));
   container.append(block);
   appendEquity(container,job,points,closed);
@@ -332,7 +323,7 @@ function replacementLedger(spans){
   let legacy=false;
   for(const x of spans){
     const item=node("li");
-    const venue=node("b",QuantDesk.platform(x.exchange)+" · "+x.symbol+(x.spot?" 现货":" 永续"));
+    const venue=node("b",QuantDesk.platform(x.exchange)+(x.target?" → "+QuantDesk.platform(x.target):"")+" · "+x.symbol+(x.spot?" 现货":" 永续"));
     item.append(venue,node("span",x.step+" 秒 · "+x.rows+" 根"));
     if(x.step===10&&!x.spot){
       if(x.exchange==="binance"){

@@ -24,7 +24,9 @@
 
 `backtest_submit` 与直接运行默认继承各策略的设置。研究可通过 `variants[].changes` 改本次策略，或用顶层 `data_sources` 临时统一覆盖。`{}` 恢复默认。旧版附加列表只供兼容。读取 `data_sources`、`resolved_sources` 和报告缺口说明核对组合，不与强制日档混用。完整示例见[接口契约](api.md)和[工作台行情设置](workbench.md#跟随行情与聚合持仓量)。
 
-## 币安历史回测与逐笔独立核算
+## 跨平台补齐与日档复核
+
+策略配置使用 `/backfill_exchanges` 设置历史 K 线备用市场。写入 `["okx","binance"]` 按数组顺序尝试，`[]` 关闭，更新时传 `null` 恢复自动。持仓量在 `/data_sources/open_interest` 中单独设置。读取策略确认配置后，再提交普通回测。
 
 对已保存的 BTC 或 ETH 收盘策略调用 `backtest_submit`，设置 `source="public"`、`exchange="binance"`、`require_daily=true`、固定 UTC 起止时间和 `sample_seconds=60` 或 `300`，使用 K 线撮合。可选 `runtime={"evaluation":"close","matching":"bars"}`。仅限已发布的完整 UTC 日，依赖持仓量的策略不能使用当日零点的未发布样本。该选项禁止自动回测和混用其他行情源。返回的每个任务都应显示 `source="binance-daily"`。
 

@@ -151,10 +151,23 @@ impl ContractPermit {
             .bind(&task.id).bind(sqlx::types::Json(expected)).bind(&task.workspace).bind(task.generation)
             .bind(&task.job_id).bind(&account.id).bind(account.revision).bind(&account.verified_id).bind(expected.from.name())
             .execute(&db.app).await?;
-        ensure!(
-            used.rows_affected() == 1,
-            "交易所设置与策略不一致，或核对已失效。请回到网页确认本次修改，未更改合约"
-        );
+        if used.rows_affected() != 1 {
+            // Diagnostics only. Never relax the atomic comparison or retry.
+            let reason: Option<String> = sqlx::query_scalar(
+                "SELECT CASE
+                    WHEN c.consumed IS NOT NULL THEN '本次设置核对已使用'
+                    WHEN unixepoch()-c.created NOT BETWEEN 0 AND 180 THEN '本次设置核对已超时（有效期 180 秒）'
+                    WHEN c.proposal<>?1 THEN '交易所设置已变化，与确认内容不一致'
+                    ELSE '任务或账户版本已变化' END
+                 FROM desk_contract_switches c JOIN desk_tasks t ON c.task_id=t.id
+                 WHERE t.id=?2 AND t.workspace=?3 AND t.generation=?4 AND t.account_id=?5"
+            ).bind(sqlx::types::Json(expected)).bind(&task.id).bind(&task.workspace)
+             .bind(task.generation).bind(&account.id).fetch_optional(&db.app).await?;
+            anyhow::bail!(
+                "{}，未更改合约。请在网页重新核对本次修改",
+                reason.as_deref().unwrap_or("缺少本次合约设置的确认记录")
+            );
+        }
         Ok(Self(expected.clone()))
     }
 }

@@ -72,6 +72,11 @@ pub(super) async fn get(
     history: Option<&History<'_>>,
 ) -> Result<Ensemble> {
     let key = fingerprint(&(train::VERSION, venue, &idx.symbol, &idx.reference, at))?;
+    let key = if history.is_some() {
+        cache.policy_key(&key)?
+    } else {
+        key
+    };
     // A chart never sees a fit built with cross-exchange input. Persist
     // the provenance with the model so a cached run reports the same gaps.
     let dir = root.join(if history.is_some() {

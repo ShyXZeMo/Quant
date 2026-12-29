@@ -12,18 +12,12 @@ body.auth-required #workspace-user-title::before{content:"QuantXZeMo";display:bl
 #qx-sources{width:min(500px,calc(100% - 24px));max-height:90dvh;overflow:auto}
 #qx-sources>*,#qx-history>*{margin-block:10px}
 #qx-sources select{width:100%;max-width:100%;min-width:0}
-#qx-import:not([hidden]),.daily-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
-#qx-import label,.daily-fields label{min-width:0;display:grid;gap:6px;align-content:start}
-#qx-import input,.daily-fields input,.daily-fields select{width:100%;min-width:0;box-sizing:border-box}
+#qx-import:not([hidden]){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+#qx-import label{min-width:0;display:grid;gap:6px;align-content:start}
+#qx-import input{width:100%;min-width:0;box-sizing:border-box}
 #qx-import :is(.qx-file,small,[role="status"],button){grid-column:1/-1;overflow-wrap:anywhere}
 #qx-import small,#qx-import-status{color:var(--muted);line-height:1.65}
-#daily-dialog{width:min(580px,calc(100% - 24px));max-height:90dvh;overflow:auto;box-sizing:border-box}
-#daily-form{display:grid;gap:14px}
-#daily-form p{line-height:1.65;margin:0;overflow-wrap:anywhere}
-#daily-form #daily-status:empty{display:none}
-#daily-form #daily-status[data-error="true"],#qx-import-status[data-error="true"]{color:var(--red,#ff9886)}
-#daily-form #daily-status[data-done="true"]{color:var(--lime)}
-#daily-open{white-space:nowrap}
+#qx-import-status[data-error="true"]{color:var(--red,#ff9886)}
 #remove-strategy{max-width:min(450px,calc(100% - 28px));box-sizing:border-box}
 #remove-strategy h2{font-size:18px;margin:0 0 14px}
 #remove-strategy p{font-size:13px;line-height:1.65;color:var(--muted);margin:8px 0}
@@ -49,7 +43,7 @@ body.auth-required #workspace-user-title::before{content:"QuantXZeMo";display:bl
 #entry-review tr[data-result="止损"] td:nth-child(9){color:#fb8789}
 @media(max-width:760px){#entry-review{padding:15px}#entry-form:not([hidden]){grid-template-columns:repeat(2,minmax(0,1fr))}#entry-form label{font-size:12px}}
 @media(max-width:375px){#entry-form:not([hidden]){grid-template-columns:minmax(0,1fr)}}
-@media(max-width:560px){#qx-import:not([hidden]),.daily-fields{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:560px){#qx-import:not([hidden]){grid-template-columns:minmax(0,1fr)}}
 #qx-source-open{color:var(--muted);font-size:12px}
 #qx-source-open:hover,.qx-tools a:hover{color:var(--accent)}
 .qx-tools{padding:12px 0;gap:12px;font-size:12px}

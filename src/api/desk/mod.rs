@@ -38,6 +38,7 @@ pub(super) fn routes() -> Router<Store> {
         .route("/jobs", get(research::list))
         .route("/job", get(research::read))
         .route("/job/status", get(research::status))
+        .route("/job/timeline", get(research::timeline))
         .route("/job/evidence", get(research::evidence))
         .route("/job/entry-review", get(research::entry_review))
         .route("/job/signals", get(research::markers))

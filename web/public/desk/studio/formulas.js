@@ -34,7 +34,7 @@ const stateNames={price:"成交价",mark:"标记价",entry:"入场价",gain:"有
 const cloneRules=o=>JSON.parse(JSON.stringify(o));
 let factorEdit=null,ruleRequest=null,ruleTimer=null,ruleQuotes={},ruleSeries={},ruleValues={},ruleStamp=0,ruleErrors="",ruleScope="",ruleSpec=null;
 function readFactorDraft(){
-  const p={id:$("p-id").value.trim(),name:$("p-name").value.trim(),rules:cloneRules(factorEdit),...strategyInterest.params()};
+  const p={id:$("p-id").value.trim(),name:$("p-name").value.trim(),rules:cloneRules(factorEdit),...strategyInterest.params(),...strategyBackfill.params()};
   if(state.sizing){
     delete p.rules.sizing;
     if(!modulesOn()){

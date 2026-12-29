@@ -39,9 +39,9 @@ const QuantSummary=(()=>{
   const {fresh,checking,error,refresh}=QuantVerification;
   const {icon,venue}=QuantVisual;
   const platform=QuantDesk.platform;
-  const running=t=>["running","starting"].includes(t.state);
+  const running=t=>t.state==="running";
   const alert=t=>["reconcile","failed"].includes(t.state);
-  const priority=t=>alert(t)?0:running(t)?1:t.state==="stopped"?2:3;
+  const priority=t=>alert(t)?0:running(t)||t.state==="starting"?1:t.state==="stopped"?2:3;
   const menu=$("account-menu"),header=$("account-heading-button"),box=$("gate-summary");
   const sync=$("gate-refresh"),manage=$("gate-manage");
   let group="all",stamp="",filter="";
@@ -88,7 +88,7 @@ const QuantSummary=(()=>{
     row.dataset.state=t.state;row.dataset.task=t.id;
     const left=el("span",null,"wallet-strategy"),right=el("span",null,"wallet-task-info");
     left.append(el("strong",title),el("small",t.symbol+(t.remote?" · 策略账本":"")));
-    right.append(el("span",runLabel(t),"task-status"),t.state==="reconcile"?el("span","待核对持仓","wallet-side"):t.state==="failed"&&!v?el("span","查看原因","wallet-side"):position(v));
+    right.append(el("span",runLabel(t),"task-status"),t.state==="reconcile"?el("span","待核对持仓","wallet-side"):t.state==="starting"?el("span","启动中","wallet-side"):t.state==="failed"&&!v?el("span","查看原因","wallet-side"):position(v));
     row.append(left,right,icon("chevron"));row.title=t.error||title+" · 查看执行流水";
     const remove=QuantAccounts.removeButton(t,m,cb,"wallet-task-remove");
     if(!remove)return row;
@@ -182,7 +182,7 @@ const QuantSummary=(()=>{
     const views=new Map(m.views.filter(row=>row.account?.startsWith("desk-")).map(row=>[row.account.slice(5),row]));
     if(m.activity?.view&&m.task)views.set(m.task.id,m.activity.view);
     const next=JSON.stringify([key,m.disabled,m.busy,state.readOnly,m.accounts,api.map(a=>[fresh(a),checking(a),error(a)]),
-      m.tasks.map(t=>[t.id,t.generation,t.state,t.error,taskRecord(m,t)?.name,views.get(t.id)])]);
+      m.tasks.map(t=>[t.id,t.generation,t.state,t.feed_state,t.error,taskRecord(m,t)?.name,views.get(t.id)])]);
     if(stamp===next)return;
     stamp=next;
     menu.replaceChildren(button("全部账户 · 汇总",()=>totals("all")));

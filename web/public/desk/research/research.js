@@ -64,11 +64,11 @@ function summaryActions(job){
   box.insertBefore(actions,box.querySelector(".result-metrics"));
 }
 function renderJob(job){
-  const entering=state.job?.id!==job.id;
+  if(!active(job))ResearchProgress.clear(job.status!=="done");
   state.job=job;$("status").textContent=job.reused_report?"历史报告 · "+stamp(job.completed_at):titles[job.status]||job.status;
   $("fresh").hidden=!(job.reused_report);
   $("report-tabs").hidden=$("report-orders").hidden=true;
-  state.toolbar?.render(job,entering);
+  state.toolbar?.render(job);
   if(job.status==="done"&&job.result){
     renderResult(job);
     if(job.summary_only)summaryActions(job);
@@ -97,7 +97,7 @@ function renderJob(job){
     }
   }
   else if(active(job)){
-    $("result").replaceChildren(ResearchProgress.render(job));
+    if(!ResearchProgress.sync(job))$("result").replaceChildren(ResearchProgress.render(job));
   }else{
     $("result").replaceChildren(node("p",displayNote(job.error||titles[job.status]||"报告暂不可用。"),"form-note"));
     if(calibrated(job.profile))$("result").prepend(node("h3",job.profile.name+" · "+job.symbol));
@@ -203,7 +203,7 @@ async function poll(id,selection){
     }
   }catch(error){
     if(selection!==state.selection)return;
-    if([400,401,403,404].includes(error.status)){$("status").textContent="无法读取";$("result").textContent=error.message;return;}
+    if([400,401,403,404].includes(error.status)){ResearchProgress.clear();$("status").textContent="无法读取";$("result").textContent=error.message;return;}
     $("status").textContent="读取报告失败 · "+error.message+"，正在重试";
   }
   if(selection===state.selection)state.timer=setTimeout(()=>poll(id,selection),document.hidden?5000:1000);
@@ -364,7 +364,7 @@ function start(){
   window.ResearchLayout?.init();
   if(window.GateIntraday){
     state.orders=researchOrders.create(window.GateIntraday,$,node,()=>{
-      if(!state.job?.result)return;
+      if(!state.job?.result&&!ResearchProgress.showing())return;
       setTester(true,true);state.toolbar?.closeMenu();showReport("orders");
     },()=>{
       window.ResearchLayout?.reveal("chart");

@@ -218,7 +218,6 @@ impl Replay<'_> {
         &mut self,
         mut changes: VecDeque<Edge>,
         progress: &mut impl FnMut(u64) -> Result<()>,
-        observe: &mut crate::backtest::Observe<'_>,
     ) -> Result<()> {
         let start = self.account.primary.start;
         let mut now = start as f64;
@@ -229,23 +228,9 @@ impl Replay<'_> {
         let mut opening_limit = None;
         while now < self.until {
             let next = changes.front().map_or(self.until, Edge::visible);
-            if self
-                .account
-                .legs()
-                .all(|f| f.active.is_none() && f.pending.is_none())
-            {
-                // Flat intervals have no orders, funding or risk. Retain the
-                // closes needed by a subsequent pullback and expire no orders.
-                let from = next
-                    - f64::from(self.d.cfg.allocation.lookback_secs)
-                    - 2. * self.tape.step as f64;
-                if from > now + 1800. && !self.runtime.evaluation.intrabar() {
-                    bars = self.tape.bars.lower(from)?;
-                    marks = self.tape.marks.lower(from)?;
-                    rates = self.tape.funding.through(from);
-                    now = from;
-                }
-            }
+            // Every close advances the same sampling clock, including
+            // flat/no-trade intervals. Only individual prints may be
+            // skipped when no order or intrabar rule can consume them.
             let bar = if bars < self.tape.bars.len {
                 self.tape.bars.row(bars)?[0]
             } else {
@@ -318,8 +303,11 @@ impl Replay<'_> {
             while changes.front().is_some_and(|e| e.visible() == at) {
                 edges.push(changes.pop_front().unwrap());
             }
+            let mut closed = None;
             if bar == at {
-                let [t, c, first, open, ..] = self.tape.bars.row(bars)?;
+                let row = self.tape.bars.row(bars)?;
+                let [t, c, first, open, ..] = row;
+                closed = Some(row);
                 bars += 1;
                 let steps = if first == t {
                     self.account
@@ -376,7 +364,7 @@ impl Replay<'_> {
                     self.record(steps)?;
                 }
             }
-            // A close-only clock may have skipped the tape while flat. If
+            // Close evaluation may not need every individual print. If
             // this event created the first order, a print with its timestamp
             // can be the observation that triggered it, never its own fill.
             if print != at && self.account.primary.sequence > sequence {
@@ -398,8 +386,8 @@ impl Replay<'_> {
             }
             self.immediate()?;
             let stats = self.account.stats();
-            if reporting || self.account.primary.sequence > sequence {
-                observe(&self.account.point(&self.d, now), &stats);
+            if let Some(row) = closed {
+                self.journal.close_bar(row);
             }
             if stats.maintenance_calls > 0 {
                 break;
@@ -416,7 +404,7 @@ pub(super) fn run(
     mut tape: Tape,
     rows: Vec<Instruction>,
     mut progress: impl FnMut(u64) -> Result<()>,
-    observe: &mut crate::backtest::Observe<'_>,
+    observe: crate::backtest::Observe,
 ) -> Result<Summary> {
     let start = job.data.trade_from.unwrap();
     let until = job.strategy.calibrated.as_ref().unwrap().until as f64;
@@ -436,7 +424,7 @@ pub(super) fn run(
         d,
         account,
         paper: Paper::default(),
-        journal: Journal::open(report)?,
+        journal: Journal::open(report, observe)?,
         tape,
         runtime: job
             .strategy
@@ -452,14 +440,17 @@ pub(super) fn run(
         print: 0,
         until,
     };
-    s.play(events(rows, start), &mut progress, observe)?;
+    s.play(events(rows, start), &mut progress)?;
     s.account.quote(s.tape.bars.known(until)?[1]);
     let end_mark = s.tape.marks.known(until)?[1];
     let steps = s.account.marked(&s.d, until, end_mark)?;
     s.record(steps)?;
     s.immediate()?;
     let point = s.account.point(&s.d, until);
-    observe(&point, &s.account.stats());
+    let row = s.tape.bars.known(until)?;
+    if row[0] == until {
+        s.journal.close_bar(row);
+    }
     s.journal.totals(&s.account)?;
     s.journal.finish(
         report,

@@ -37,7 +37,7 @@ const HOUR: i64 = 3600;
 pub(crate) struct Cache {
     pool: SqlitePool,
     gate_months: std::path::PathBuf,
-    pub(super) native_prices: bool,
+    pub(super) backfill: crate::market::sources::Backfill,
 }
 
 #[derive(Default, Clone, Serialize, Deserialize)]
@@ -158,6 +158,7 @@ pub(crate) fn coalesce(changes: &mut Vec<Replacement>) {
     changes.sort_unstable_by(|a, b| {
         (
             &a.symbol,
+            &a.target,
             a.spot,
             a.aggregation,
             a.step,
@@ -166,6 +167,7 @@ pub(crate) fn coalesce(changes: &mut Vec<Replacement>) {
         )
             .cmp(&(
                 &b.symbol,
+                &b.target,
                 b.spot,
                 b.aggregation,
                 b.step,
@@ -177,6 +179,7 @@ pub(crate) fn coalesce(changes: &mut Vec<Replacement>) {
         // The same input can warm an indicator and drive the execution clock.
         // Count the union, even if two readers started at different times.
         if prior.to >= next.from
+            && prior.target == next.target
             && prior.spot == next.spot
             && prior.aggregation == next.aggregation
             && prior.symbol == next.symbol
@@ -226,15 +229,33 @@ impl Cache {
         Ok(Self {
             pool: db,
             gate_months: path.with_file_name("gate-months"),
-            native_prices: false,
+            backfill: Default::default(),
         })
     }
 
-    /// The selection belongs to this reader, not to the shared database.
-    /// A signal tied to a contract snapshot must also see that market's prices.
-    pub(in crate::workbench) fn with_native_prices(mut self, required: bool) -> Self {
-        self.native_prices = required;
+    pub(in crate::workbench) fn with_backfill(
+        mut self,
+        backfill: crate::market::sources::Backfill,
+    ) -> Self {
+        self.backfill = backfill;
         self
+    }
+
+    /// A fitted model is derived from exactly the same donors as its input
+    /// candles. Keep the old identity for the automatic policy only.
+    pub(in crate::workbench) fn policy_key(&self, key: &str) -> Result<String> {
+        if self.backfill.automatic() {
+            Ok(key.to_owned())
+        } else {
+            fingerprint(&("gap-policy-v1", key, &self.backfill))
+        }
+    }
+
+    pub(in crate::workbench) fn excluding(
+        &self,
+        omit: &crate::exchange::venue::MarketGroup,
+    ) -> Self {
+        self.clone().with_backfill(self.backfill.excluding(omit))
     }
 
     // Basis strategies need two synchronized hourly spot closes. These are
@@ -459,7 +480,7 @@ impl Cache {
     ) -> Result<Vec<Bar>> {
         let (rows, _) = self
             .range(inst, Series::Spot, from, to, changes, |lo, hi| {
-                super::research::spot_bars(inst, lo, hi)
+                super::research::spot_bars(&self.backfill, inst, lo, hi)
             })
             .await?;
         Ok(rows)
@@ -496,6 +517,35 @@ impl Cache {
             crate::workbench::feeds::cache_key(key)?
         };
         let mut blocks = self.blocks(&key, inst, step, start, end).await?;
+        // Share genuine observations across every policy. Keep custom
+        // substitutions in their own ordered namespace, never the native
+        // cache or another strategy's automatic fallback.
+        let overlay = if !self.backfill.automatic() {
+            for block in blocks.values_mut().filter(|b| !b.origins.is_empty()) {
+                let origins = std::mem::take(&mut block.origins);
+                block
+                    .rows
+                    .retain(|b| !origins.iter().any(|r| r.from < b.ts && b.ts <= r.to));
+            }
+            let selected = self.policy_key(&key)?;
+            if !self.backfill.candidates(&inst.exchange, step).is_empty() {
+                for (at, b) in self.blocks(&selected, inst, step, start, end).await? {
+                    if b.origins
+                        .iter()
+                        .all(|r| self.backfill.allows(&inst.exchange, step, &r.exchange))
+                        && b.rows.iter().all(|row| b.substituted(row.ts))
+                    {
+                        blocks
+                            .entry(at)
+                            .or_default()
+                            .insert(&b.rows, &b.origins, step);
+                    }
+                }
+            }
+            Some(selected)
+        } else {
+            None
+        };
         let fresh = if inst.exchange == "gate" {
             let spot = matches!(series, Series::Spot);
             let native = published::refresh(
@@ -515,38 +565,53 @@ impl Cache {
         let mut data = Vec::with_capacity(((end - start) / w) as usize);
         let mut cursor = start;
         let mut gaps = vec![];
-        let native = self.native_prices && matches!(series, Series::Futures(_));
+        let offset = changes.len();
         for b in blocks.values() {
             for row in b.rows.iter().filter(|b| b.ts > start && b.ts <= end) {
-                // Ignore a previous research substitution, even in a mixed
-                // block. A genuine observation can replace it on the next save.
-                if native && b.substituted(row.ts) {
-                    continue;
-                }
                 if row.ts > cursor + w {
                     gaps.push((cursor, row.ts - w))
                 }
                 data.push(*row);
                 cursor = row.ts;
             }
-            if !native {
-                changes.extend(b.origins.iter().filter_map(|r| r.clipped(start, end)));
-            }
+            changes.extend(b.origins.iter().filter_map(|r| r.clipped(start, end)));
         }
         if cursor < end {
             gaps.push((cursor, end))
         }
         let reused = (data.len() - fresh) as u64;
         for (lo, hi) in gaps {
-            let (more, origins) = fetch(lo, hi).await?;
+            let (more, mut origins) = fetch(lo, hi).await?;
             ensure!(
-                !native || origins.is_empty(),
-                "指定交易所的行情包含跨所补价"
+                origins
+                    .iter()
+                    .all(|r| self.backfill.allows(&inst.exchange, step, &r.exchange)),
+                "跨所补价来源不符合本次跨平台补齐设置"
             );
             check_range(&more, step, lo, hi)?;
-            self.save(&key, inst, step, &more, &origins).await?;
+            if let Some(ref overlay) = overlay
+                && !origins.is_empty()
+            {
+                origins.sort_unstable_by_key(|r| r.from);
+                let mut ranges = origins.iter().peekable();
+                let (alternatives, native): (Vec<_>, Vec<_>) =
+                    more.iter().copied().partition(|b| {
+                        while ranges.peek().is_some_and(|r| r.to < b.ts) {
+                            ranges.next();
+                        }
+                        ranges.peek().is_some_and(|r| r.from < b.ts)
+                    });
+                self.save(&key, inst, step, &native, &[]).await?;
+                self.save(overlay, inst, step, &alternatives, &origins)
+                    .await?;
+            } else {
+                self.save(&key, inst, step, &more, &origins).await?;
+            }
             changes.extend(origins);
             data.extend(more);
+        }
+        for r in &mut changes[offset..] {
+            r.target = Some(inst.exchange.clone());
         }
         data.sort_unstable_by_key(|b| b.ts);
         check_range(&data, step, start, end)?;
@@ -604,18 +669,91 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn different_priorities_share_only_native_candles() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Store::open(dir.path()).await?;
+        let shared = Cache::workspace(&db, "orders").await?;
+        let inst = Source::Sample.instrument("bitget", "ETH_USDT").await?;
+        let t = crate::workbench::replay::parse("2025-01-01")?;
+        let original: Vec<_> = sample("ETH_USDT", t, t + 180, 60).collect();
+        let mut fit_keys = vec![];
+        assert_eq!(shared.policy_key("fit")?, "fit");
+        for (i, order) in [["binance", "okx"], ["okx", "binance"], ["binance", "okx"]]
+            .into_iter()
+            .enumerate()
+        {
+            let reader =
+                shared
+                    .clone()
+                    .with_backfill(crate::market::sources::Backfill::from_profile(
+                        &serde_json::json!({"backfill_exchanges":order}),
+                    )?);
+            fit_keys.push(reader.policy_key("fit")?);
+            if i == 2 {
+                assert_ne!(fit_keys[0], fit_keys[1]);
+                assert_eq!(fit_keys[0], fit_keys[2]);
+            }
+            let mut changes = vec![];
+            let mut expected = original.clone();
+            expected[1].volume += if i == 1 { 3. } else { 8. };
+            let (bars, hits) = reader
+                .range(
+                    &inst,
+                    Series::Futures(60),
+                    t,
+                    t + 180,
+                    &mut changes,
+                    |lo, hi| {
+                        let mut part = expected.clone();
+                        assert!(i < 2, "same priority must reuse the cached donor");
+                        if i == 1 {
+                            assert_eq!((lo, hi), (t + 60, t + 120));
+                            part = vec![part[1]];
+                        }
+                        let r = Replacement {
+                            target: None,
+                            spot: false,
+                            aggregation: None,
+                            exchange: order[0].into(),
+                            symbol: inst.symbol.clone(),
+                            from: t + 60,
+                            to: t + 120,
+                            step: 60,
+                            rows: 1,
+                        };
+                        async move { Ok((part, vec![r])) }
+                    },
+                )
+                .await?;
+            assert_eq!(hits, [0, 2, 3][i]);
+            assert_eq!(bars, expected);
+            assert_eq!(changes.len(), 1);
+            assert_eq!(changes[0].target.as_deref(), Some("bitget"));
+            assert_eq!(changes[0].exchange, order[0]);
+        }
+        assert!(shared.native(&inst, 60, t, t + 180).await?.is_none());
+        db.app.close().await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn contract_reader_rechecks_only_substituted_closes_and_promotes_native_prices()
     -> Result<()> {
         let dir = tempfile::tempdir()?;
         let db = Store::open(dir.path()).await?;
         let shared = Cache::workspace(&db, "contract").await?;
-        let strict = shared.clone().with_native_prices(true);
+        let strict = shared
+            .clone()
+            .with_backfill(crate::market::sources::Backfill::from_profile(
+                &serde_json::json!({"backfill_exchanges":[]}),
+            )?);
         let inst = Source::Sample.instrument("bitget", "ETH_USDT").await?;
         let t = crate::workbench::replay::parse("2025-01-01")?;
         let original: Vec<_> = sample("ETH_USDT", t, t + 180, 60).collect();
         let mut mixed = original.clone();
         mixed[1].volume += 10.;
         let replacement = Replacement {
+            target: None,
             spot: false,
             aggregation: None,
             symbol: inst.symbol.clone(),
@@ -671,6 +809,7 @@ mod tests {
         let series = Series::Futures(10);
         let original = sample("ETH_USDT", start, end, 10).collect::<Vec<_>>();
         let segment = |from: i64, to: i64, exchange: &str, aggregation: bool| Replacement {
+            target: None,
             spot: false,
             aggregation: aggregation.then_some(match exchange {
                 "okx" => Aggregation::ActiveSeconds,
@@ -733,6 +872,10 @@ mod tests {
                 segment(30, 40, "okx", true),
                 segment(40, 50, "binance", true)
             ]
+            .map(|mut r| {
+                r.target = Some(inst.exchange.clone());
+                r
+            })
         );
         assert!(cache.native(&inst, 10, start, end).await?.is_none());
         assert_eq!(
@@ -751,6 +894,7 @@ mod tests {
     #[test]
     fn overlapping_research_inputs_report_each_substituted_close_once() {
         let piece = |exchange: &str, from, to| Replacement {
+            target: None,
             aggregation: None,
             spot: false,
             exchange: exchange.into(),
@@ -811,6 +955,7 @@ mod tests {
                             })
                             .collect();
                         let change = Replacement {
+                            target: None,
                             aggregation: None,
                             spot,
                             exchange: "binance".into(),
@@ -862,6 +1007,7 @@ mod tests {
         let past = Block {
             rows: all[..3].to_vec(),
             origins: vec![Replacement {
+                target: None,
                 aggregation: Some(Aggregation::ActiveSeconds),
                 spot: false,
                 exchange: "okx".into(),
@@ -932,6 +1078,7 @@ mod tests {
                 Ok((
                     sample("ETH_USDT", lo, hi, 60).collect(),
                     vec![Replacement {
+                        target: None,
                         aggregation: None,
                         spot: false,
                         exchange: "binance".into(),

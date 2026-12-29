@@ -334,6 +334,21 @@ impl Plan {
         let peer = compiled.strategy.cross_market().map(|(symbol, _)| symbol);
         let selected = run.selected()?;
         let candles = selected.candles();
+        let history = crate::market::sources::Backfill::from_profile(&run.profile)?;
+        let alternates = if connected {
+            Vec::new()
+        } else {
+            // Backfill is a history-only channel. It can use configured candle
+            // and contract readers without adding venues to the OI basket.
+            history.candidates(
+                &run.exchange,
+                if run.sample_seconds == 30 {
+                    10
+                } else {
+                    run.sample_seconds
+                },
+            )
+        };
         Self::select(db, config.clone(), connected, |p| match p.kind.channel() {
             Kind::Interest => {
                 compiled.library.uses_open_interest()
@@ -341,7 +356,9 @@ impl Plan {
                     && selected.open_interest.contains(&p.venue)
             }
             _ => {
-                (candles.contains(&p.venue) || p.venue.id() == run.exchange)
+                (candles.contains(&p.venue)
+                    || p.venue.id() == run.exchange
+                    || alternates.contains(&p.venue))
                     && (p.matches(&run.symbol) || peer.is_some_and(|s| p.matches(s)))
             }
         })

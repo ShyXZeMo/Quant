@@ -6,6 +6,13 @@
 }
 .qx-market-group{grid-column:1/-1;min-width:0;padding:9px 11px;border:1px solid var(--border);border-radius:8px;background:var(--inner);font-size:12px}
 .qx-market-group[hidden]{display:none}
+#strategy-backfill ol{padding:0;margin:0 0 10px;list-style:none}
+#strategy-backfill li{display:flex;align-items:center;gap:8px;padding:4px 0;border-top:1px solid var(--border);color:var(--ink)}
+#strategy-backfill li strong{font-size:13px;flex:1;min-width:0}
+#strategy-backfill li span{font-variant-numeric:tabular-nums;font-size:12px;color:var(--muted);min-width:18px;text-align:center}
+#strategy-backfill li button{padding:0;min-width:36px;min-height:32px;border:1px solid var(--border);border-radius:6px;background:var(--panel);color:var(--ink)}
+#strategy-backfill li button:disabled{opacity:.4}
+#strategy-backfill li button:enabled:hover{color:var(--lime);border-color:currentColor}
 .qx-market-group>summary{cursor:pointer;color:var(--ink);line-height:1.6;overflow-wrap:anywhere}
 .qx-market-group>div{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:11px 0;padding-top:9px;border-top:1px solid var(--border)}
 .qx-market-group>div[hidden]{display:none}

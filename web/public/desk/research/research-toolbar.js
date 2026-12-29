@@ -130,17 +130,7 @@ window.ResearchToolbar=(()=>{
       }
       return false;
     }
-    function previewWindow(job){
-      const engine=window.GateIntraday,chart=state.orders?.current?.();
-      if(!ready()||!engine?.setPeriod||chart?.status==="closed"||job.atr_study||job.signal_replay)return;
-      const start=utcSeconds(job.start),end=utcSeconds(job.end),symbol=job.symbol;
-      if(!symbol||!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start>=end)return;
-      const exchange=job.exchange||researchExchange();
-      if(showLatest(symbol,exchange))return;
-      engine.setPeriod({symbol,start,end,exchange});
-      engine.open({symbol,exchange,ts:end-1,until:end,interval:chart?.interval||"5m",startPeriod:true,browse:true});
-    }
-    function render(job,entering=false){
+    function render(job){
       if(restoreJob===job.id&&job.profile&&!job.atr_study&&!job.signal_replay){
         restoreJob=null;
         const saved=state.profiles.find(p=>p.id===job.profile.id);
@@ -160,7 +150,6 @@ window.ResearchToolbar=(()=>{
       }
       summary(job);
       const running=active(job);
-      if(entering&&running&&!job.follow_id)previewWindow(job);
       status(running?jobPhase(job):job.status!=="done"?titles[job.status]||"未完成":job.reused_report?"已匹配":"已完成",
         running?"busy":job.status!=="done"?"warn":"ready",job.progress||job.error);
       if(job.reused_report){

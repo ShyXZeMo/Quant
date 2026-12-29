@@ -136,6 +136,7 @@ async fn gate_december_official_month() -> Result<()> {
         .unwrap();
     let t = native.ts;
     let replacement = crate::market::archive::Replacement {
+        target: None,
         exchange: "okx".into(),
         symbol: inst.symbol.clone(),
         step: 10,

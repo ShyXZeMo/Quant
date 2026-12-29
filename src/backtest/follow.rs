@@ -144,7 +144,7 @@ impl Head {
         let mut n = seed.samples;
         let mut last = seed.end;
         let stage = Staging::new(output)?;
-        let mut details = Details::new(stage.path(), Some(seed_dir), true)?;
+        let mut details = Details::new(stage.path(), Some(seed_dir), true, None)?;
         for part in parts {
             let part = part?;
             ensure!(part.steps.len() == part.bars.len(), "续算明细缺失");

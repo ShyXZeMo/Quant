@@ -285,7 +285,7 @@ pub(super) async fn submit(ctx: &Context<'_>, q: Batch) -> Result<Value> {
         .reserve_group(ctx.access(), &runs, true, purpose)
         .await?;
     let jobs:Vec<_>=result.into_iter().zip(&runs).enumerate().map(|(index,((id,created),run))|
-        json!({"index":index,"job_id":id,"strategy_id":run.profile["id"],"symbol":run.symbol,"exchange":run.exchange,"source":run.source,"signal_source":run.signal_source,"data_sources":run.data_sources,"resolved_sources":run.source_summary(),"aggregate_exchanges":run.aggregate_exchanges,"trade_archive":run.trade_archive(),"sample_seconds":run.sample_seconds,"playback":run.playback,"created":created})).collect();
+        json!({"index":index,"job_id":id,"strategy_id":run.profile["id"],"symbol":run.symbol,"exchange":run.exchange,"source":run.source,"signal_source":run.signal_source,"backfill_exchanges":run.profile.get("backfill_exchanges"),"data_sources":run.data_sources,"resolved_sources":run.source_summary(),"aggregate_exchanges":run.aggregate_exchanges,"trade_archive":run.trade_archive(),"sample_seconds":run.sample_seconds,"playback":run.playback,"created":created})).collect();
     Ok(
         json!({"revision":c.revision,"source":runs[0].source,"exchange":runs[0].exchange,"start":runs[0].start,"end":runs[0].end,"timezone":"UTC",
         "sample_seconds":runs[0].sample_seconds,"requested_seconds":step,"follow":q.follow,"jobs":jobs,"next":"backtest_results"}),
