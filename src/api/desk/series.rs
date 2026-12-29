@@ -19,6 +19,8 @@ pub(super) struct Input {
     indicator_library: Vec<Indicator>,
     interval: String,
     exchange: Option<String>,
+    #[serde(default)]
+    aggregate_exchanges: crate::exchange::venue::MarketGroup,
     symbol: Option<String>,
     #[serde(default)]
     prime: bool,
@@ -35,13 +37,19 @@ pub(super) async fn calculate(
     headers: HeaderMap,
     Json(mut input): Json<Input>,
 ) -> Api<Json<Value>> {
-    let lib = Library::compile(&input.indicator_library)?;
-    if lib.uses_open_interest() && !input.bars.is_empty() && input.open_interest.is_empty() {
-        let tape = super::market::source(&db, &a, &headers)?;
-        input.load_interest(&tape, &lib).await?;
+    if !input.open_interest.is_empty() && !input.aggregate_exchanges.is_empty() {
+        return Err(anyhow::anyhow!("已传入持仓量快照，不能同时请求交易所聚合").into());
     }
+    let lib = Library::compile(&input.indicator_library)?;
+    let public_until =
+        if lib.uses_open_interest() && !input.bars.is_empty() && input.open_interest.is_empty() {
+            let tape = super::market::source(&db, &a, &headers)?;
+            Some(input.load_interest(&tape, &lib).await?)
+        } else {
+            None
+        };
     Ok(Json(
-        tokio::task::spawn_blocking(move || compute(input, lib))
+        tokio::task::spawn_blocking(move || compute(input, lib, public_until))
             .await
             .map_err(anyhow::Error::from)??,
     ))
@@ -52,12 +60,11 @@ impl Input {
         &mut self,
         source: &crate::workbench::tape::Source,
         lib: &Library,
-    ) -> Result<()> {
+    ) -> Result<i64> {
         let step = interval(&self.interval)?;
-        let exchange = self.exchange.as_deref().unwrap_or_default();
+        let exchange = source.venue(self.exchange.as_deref())?;
         interest::supported(
             matches!(source, crate::workbench::tape::Source::Public),
-            exchange,
             lib,
         )?;
         let symbol = self.symbol.as_deref().unwrap_or_default();
@@ -77,7 +84,7 @@ impl Input {
                 && end - start <= 370 * 86400,
             "持仓量图表范围无效，单次最多 370 天"
         );
-        let inst = source.instrument(exchange, symbol).await?;
+        let inst = source.instrument(&exchange, symbol).await?;
         let history = lib.warmup() + lib.quota_history_secs().div_ceil(step as usize);
         let needed = history.saturating_sub(self.offset);
         let from = if self.prime && needed > 0 && matches!(step, 300 | 900 | 1800 | 3600) {
@@ -89,7 +96,16 @@ impl Input {
             from >= 0 && (start - from) / i64::from(step) + self.bars.len() as i64 <= 8192,
             "图表预热超过 8192 根，请缩短周期窗口或在回测中查看"
         );
-        self.open_interest = interest::collect(source, &inst, lib, from, end, None).await?;
+        self.open_interest = interest::collect(
+            source,
+            &inst,
+            lib,
+            &self.aggregate_exchanges,
+            from,
+            end,
+            None,
+        )
+        .await?;
         if from < start {
             let history = source.bars(&inst, step, step, from, start).await?;
             self.offset += history.len();
@@ -107,17 +123,22 @@ impl Input {
                 }),
             );
         }
-        Ok(())
+        Ok(end)
     }
 }
 
-fn compute(input: Input, lib: Library) -> Result<Value> {
+fn compute(input: Input, lib: Library, public_until: Option<i64>) -> Result<Value> {
     let step = interval(&input.interval)?;
     ensure!(
         input.bars.len() <= 8192 && input.offset <= input.bars.len(),
         "图表范围超出限制"
     );
     OpenInterest::validate(&input.open_interest)?;
+    let mut coverage = interest::Coverage::default();
+    coverage.observe(&input.open_interest);
+    if let Some(end) = public_until {
+        coverage = coverage.through(end);
+    }
     let slots = input
         .indicator_library
         .iter()
@@ -164,6 +185,6 @@ fn compute(input: Input, lib: Library) -> Result<Value> {
         .zip(cols)
         .collect();
     Ok(
-        json!({"timestamps":times,"series":series,"warmup":lib.warmup()+lib.quota_history_secs().div_ceil(step as usize),"open_interest_delays":lib.interest_delays().collect::<Vec<_>>()}),
+        json!({"timestamps":times,"series":series,"warmup":lib.warmup()+lib.quota_history_secs().div_ceil(step as usize),"open_interest_delays":lib.interest_delays().collect::<Vec<_>>(),"open_interest_coverage":coverage}),
     )
 }

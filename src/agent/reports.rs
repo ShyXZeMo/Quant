@@ -78,6 +78,7 @@ pub(super) async fn results(ctx: &Context<'_>, q: Results) -> Result<Value> {
             run.exchange.clone(),
             run.symbol.clone(),
             run.source.clone(),
+            run.aggregate_exchanges.clone(),
             run.signal_source
                 .and_then(crate::workbench::replay::SignalSource::venue),
             run.from,
@@ -96,7 +97,7 @@ pub(super) async fn results(ctx: &Context<'_>, q: Results) -> Result<Value> {
         });
         items.push(json!({"job_id":row.id,"strategy_id":run.profile["id"],"revision":run.revision,
             "source":run.source,"exchange":run.exchange,"symbol":run.symbol,"start":run.start,
-            "end":run.end,"sample_seconds":run.sample_seconds,"signal_source":run.signal_source,"runtime":run.runtime,
+            "end":run.end,"sample_seconds":run.sample_seconds,"signal_source":run.signal_source,"aggregate_exchanges":run.aggregate_exchanges,"runtime":run.runtime,
             "trade_archive":run.trade_archive(),"playback":run.playback,"status":row.status,"created":row.created,
             "phase":row.phase,"cached_bars":row.reused,"fetched_bars":row.fetched,
             "done":row.done,"total":row.total,"error":row.error,"metrics":metrics}));
@@ -161,7 +162,7 @@ pub(super) async fn detail(ctx: &Context<'_>, q: Detail) -> Result<Value> {
     if matches!(q.section, Section::Profile) {
         return Ok(
             json!({"profile":run.profile,"revision":run.revision,"settings":run.research_settings,
-            "sample_seconds":run.sample_seconds,"signal_source":run.signal_source,
+            "sample_seconds":run.sample_seconds,"signal_source":run.signal_source,"aggregate_exchanges":run.aggregate_exchanges,
             "runtime":run.runtime,"trade_archive":run.trade_archive(),"playback":run.playback,
             "source":run.source,"exchange":run.exchange,"symbol":run.symbol,"start":run.start,"end":run.end}),
         );

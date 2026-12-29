@@ -506,6 +506,7 @@ mod tests {
         };
         for id in ["A3-1", "D2-1"] {
             let run = Research {
+                aggregate_exchanges: Default::default(),
                 profile: library.find(id).unwrap().clone(),
                 revision: Some(library.revision),
                 exchange: "gate".into(),

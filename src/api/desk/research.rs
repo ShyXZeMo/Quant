@@ -67,7 +67,7 @@ fn view(row: JobRow, meta: &Research) -> Value {
         "started_at":row.started,"completed_bars":row.done,"total_bars":row.total,"market":row.market,"progress":progress,"error":row.error,"cancellable":active,"external":false,
         "exchange":meta.exchange,"start":meta.start,"end":meta.end,"symbol":meta.symbol,"profile":meta.profile,"source":meta.source,
         "public_history":meta.uses_public_history() || meta.binance_daily(),
-        "sample_seconds":meta.sample_seconds,"trade_archive":meta.trade_archive(),"signal_source":meta.signal_source,"runtime":meta.runtime,"playback":meta.playback,"research_settings":meta.research_settings,"rolling_snapshot":meta.rolling_snapshot,
+        "sample_seconds":meta.sample_seconds,"trade_archive":meta.trade_archive(),"signal_source":meta.signal_source,"aggregate_exchanges":meta.aggregate_exchanges,"runtime":meta.runtime,"playback":meta.playback,"research_settings":meta.research_settings,"rolling_snapshot":meta.rolling_snapshot,
         "result":row.summary.as_ref().map(report::basic)})
 }
 
@@ -240,7 +240,7 @@ pub(super) async fn range(
     input.all_history = true;
     let run = Research::resolve(&db, &a, &tape, input, now()).await?;
     Ok(Json(
-        json!({"start":run.start,"end":run.end,"source":run.source,"exchange":run.exchange,"symbol":run.symbol,"sample_seconds":run.sample_seconds,"trade_archive":run.trade_archive(),"signal_source":run.signal_source,"runtime":run.runtime,"playback":run.playback}),
+        json!({"start":run.start,"end":run.end,"source":run.source,"exchange":run.exchange,"symbol":run.symbol,"sample_seconds":run.sample_seconds,"trade_archive":run.trade_archive(),"signal_source":run.signal_source,"aggregate_exchanges":run.aggregate_exchanges,"runtime":run.runtime,"playback":run.playback}),
     ))
 }
 

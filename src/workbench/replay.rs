@@ -4,6 +4,7 @@ use super::{catalog::Catalog, quotes, tape::Source};
 use crate::{
     config::{JOB_FORMAT, Job},
     domain::{Bar, fingerprint},
+    exchange::venue::{MarketGroup, Venue},
     jobs::{Preparation, RunRecord},
     market::Dataset,
     storage::Store,
@@ -41,6 +42,7 @@ pub struct Request {
     pub trade_archive: Option<String>,
     pub exchange: Option<String>,
     pub signal_source: Option<SignalSource>,
+    pub aggregate_exchanges: MarketGroup,
     pub symbol: String,
     pub start: String,
     pub end: String,
@@ -96,6 +98,10 @@ impl SignalSource {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Research {
+    /// Optional public market group, independent of the saved rules and
+    /// never used for order routing or for replacing a missing price.
+    #[serde(default, skip_serializing_if = "MarketGroup::is_empty")]
+    pub aggregate_exchanges: MarketGroup,
     /// Bound by the server, never supplied in a launch request. A live model
     /// graph cannot silently follow a replaced dataset after review.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -235,6 +241,28 @@ impl Research {
             SignalSource::Binance => "binance",
         }
     }
+    /// Resolve only after the account has been selected. An explicitly
+    /// pinned signal can be different from the account's execution venue.
+    pub(crate) fn bind_exchange(&mut self, exchange: String) -> Result<()> {
+        self.exchange = exchange;
+        if !self.aggregate_exchanges.is_empty() {
+            let primary = self.signal_exchange().parse::<Venue>()?;
+            self.aggregate_exchanges.remove(&primary);
+        }
+        Ok(())
+    }
+    pub(crate) fn market_label(&self) -> String {
+        let primary = self.signal_exchange();
+        std::iter::once(primary)
+            .chain(
+                self.aggregate_exchanges
+                    .iter()
+                    .map(|v| v.id())
+                    .filter(|&s| s != primary),
+            )
+            .collect::<Vec<_>>()
+            .join(" + ")
+    }
     pub(crate) fn execution_clock(
         &self,
         strategy: &crate::strategy::Strategy,
@@ -267,6 +295,14 @@ impl Research {
         now: i64,
     ) -> Result<Self> {
         let until = parse(&request.end)?;
+        ensure!(
+            request.aggregate_exchanges.is_empty()
+                || ((matches!(source, Source::Public) || request.signal_source.is_some())
+                    && !request.require_daily
+                    && request.trade_archive.is_none()
+                    && !request.workspace_snapshot),
+            "行情聚合需要公开行情，不能混用示例、日档或本地快照"
+        );
         if let Some(mode) = request.signal_source {
             ensure!(
                 !matches!(mode, SignalSource::Account | SignalSource::Strategy),
@@ -300,6 +336,12 @@ impl Research {
             serde_json::to_vec(&profile)?.len() <= 262144,
             "策略草稿过大"
         );
+        ensure!(
+            request.aggregate_exchanges.is_empty()
+                || (!super::calibration::selected(&profile)
+                    && !super::calibrated::selected(&profile)),
+            "已绑定信号模型的策略不能更改聚合行情"
+        );
         if request.workspace_snapshot {
             ensure!(
                 super::calibration::selected(&profile)
@@ -328,6 +370,7 @@ impl Research {
                 parse(&request.start)?
             };
             let mut run = Self {
+                aggregate_exchanges: Default::default(),
                 exchange: request
                     .signal_source
                     .and_then(SignalSource::venue)
@@ -381,6 +424,7 @@ impl Research {
                 parse(&request.start)?
             };
             let mut run = Self {
+                aggregate_exchanges: Default::default(),
                 exchange: request
                     .exchange
                     .unwrap_or_else(|| cfg.context.venue.clone()),
@@ -439,7 +483,13 @@ impl Research {
         };
         let mut settings = request.research_settings.unwrap_or_default();
         settings.initial_usdt.get_or_insert(HISTORY_CAPITAL);
+        if !request.aggregate_exchanges.is_empty() {
+            request
+                .aggregate_exchanges
+                .remove(&exchange.parse::<Venue>()?);
+        }
         let mut run = Self {
+            aggregate_exchanges: request.aggregate_exchanges,
             exchange,
             profile,
             revision: request.revision,
@@ -512,6 +562,24 @@ impl Research {
                     first = first.max(t);
                 }
             }
+            if discover && let Some(delay) = plan.library.interest_delays().max() {
+                let (limiting, at) =
+                    super::interest::earliest(venue, &self.aggregate_exchanges, &self.symbol, now)
+                        .await?;
+                // first() rounds the warm-up start down to the strategy
+                // period. The reader then asks for the next 5m close minus
+                // the longest lag. Invert both clocks for calendar discovery.
+                let period = i64::from(plan.strategy.period_secs);
+                let seed = ceil(at + i64::from(delay) - super::interest::STEP, period);
+                first = first.max(seed + Self::warmup_seconds(plan));
+                ensure!(
+                    first < last,
+                    "{} 持仓量可用起点为 {}，历史不足以覆盖策略预热期（{} 根主周期）。请调整行情来源或使用离线快照",
+                    limiting.id(),
+                    readable(at),
+                    plan.warmup_secs.div_ceil(period as usize)
+                );
+            }
             // Linked series consume closed five-minute candles, without
             // introducing prices from before either contract was available.
             if plan.strategy.cross_market().is_some() {
@@ -583,6 +651,21 @@ impl Research {
         } else {
             fingerprint(&base)
         }?;
+        // Previous ordinary public reports could mix replacement candles
+        // with a single venue's contract statistics. Keep them viewable but
+        // never reuse them as a native-price run.
+        let key = if self.source == "public"
+            && self.profile.get("rules").is_some()
+            && self
+                .compile()
+                .is_ok_and(|(p, _)| p.library.uses_open_interest())
+        {
+            fingerprint(&(key, "contract-prices-v1", &self.aggregate_exchanges))?
+        } else if self.aggregate_exchanges.is_empty() {
+            key
+        } else {
+            fingerprint(&(key, "aggregate_exchanges", &self.aggregate_exchanges))?
+        };
         // Rotate only public inputs. Explicit local snapshots and historical
         // reports remain usable with their original provenance.
         if self.uses_public_history() {
@@ -610,7 +693,9 @@ impl Research {
             return Ok((plan, cfg.costs.simulation));
         }
         ensure!(self.signal_version.is_none(), "实时信号与策略不匹配");
-        self.compile()
+        let compiled = self.compile()?;
+        super::interest::supported(self.source == "public", &compiled.0.library)?;
+        Ok(compiled)
     }
 
     pub(crate) fn exchange_block(&self, s: &crate::strategy::Strategy) -> Option<&'static str> {
@@ -632,9 +717,14 @@ impl Research {
         Ok((plan, simulation))
     }
 
+    fn warmup_seconds(plan: &Plan) -> i64 {
+        let period = i64::from(plan.strategy.period_secs);
+        (plan.warmup_secs as i64).max(period) + period
+    }
+
     pub(crate) fn first(&self, source: &Source, plan: &Plan) -> Result<i64> {
         let period = i64::from(plan.strategy.period_secs);
-        let warm = (plan.warmup_secs as i64).max(period) + period;
+        let warm = Self::warmup_seconds(plan);
         let (earliest, end) = source.range(self.until);
         ensure!(
             self.from >= earliest && self.until <= end,
@@ -647,14 +737,71 @@ impl Research {
         Ok(first)
     }
 
-    pub(crate) async fn warmup(
+    /// Build one signal-market snapshot for charts, history and activation.
+    /// Only research may use the candle cache and record replacements.
+    /// Quantity and linked clocks start before the compressed warm-up.
+    pub(crate) async fn seed_data(
         &self,
         source: &Source,
         plan: &Plan,
         inst: &crate::domain::Instrument,
-    ) -> Result<(i64, Vec<Bar>)> {
-        let first = self.first(source, plan)?;
-        self.warmup_from(source, plan, inst, first, None).await
+        cache: Option<&super::history::cache::Cache>,
+    ) -> Result<(i64, Dataset)> {
+        let start = if cache.is_some() {
+            self.research_first(source, plan).await?
+        } else {
+            self.first(source, plan)?
+        };
+        let open_interest = super::interest::collect(
+            source,
+            inst,
+            &plan.library,
+            &self.aggregate_exchanges,
+            start,
+            self.until,
+            cache,
+        )
+        .await?;
+        let mut replacements = vec![];
+        let (first, warmup_5m) = self
+            .warmup_from(
+                source,
+                plan,
+                inst,
+                start,
+                cache.map(|c| (c, &mut replacements)),
+            )
+            .await?;
+        let cross = super::cross::collect_research(
+            source,
+            inst,
+            &plan.strategy,
+            start,
+            self.until,
+            cache.map(|c| (c, &mut replacements)),
+        )
+        .await?;
+        Ok((
+            first,
+            Dataset {
+                aggregate_exchanges: self.aggregate_exchanges.clone(),
+                open_interest,
+                ordered: None,
+                replacements,
+                cross,
+                version: format!(
+                    "{} / {}s / {}",
+                    inst.exchange, self.sample_seconds, self.until
+                ),
+                interval_secs: self.sample_seconds,
+                bars: vec![],
+                events: vec![],
+                references: Default::default(),
+                archive: None,
+                trade_from: Some(self.from),
+                warmup_5m,
+            },
+        ))
     }
     async fn warmup_from(
         &self,
@@ -741,11 +888,7 @@ impl Research {
         progress: &Preparation,
     ) -> Result<Job> {
         let (plan, simulation) = self.compile()?;
-        super::interest::supported(
-            matches!(source, Source::Public),
-            &self.exchange,
-            &plan.library,
-        )?;
+        super::interest::supported(matches!(source, Source::Public), &plan.library)?;
         if let Some(tape) = plan
             .strategy
             .events
@@ -778,36 +921,20 @@ impl Research {
         }
         progress.phase("loading");
         let inst = source.instrument(&self.exchange, &self.symbol).await?;
-        let start = self.research_first(&source, &plan).await?;
         let cache = if matches!(source, Source::Public) {
-            Some(super::history::cache::Cache::open(db, a).await?)
+            Some(
+                super::history::cache::Cache::open(db, a)
+                    .await?
+                    .with_native_prices(plan.library.uses_open_interest()),
+            )
         } else {
             None
         };
-        let mut replacements = Vec::new();
-        let (first, warmup_5m) = self
-            .warmup_from(
-                &source,
-                &plan,
-                &inst,
-                start,
-                cache.as_ref().map(|c| (c, &mut replacements)),
-            )
+        let (first, mut data) = self
+            .seed_data(&source, &plan, &inst, cache.as_ref())
             .await?;
         let step = self.sample_seconds;
         let until = self.until;
-        let cross = super::cross::collect_research(
-            &source,
-            &inst,
-            &plan.strategy,
-            start,
-            until,
-            cache.as_ref().map(|c| (c, &mut replacements)),
-        )
-        .await?;
-        let open_interest =
-            super::interest::collect(&source, &inst, &plan.library, start, until, cache.as_ref())
-                .await?;
         if first < self.from {
             let total = ((until - first) / i64::from(step)) as u64;
             progress.activity("读取 K 线（含预热）", 0, total);
@@ -823,22 +950,10 @@ impl Research {
             meta.from == first + i64::from(step) && meta.to == until,
             "归档没有覆盖整个回测区间"
         );
-        replacements.extend(meta.replacements);
-        super::history::cache::coalesce(&mut replacements);
-        let data = Dataset {
-            open_interest,
-            ordered: None,
-            replacements,
-            cross,
-            version: format!("{} / {}s / {}", inst.exchange, step, &meta.id[..12]),
-            interval_secs: step,
-            bars: vec![],
-            events: vec![],
-            references: Default::default(),
-            archive: Some(meta.id),
-            trade_from: Some(self.from),
-            warmup_5m,
-        };
+        data.replacements.extend(meta.replacements);
+        super::history::cache::coalesce(&mut data.replacements);
+        data.version = format!("{} / {}s / {}", inst.exchange, step, &meta.id[..12]);
+        data.archive = Some(meta.id);
         Ok(Job {
             format: JOB_FORMAT.to_owned(),
             instrument: inst,
@@ -913,15 +1028,20 @@ impl Research {
             let Ok((p, _)) = prior.compile() else {
                 continue;
             };
-            if prior.input_shape(source, &p)? != shape {
+            if prior.aggregate_exchanges != self.aggregate_exchanges
+                || prior.input_shape(source, &p)? != shape
+            {
                 continue;
             }
             let old = db.job_snapshot(a, &id).await?;
-            if plan.library.uses_open_interest() == old.data.open_interest.is_empty() {
+            if old.data.aggregate_exchanges != self.aggregate_exchanges
+                || plan.library.uses_open_interest() == old.data.open_interest.is_empty()
+            {
                 continue;
             }
             if matches!(source, Source::Public)
-                && old.data.replacements.iter().any(|r| r.legacy_aggregation())
+                && ((!old.data.open_interest.is_empty() && !old.data.replacements.is_empty())
+                    || old.data.replacements.iter().any(|r| r.legacy_aggregation()))
             {
                 continue;
             }
@@ -977,6 +1097,38 @@ pub(crate) fn check_range(rows: &[Bar], step: u32, start: i64, end: i64) -> Resu
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn canonical_groups_are_isolated_from_unaggregated_public_history() -> Result<()> {
+        let mut run: Research = serde_json::from_value(json!({
+            "exchange":"binance","profile":{},"symbol":"ETH_USDT","start":"","end":"",
+            "from":1766854800,"until":1766941200,"sample_seconds":60,
+            "source":"public","research_settings":{},"rolling_snapshot":false
+        }))?;
+        let plain = run.key()?;
+        assert!(
+            serde_json::to_value(&run)?
+                .get("aggregate_exchanges")
+                .is_none()
+        );
+        run.aggregate_exchanges.insert(Venue::Gate);
+        assert_ne!(run.key()?, plain);
+        let key = run.key()?;
+        run.select_daily_history(1767200400)?;
+        assert!(!run.binance_daily());
+        let copy: Research = serde_json::from_slice(&serde_json::to_vec(&run)?)?;
+        assert_eq!(copy.key()?, key);
+        assert_eq!(copy.market_label(), "binance + gate");
+        run.bind_exchange("gate".into())?;
+        assert!(run.aggregate_exchanges.is_empty());
+        assert_eq!(run.market_label(), "gate");
+        run.signal_source = Some(SignalSource::Binance);
+        run.aggregate_exchanges = [Venue::Gate, Venue::Binance].into_iter().collect();
+        run.bind_exchange("gate".into())?;
+        assert_eq!(run.market_label(), "binance + gate");
+        assert_eq!(run.aggregate_exchanges, MarketGroup::from([Venue::Gate]));
+        Ok(())
+    }
 
     #[test]
     fn rolling_mark_retention_cannot_duplicate_an_identical_gate_request() -> Result<()> {

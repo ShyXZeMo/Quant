@@ -57,7 +57,7 @@ function createIndicatorChartLayers(pricePanel, redraw, requestHistory, bindNavi
   status.className="tc-layer-status";status.setAttribute("role","status");
   host.append(legend,panes);pricePanel.after(host);
   let library=[], libraryKey="", layers=[], warmup=0, requestKey="", controller=null, timer=null;
-  let timestamps=new Map(), values={}, error="", preferenceScope=null, seriesKey=null,sourceBars=[];
+  let timestamps=new Map(), values={}, error="", interestNote="", preferenceScope=null, seriesKey=null,sourceBars=[];
   const transientPreferences=new Map();
   const transientOrders=new Map();
   let drag=null,legendVisible=true,bulkChange=false;
@@ -226,7 +226,7 @@ function createIndicatorChartLayers(pricePanel, redraw, requestHistory, bindNavi
 
   function resetData() {
     clearTimeout(timer);controller?.abort();controller=null;requestKey="";
-    timestamps=new Map();values={};error="";status.textContent="";seriesKey=null;sourceBars=[];
+    timestamps=new Map();values={};error="";interestNote="";status.textContent="";seriesKey=null;sourceBars=[];
     if(dockFields)updateReading(dockFields,"—",null);
     updateDockCursor();
     for(const layer of layers){
@@ -314,13 +314,14 @@ function createIndicatorChartLayers(pricePanel, redraw, requestHistory, bindNavi
     timer=setTimeout(async()=>{
       const current=new AbortController();controller=current;
       try{
-        const reply=await api("/api/indicator-series",{indicator_library:library,interval,symbol,exchange,offset:first-from,
+        const reply=await api("/api/indicator-series",{indicator_library:library,interval,symbol,exchange,offset:first-from,...QuantDesk.groupParams(),
           bars:input.map(b=>[b.ts,b.open,b.high,b.low,b.close,b.volume])},current);
         if(controller!==current||requestKey!==key)return;
         timestamps=new Map(reply.timestamps.map((ts,i)=>[ts,i]));values=reply.series;sourceBars=input;
         const needed=Math.min(4096,Math.max(0,reply.warmup*4));
         const needsHistory=needed>warmup;warmup=needed;
-        status.textContent="";redraw();
+        interestNote=QuantExecution.interestNote(reply.open_interest_coverage);
+        status.textContent=interestNote;redraw();
         if(needsHistory)requestHistory(Math.ceil(warmup/180)+2);
       }catch(err){
         if(controller!==current||requestKey!==key)return;
@@ -409,7 +410,7 @@ function createIndicatorChartLayers(pricePanel, redraw, requestHistory, bindNavi
     }
     if(dockDeck&&selectedX!==null&&!dockReading.hidden)updateDockCursor(priceLeft+selectedX);
     else updateDockCursor();
-    if(!error&&timestamps.size)status.textContent=ready?"":"该根 K 线尚无有效因子值";
+    if(!error&&timestamps.size)status.textContent=interestNote||(ready?"":"该根 K 线尚无有效因子值");
   }
   function draw(ctx,rows,x,y,frame,plot,ratio,grid){
     if(!layers.length)return;

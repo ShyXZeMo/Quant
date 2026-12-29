@@ -92,7 +92,7 @@ impl Cache {
         )
         .bind(&key)
         .bind(day)
-        .fetch_optional(&self.0)
+        .fetch_optional(&self.pool)
         .await?;
         if let Some(bytes) = old
             && let Ok(block) = super::Block::unpack(&bytes, day, DAY, inst, 10)
@@ -118,7 +118,7 @@ impl Cache {
             .bind(&key)
             .bind(day)
             .bind(bytes)
-            .execute(&self.0)
+            .execute(&self.pool)
             .await?;
         Ok(block.rows)
     }
@@ -152,7 +152,7 @@ impl Cache {
         )
         .bind(&key)
         .bind(day)
-        .fetch_optional(&self.0)
+        .fetch_optional(&self.pool)
         .await?;
         if let Some(bytes) = local
             && let Ok(rows) = decode(&name, &bytes, day, step)
@@ -173,7 +173,7 @@ impl Cache {
             .bind(&key)
             .bind(day)
             .bind(&data)
-            .execute(&self.0)
+            .execute(&self.pool)
             .await?;
         Ok((rows, false))
     }

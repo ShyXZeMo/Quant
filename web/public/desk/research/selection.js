@@ -394,7 +394,7 @@ function useMarketAndDates(symbol,start,end,sample,job){
       p?.projection?job.signal_source||"workspace":job.source==="sample"?"sample":
       job.source===QuantDesk.selected()&&QuantDesk.archive()?"archive":job.exchange;
     const prior=job.playback?.runtime||job.runtime;
-    clocks.reset(p,{sample_seconds:job.playback?.requested_seconds??sample,
+    clocks.reset(p,{sample_seconds:job.playback?.requested_seconds??sample,aggregate_exchanges:job.aggregate_exchanges||[],
       runtime:prior||{evaluation:"close",matching:p?.projection?"trades":"bars"}},signal);
     syncArchivePeriod(p);
   }
@@ -466,16 +466,18 @@ function syncArchivePeriod(p){
   const legacy=p?.execution_modules?.calibrated,local=QuantDesk.archive(),sample=QuantDesk.network()==="sample";
   const id=p?.id||"";
   const fixed=!!p?.projection||!!legacy;
+  const publicOnly=QuantExecution.needsInterest(p?.rules);
   const choices=(state.componentSources||[]).filter(a=>a.symbol===(contractFor(p)||$("symbol").value))
     .map(a=>["ticks:"+a.id,QuantDesk.platform(a.venue)+" · "+a.id+" · 逐笔"]);
   const workspaceLabel=publicModel(p)?"原始快照 · ":"工作区 · ";
   const sources=p?.projection?[["workspace",workspaceLabel+QuantDesk.platform(config.venue)],...QuantExecution.venues]:
-    legacy?[["workspace","私有归档"]]:[
+    legacy?[["workspace","私有归档"]]:publicOnly?QuantExecution.venues:[
       ...local?[["archive",QuantDesk.platform(local.instrument.exchange)+" · 归档"]]:sample?[["sample","示例行情"]]:[],
       ...QuantExecution.venues,...choices];
   if(clocks.signal.dataset.profile!==id||!clocks.signal.options.length){
-    const initial=publicModel(p)?config.venue:fixed?"workspace":local?"archive":sample?"sample":state.previousSample?.venue||venue.value||QuantDesk.venue();
-    clocks.reset(p,{sample_seconds:fixed?config.interval:local?.interval_secs||(sample?10:60),
+    const initial=publicModel(p)?config.venue:fixed?"workspace":publicOnly&&(local||sample)?QuantDesk.preferred():
+      local?"archive":sample?"sample":state.previousSample?.venue||venue.value||QuantDesk.venue();
+    clocks.reset(p,{sample_seconds:fixed?config.interval:publicOnly?60:local?.interval_secs||(sample?10:60),
       runtime:{evaluation:"close",matching:fixed?"trades":"bars"}},initial);
     clocks.signal.dataset.profile=id;
   }

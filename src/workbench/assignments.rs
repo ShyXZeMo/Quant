@@ -170,7 +170,7 @@ pub async fn prepare(db: &Store, a: &Access, input: Prepare) -> Result<Vec<Prepa
         let account = Account::find(&mut c, a, &target.account_id).await?;
         selected.add(&account, Some(target.revision))?;
         let mut variant = original.clone();
-        variant.exchange = source.venue(Some(&account.exchange))?;
+        variant.bind_exchange(source.venue(Some(&account.exchange))?)?;
         ensure!(
             account.environment == "paper" || variant.source == "public",
             "交易所 API 账户只能使用公开行情"

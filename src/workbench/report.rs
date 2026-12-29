@@ -240,7 +240,7 @@ pub fn detail(dir: &Path, run: &Research) -> Result<Value> {
 // The optional in-memory browser view is rebuildable from the verified seed
 // and journal. A worker with no viewers never builds or polls a chart.
 pub(super) struct Projection {
-    interest_points: usize,
+    interest: super::interest::Coverage,
     job: Job,
     trades: Executions,
     curve: Vec<(i64, f64)>,
@@ -258,11 +258,12 @@ impl Projection {
         let (curve, stride) = equity(dir, s.start)?;
         let preview: backtest::Preview = read_json(&dir.join("preview.json"))?;
         job.data.cross = Vec::new();
-        let interest_points = job.data.open_interest.len();
+        let mut interest = super::interest::Coverage::default();
+        interest.observe(&job.data.open_interest);
         job.data.open_interest = Vec::new();
         Ok((
             Self {
-                interest_points,
+                interest,
                 job,
                 trades,
                 curve,
@@ -276,6 +277,7 @@ impl Projection {
     }
 
     pub(super) fn append(&mut self, part: crate::backtest::follow::Part) -> Result<()> {
+        self.interest.observe(&part.open_interest);
         let w = i64::from(self.job.data.interval_secs);
         for step in part.steps {
             ensure!(step.point.ts == self.cursor + w, "增量报告的时间不连续");
@@ -307,6 +309,7 @@ impl Projection {
     }
     pub(super) fn render(&self, run: &Research, s: &Summary) -> Result<Value> {
         let job = &self.job;
+        let interest = self.interest.through(run.until);
         let stride = self.stride;
         let truncated = self.trades.truncated;
         let (mut rows, curve) = (self.trades.rows.clone(), &self.curve);
@@ -390,11 +393,23 @@ impl Projection {
         }
         if run.binance_daily() {
             notes.push(format!("币安 USD-M 官方日归档，校验 SHA-256。历史模拟价格步长 {}、数量步长 {}。以本合约收盘价代替标记价，不计历史资金费。",job.instrument.tick_size,job.instrument.lot_size));
-            if self.interest_points > 0 {
-                notes.push(format!("持仓量来自同合约 metrics 日归档，共 {} 个 5 分钟观测值，按归档时间戳计算，未模拟发布延迟。",self.interest_points));
+            if self.interest.points > 0 {
+                notes.push(format!("持仓量来自同合约 metrics 日归档，共 {} 个 5 分钟观测值，按归档时间戳计算，未模拟发布延迟。",self.interest.points));
             }
         }
         if matches!(run.source.as_str(), "sample" | "public") {
+            if self.interest.points > 0 {
+                notes.push(format!("持仓量来自 {}，共 {} 个 5 分钟观测。按单边基础币数量汇总，未模拟历史发布延迟。", run.market_label(), self.interest.points));
+                if let Some(first) = self.interest.first_gap {
+                    notes.push(format!("含预热共缺少 {} 个持仓量观测，首个缺口在 {}。不插值、不使用部分合计，依赖缺失值的连续窗口需重新积累。", self.interest.missing, super::replay::readable(first)));
+                }
+                if let Some(ts) = interest.pending_at {
+                    notes.push(format!(
+                        "采集时尚未取得 {} 的完整持仓量。末点留空，未计入历史缺口。",
+                        super::replay::readable(ts)
+                    ));
+                }
+            }
             notes.push("K 线使用收盘价代替标记价，未计历史资金费。".into());
         }
         if stride > 1 {
@@ -414,6 +429,9 @@ impl Projection {
             }
         }
         let mut out = basic(s);
+        if self.interest.points > 0 {
+            out["open_interest_coverage"] = json!(interest);
+        }
         // A historical amount belongs to that result, not to an exchange
         // account. Resolve the original budget from this report's profile.
         if run.research_settings.initial_usdt.is_some()

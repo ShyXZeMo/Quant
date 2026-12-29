@@ -2,7 +2,54 @@
 
 // Job clocks belong to a launch or report, never to the editable profile.
 const QuantExecution=(()=>{
-  const venues=[["gate","Gate"],["bitget","Bitget"],["okx","OKX"],["binance","Binance"]];
+  const venues=Object.entries(QuantDesk.venues);
+  const interest=/\b(?:OI_AT\s*\(|OPEN_INTEREST\b|OI\b)/i;
+  const needsInterest=rule=>!!rule&&(rule.indicator_library?.some(row=>interest.test(row.expression))||
+    (!rule.indicator_library?.length&&interest.test(rule.qxs||"")));
+  const marketLabel=(venue,extras=[])=>[...new Set([venue,...extras])].map(QuantDesk.platform).join(" + ");
+  const groupNote=row=>row.aggregate_exchanges?.length?" · 持仓量 "+marketLabel(row.exchange,row.aggregate_exchanges):"";
+  function interestNote(coverage){
+    if(!coverage?.points)return "";
+    const parts=[];
+    if(coverage.pending_at)parts.push("最新持仓量待发布");
+    if(coverage.missing)parts.push("含预热缺 "+coverage.missing+" 个持仓量观测");
+    return parts.join(" · ");
+  }
+  function marketGroup(id,host){
+    const box=document.createElement("details"),title=document.createElement("summary");
+    const choices=document.createElement("div"),note=document.createElement("small");
+    box.id=id;box.className="qx-market-group";box.hidden=true;
+    choices.setAttribute("role","group");choices.setAttribute("aria-label","附加交易所");
+    box.append(title,choices,note);host.append(box);
+    let primary="",picked=new Set();
+    const value=()=>box.hidden?[]:venues.map(([v])=>v).filter(v=>v!==primary&&picked.has(v));
+    function draw(venue,enabled,initial){
+      if(initial!==undefined){picked=new Set(initial);box.open=false;}
+      primary=venue;box.hidden=!enabled;
+      if(!enabled)return;
+      picked.delete(primary);
+      for(const b of choices.children){
+        b.disabled=b.value===primary;
+        b.setAttribute("aria-pressed",String(b.disabled||picked.has(b.value)));
+        b.title=b.disabled?"已包含主行情":b.textContent;
+      }
+      const extra=value();
+      title.textContent="持仓量 · "+(extra.length?(primary==="account"?"账户 + "+extra.map(QuantDesk.platform).join(" + "):marketLabel(primary,extra)):"跟随主行情");
+      const limited=extra.includes("bitget")||primary==="bitget"?" Bitget 仅返回最近一小段历史。":
+        extra.includes("okx")||primary==="okx"?" OKX 最多返回 1,440 个观测。":"";
+      note.textContent="主行情始终计入。勾选其他交易所后，按基础币合计单边持仓量，价格和成交不变。"+limited;
+    }
+    for(const [v,name] of venues){
+      const b=document.createElement("button");b.type="button";b.value=v;b.textContent=name;
+      b.onclick=()=>{
+        if(picked.has(v))picked.delete(v);else picked.add(v);
+        draw(primary,true);
+        box.dispatchEvent(new Event("change",{bubbles:true}));
+      };
+      choices.append(b);
+    }
+    return {box,draw,value,params:()=>QuantDesk.groupParams(value())};
+  }
   const intervals=[1,5,10,30,60,300];
   const time=n=>n>=60&&n%60===0?n/60+" 分钟":n+" 秒";
   const evaluation={trade:"逐笔", "20ms":"20 毫秒","200ms":"200 毫秒", close:"采样收盘"};
@@ -25,10 +72,13 @@ const QuantExecution=(()=>{
     const field=id=>document.getElementById(prefix+"-"+id);
     const signal=field("signal"),sample=field(prefix==="bt"?"sampling":"sample");
     const evaluate=field("evaluation"),matching=field("matching");
+    const group=marketGroup(prefix+"-aggregate",signal.parentElement.parentElement);
     const read=()=>({evaluation:rate(evaluate.value),matching:matching.value==="exchange"?"auto":matching.value});
-    let paperMatch,previous;
+    let paperMatch,previous,hasInterest=false,initialGroup;
     function reset(p,saved,source){
       const cfg=p?.projection?.context;
+      hasInterest=!cfg&&needsInterest(p?.rules);
+      initialGroup=saved?.aggregate_exchanges??saved?.result?.aggregate_exchanges??(saved?.result?[]:QuantDesk.group());
       const ordinary=p?.rules?.timing||p?.score_timing;
       const base=prefix==="bt"||cfg||ordinary==="close"?"close":"200ms";
       previous={source:source||saved?.result?.signal_source||"account",
@@ -41,6 +91,8 @@ const QuantExecution=(()=>{
       const local=prefix!=="bt"&&current.source==="sample"&&sources.some(([k])=>k==="sample");
       if(!previous&&!matching.disabled&&match[matching.value])paperMatch=matching.value;
       options(signal,sources,current.source);
+      group.draw(signal.value,hasInterest&&(signal.value==="account"||Object.hasOwn(QuantDesk.venues,signal.value)),initialGroup);
+      initialGroup=undefined;
       signal.disabled=sources.length===1;
       const steps=lockedStep?[lockedStep]:local?[10,60,300]:intervals;
       options(sample,steps.map(v=>[String(v),time(v)]),current.sample);
@@ -53,7 +105,7 @@ const QuantExecution=(()=>{
       matching.disabled=modes.length===1;
       previous=null;
     }
-    return {signal,sample,evaluate,matching,read,reset,draw};
+    return {signal,sample,evaluate,matching,read,reset,draw,group};
   }
-  return {venues,intervals,time,controls,clock,frequency,matching,evaluation,match};
+  return {venues,intervals,time,controls,clock,frequency,matching,evaluation,match,marketGroup,marketLabel,groupNote,needsInterest,interestNote};
 })();

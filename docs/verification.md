@@ -28,6 +28,7 @@ python tools/binding_check.py --binary target/debug/quantxzemo --web web/dist
 
 ## 重点检查
 
+- 持仓量默认取当前信号行情的交易所。在测试工作区选择 Gate，再增加 Binance，核对同一时刻的持仓量总和、来源去重、报告重开和缺口提示。保留 Gate 账户的执行来源。可运行 `cargo test --locked --test interest` 复核固定输入。联网环境可另跑 `cargo test --locked --lib workbench::interest::tests::public_ -- --ignored --test-threads=1` 核对公开数据，无需交易所账户。
 - 运行 `cargo test --locked --lib -- independent_clocks_share ordinary_tape_clocks evaluation_never_changes historical_mark_grids missing_tail_estimates`。覆盖四种评估频率、两种模拟撮合、完整与缺失的归档窗口、尾部无交易和部分成交。
 - 使用临时工作区选择同一平台的本机逐笔归档和公开 K 线，检查报告分别保留所选来源。切换到仅有分钟线的公开历史时，确认秒级请求显示实际可用周期和估算标记。重新打开报告核对来源与选择项。
 - 运行模式切到交易所时检查撮合锁定为交易所回执，不提交订单。用合成行情测试边界标记价、同毫秒不同成交和已结束窗口的迟到消息。

@@ -11,9 +11,7 @@ window.QuantDaily=(()=>{
   const local=ts=>stamp(ts+offset);
   const utc=v=>Date.parse(v+"Z")/1000-offset;
   let chosen=null,job=null,posting=false,timer=0,generation=0;
-  function needsInterest(rule){
-    return !!rule&&(rule.indicator_library?.some(row=>/\bOI_AT\s*\(/i.test(row.expression))||/\bOI_AT\s*\(/i.test(rule.qxs));
-  }
+  const {needsInterest}=QuantExecution;
   function busy(active){
     submit.disabled=active;
     for(const field of [from,to,capital,sample])field.disabled=active;
@@ -66,11 +64,11 @@ window.QuantDaily=(()=>{
     job=null;
     note("");
   }
-  function show(initial){
+  function show(){
     sync();
     if(open.disabled||posting)return;
     const profile=saved(),rule=profile.rules,replay=rule.replay||{};
-    const resume=chosen&&ready()&&job&&(initial==null||initial===capital.valueAsNumber||submit.disabled);
+    const resume=chosen&&ready()&&job;
     chosen={profile,revision:state.profiles.revision,workspace:QuantDesk.workspace()};
     node("strategy").textContent=profile.name+" · "+rule.contract+" · "+rule.minutes+" 分钟 · "+rule.leverage+" 倍 · 策略库 v"+chosen.revision;
     node("costs").textContent=["fee_per_side_pct","slippage_per_side_pct","spread_full_pct"].every(k=>Number.isFinite(replay[k]))?
@@ -85,7 +83,7 @@ window.QuantDaily=(()=>{
       const first=firstOf(replay.start_month);
       from.value=local(first&&first<until?first:until-30*day);
       to.value=local(until);
-      capital.value=String(initial||replay.capital_usdt||$("history-capital").valueAsNumber||10);
+      capital.value=String(replay.capital_usdt||$("history-capital").valueAsNumber||10);
     }else{
       configure();
     }
@@ -125,7 +123,7 @@ window.QuantDaily=(()=>{
       }
     }
   }
-  open.addEventListener("click",()=>show());
+  open.addEventListener("click",show);
   node("close").onclick=()=>dialog.close();
   dialog.addEventListener("close",()=>{clearTimeout(timer);++generation;});
   sample.onchange=configure;
@@ -159,10 +157,5 @@ window.QuantDaily=(()=>{
     }catch(error){note(error.message,"error");busy(false);}
     finally{posting=false;}
   };
-  return {sync,needsInterest,openSavedInterest(){
-    if(!needsInterest(saved()?.rules))return false;
-    const input=$("history-capital");
-    if(input.reportValidity())show(input.valueAsNumber);
-    return true;
-  }};
+  return {sync};
 })();

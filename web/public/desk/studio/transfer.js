@@ -9,10 +9,7 @@ async function writeA3(operation,body){
 function openFactorBacktest(){
   try{
     if(!state.draft?.rules||!state.user?.id||state.readOnly)return;
-    if(!state.isNew&&!state.dirty){
-      if(window.QuantDaily?.openSavedInterest())return;
-      return openSavedResearch(state.draft);
-    }
+    if(!state.isNew&&!state.dirty)return openSavedResearch(state.draft);
     openResearchDraft(validatedFactor());
   }catch(error){a3Message(error.message,true);}
 }

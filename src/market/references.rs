@@ -85,6 +85,10 @@ impl Publications {
             self.interest += 1;
         }
         if self.interest > 0 {
+            if !job.data.aggregate_exchanges.is_empty() {
+                digest.update(b"aggregate_exchanges:");
+                digest.update(serde_json::to_vec(&job.data.aggregate_exchanges)?);
+            }
             digest.update(self.oi_digest.clone().finalize());
         }
         if self.cross > 0 {

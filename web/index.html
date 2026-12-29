@@ -19,8 +19,8 @@
     <script defer src="/desk/agent-remote.js"></script>
     <script defer src="/desk/agent.js"></script>
     <script defer src="/desk/live.js"></script>
-    <script defer src="/desk/sources.js"></script>
     <script defer src="/desk/execution.js"></script>
+    <script defer src="/desk/sources.js"></script>
     <script defer src="/desk/runtime/runtime.js"></script>
     <script defer src="/desk/evidence.js"></script>
     <script defer src="/desk/charts/indicator-chart.js"></script>
@@ -475,7 +475,9 @@
         <h2 id="qx-sources-title">行情与工作区</h2>
         <form method="dialog"><button class="icon-button" aria-label="关闭行情与工作区">×</button></form>
       </div>
-      <p class="form-note">交易运行、策略指标和回测使用同一行情源。切换后会重新加载当前页面。</p>
+      <p class="form-note">
+        图表和回测跟随默认行情，新运行任务默认跟随执行账户。切换不会改变已启动的任务。
+      </p>
       <label>
         行情来源
         <select id="qx-source"></select>

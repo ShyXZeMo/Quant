@@ -33,6 +33,8 @@ pub struct Direct {
     pub(crate) source: String,
     #[serde(default)]
     pub(crate) signal_source: super::replay::SignalSource,
+    #[serde(default)]
+    pub(crate) aggregate_exchanges: crate::exchange::venue::MarketGroup,
 }
 
 impl Direct {
@@ -83,7 +85,15 @@ impl Direct {
             .clone();
         // The account fixes the venue during preparation. Only the execution
         // worker decides the warm-up boundary, after accepting a launch.
+        ensure!(
+            self.aggregate_exchanges.is_empty()
+                || (self.source == "public"
+                    && !super::calibration::selected(&profile)
+                    && !super::calibrated::selected(&profile)),
+            "行情聚合需要使用公开行情的普通策略"
+        );
         let mut run = Research {
+            aggregate_exchanges: self.aggregate_exchanges,
             signal_version: None,
             signal_source: None,
             exchange: String::new(),
@@ -153,6 +163,7 @@ fn describe(
             "sizing":s.sizing,"position_mode":PositionMode::required(s.hedge).name(),"exchange_block":run.exchange_block(s)}});
     view["runtime"] = json!(run.execution_clock(s));
     view["result"]["signal_source"] = json!(run.signal_mode());
+    view["result"]["aggregate_exchanges"] = json!(run.aggregate_exchanges);
     view["result"]["signal_exchange"] =
         if account.is_some() || run.signal_mode() != super::replay::SignalSource::Account {
             json!(run.signal_exchange())

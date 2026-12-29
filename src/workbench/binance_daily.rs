@@ -112,6 +112,7 @@ impl Research {
     pub(crate) fn select_daily_history(&mut self, now: i64) -> Result<()> {
         if self.source != "public"
             || self.exchange != "binance"
+            || !self.aggregate_exchanges.is_empty()
             || self.signal_version.is_some()
             || instrument(&self.symbol).is_none()
             || !matches!(self.sample_seconds, 60 | 300)
@@ -146,6 +147,7 @@ impl Research {
         ensure!(
             self.binance_daily()
                 && self.exchange == "binance"
+                && self.aggregate_exchanges.is_empty()
                 && matches!(step, 60 | 300)
                 && !self.requires_prints()
                 && self.signal_version.is_none()
@@ -230,7 +232,13 @@ impl Research {
         if let Some(lower) = lo {
             OpenInterest::validate(&open_interest)?;
             ensure!(!open_interest.is_empty(), "币安历史区间没有持仓量");
-            super::interest::check(&open_interest, lower, hi, now)?;
+            super::interest::check(
+                crate::exchange::venue::Venue::Binance,
+                &open_interest,
+                lower,
+                hi,
+                now,
+            )?;
         }
         let store = db.clone();
         let meta = spawn_blocking(move || {
@@ -251,6 +259,7 @@ impl Research {
             simulation,
             basis,
             data: Dataset {
+                aggregate_exchanges: Default::default(),
                 open_interest,
                 ordered: None,
                 replacements: vec![],

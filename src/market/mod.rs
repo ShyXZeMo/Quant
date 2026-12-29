@@ -16,7 +16,8 @@ pub use events::{Event, EventCursor};
 pub use frames::Market;
 use serde::{Deserialize, Serialize};
 
-/// Contract quantity, never notional value. Both clocks are UTC seconds.
+/// Public feeds use base-asset quantity, never quote notional or lots.
+/// Both clocks are UTC seconds.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OpenInterest {
@@ -93,6 +94,13 @@ pub struct CrossClose {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Dataset {
+    /// Extra public markets frozen with the observed prefix. The signal
+    /// instrument supplies the primary venue, including on a cross-venue run.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::exchange::venue::MarketGroup::is_empty"
+    )]
+    pub aggregate_exchanges: crate::exchange::venue::MarketGroup,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub open_interest: Vec<OpenInterest>,
     /// Server-bound historical clock. Standard candle jobs predate this field.
@@ -138,7 +146,7 @@ impl Dataset {
         plan.validate_interval(self.interval_secs)?;
         ensure!(
             !plan.library.uses_open_interest() || !self.open_interest.is_empty(),
-            "策略使用持仓量，缺少 data.open_interest。请使用带 OI 的历史任务或币安 U 本位公开行情"
+            "策略使用持仓量，离线回放缺少 data.open_interest。工作台可从所选交易所的公开行情获取"
         );
         OpenInterest::validate(&self.open_interest)?;
         if let Some(clock) = &self.ordered {

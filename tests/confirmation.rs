@@ -17,6 +17,7 @@ async fn volume_gated_entries_on_completed_bars() -> anyhow::Result<()> {
     let start = "2026-10-01";
     let end = "2026-11-01";
     let research = Research {
+        aggregate_exchanges: Default::default(),
         profile: catalog.find("D2-1").unwrap().clone(),
         revision: Some(catalog.revision),
         symbol: "ETH_USDT".into(),
@@ -47,6 +48,7 @@ async fn volume_gated_entries_on_completed_bars() -> anyhow::Result<()> {
         strategy: plan.strategy.clone(),
         basis: None,
         data: Dataset {
+            aggregate_exchanges: Default::default(),
             open_interest: vec![],
             ordered: None,
             replacements: vec![],

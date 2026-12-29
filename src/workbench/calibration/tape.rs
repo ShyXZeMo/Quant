@@ -93,6 +93,7 @@ pub(crate) fn resolve(
     let mut settings = request.research_settings.unwrap_or_default();
     settings.initial_usdt.get_or_insert(HISTORY_CAPITAL);
     let mut run = Research {
+        aggregate_exchanges: Default::default(),
         source: key(&data, &id, &inst)?,
         exchange: i.venue.clone(),
         symbol: request.symbol,

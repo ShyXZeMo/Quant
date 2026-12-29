@@ -77,7 +77,7 @@ function jobButton(row){
   open.type="button";open.classList.toggle("selected",row.id===state.selected);
   const label=node("span");
   const tag=row.estimated_marks?"临时估算":row.revised_from?"官方重算":"";
-  label.append(node("b",(tag?tag+" · ":"")+(row.name||row.symbol)),node("small",row.symbol+" · "+displayTime(row.start)+" → "+displayTime(row.end)+" 北京时间"));
+  label.append(node("b",(tag?tag+" · ":"")+(row.name||row.symbol)),node("small",row.symbol+QuantExecution.groupNote(row)+" · "+displayTime(row.start)+" → "+displayTime(row.end)+" 北京时间"));
   const metrics=row.result||row,completed=row.status==="done",hasReturn=completed&&Number.isFinite(metrics.return_pct);
   const value=node("strong",hasReturn?percent(metrics.return_pct):active(row)?jobPhase(row):titles[row.status]||row.status);
   if(active(row))value.dataset.direction="working";
@@ -210,7 +210,7 @@ function backtestBody(fresh=false,allHistory=false,align=true){
   if(!/^[A-Z0-9_]{1,40}$/.test(symbol))throw new Error("请填写有效的合约代码。");
   const exchange=researchExchange(),archive=p?.projection||frozenSource(p)||externalHistory(p)?null:QuantDesk.archive();
   if(archive&&archive.instrument.symbol!==symbol)throw Error("所选归档为 "+archive.instrument.symbol+"，请更换策略或行情。");
-  const body={symbol,exchange,start,end,prefer_existing:!fresh};
+  const body={symbol,exchange,start,end,prefer_existing:!fresh,...clocks.group.params()};
   if(!p.execution_modules?.calibrated)body.runtime=clocks.read();
   if(externalHistory(p))body.signal_source=exchange;
   else if(publicModel(p))body.workspace_snapshot=true;
@@ -294,7 +294,7 @@ async function refresh(keepPages=false){
         state.toolbar?.schedule({keepMenu:true,lookup:large});
       };
       sample.onchange=()=>{alignPublicPeriod();refresh();};
-      clocks.evaluate.onchange=clocks.matching.onchange=refresh;
+      clocks.evaluate.onchange=clocks.matching.onchange=clocks.group.box.onchange=refresh;
       clocks.signal.onchange=()=>{
         const p=profile();
         if(!p?.projection&&!frozenSource(p)&&QuantDesk.network()==="mainnet")setExchange(clocks.signal.value);

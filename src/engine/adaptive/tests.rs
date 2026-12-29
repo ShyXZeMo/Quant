@@ -17,6 +17,7 @@ async fn example(step: u32) -> Result<Job> {
     let catalog = Catalog::default();
     let (start, end) = ("2026-10-01", "2026-10-08");
     let run = Research {
+        aggregate_exchanges: Default::default(),
         profile: catalog.find("ETH-A1").unwrap().clone(),
         revision: Some(catalog.revision),
         symbol: "ETH_USDT".into(),
@@ -47,6 +48,7 @@ async fn example(step: u32) -> Result<Job> {
         strategy: plan.strategy,
         basis: None,
         data: Dataset {
+            aggregate_exchanges: Default::default(),
             open_interest: vec![],
             ordered: None,
             replacements: vec![],

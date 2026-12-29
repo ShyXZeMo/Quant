@@ -77,7 +77,7 @@ const ResearchFollows=(()=>{
     const item=node("article",undefined,"follow-row"),info=node("div",undefined,"follow-name");
     item.dataset.id=row.id;
     info.append(node("strong",row.name||row.symbol),pill(row),
-      node("small",[QuantDesk.platform(row.exchange),row.symbol,source(row)+"行情",row.sample_seconds+" 秒"].join(" · ")));
+      node("small",[QuantDesk.platform(row.exchange)+QuantExecution.groupNote(row),row.symbol,source(row)+"行情",row.sample_seconds+" 秒"].join(" · ")));
     const counts=row.ready?metric("累计新增","+"+number(row.added,0)+" 根"):
       metric("首轮准备",number((row.reused||0)+(row.fetched||0),0)+" 根");
     const ret=metric("净收益率",percent(row.return_pct));

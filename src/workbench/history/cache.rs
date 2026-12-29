@@ -34,7 +34,11 @@ enum Series {
 // Bound the rewrite on each close to at most 360 bars, even on the 10 s feed.
 const HOUR: i64 = 3600;
 #[derive(Clone)]
-pub(crate) struct Cache(SqlitePool, std::path::PathBuf);
+pub(crate) struct Cache {
+    pool: SqlitePool,
+    gate_months: std::path::PathBuf,
+    pub(super) native_prices: bool,
+}
 
 #[derive(Default, Clone, Serialize, Deserialize)]
 struct Block {
@@ -219,7 +223,18 @@ impl Cache {
         )
         .execute(&db)
         .await?;
-        Ok(Self(db, path.with_file_name("gate-months")))
+        Ok(Self {
+            pool: db,
+            gate_months: path.with_file_name("gate-months"),
+            native_prices: false,
+        })
+    }
+
+    /// The selection belongs to this reader, not to the shared database.
+    /// A signal tied to a contract snapshot must also see that market's prices.
+    pub(in crate::workbench) fn with_native_prices(mut self, required: bool) -> Self {
+        self.native_prices = required;
+        self
     }
 
     // Basis strategies need two synchronized hourly spot closes. These are
@@ -245,7 +260,7 @@ impl Cache {
         .bind(&key)
         .bind(start)
         .bind(end)
-        .fetch_all(&self.0)
+        .fetch_all(&self.pool)
         .await?
         .into_iter()
         .filter(|(t, p)| t % 3600 == 0 && (1e-12..=1e12).contains(p))
@@ -275,7 +290,7 @@ impl Cache {
             query.push_values(&batch, |mut b, (&ts, &price)| {
                 b.push_bind(&key).push_bind(ts).push_bind(price);
             });
-            query.build().execute(&self.0).await?;
+            query.build().execute(&self.pool).await?;
             prices.extend(batch);
             cursor = stop;
         }
@@ -300,7 +315,7 @@ impl Cache {
         .bind(start / DAY * DAY)
         .bind(end)
         .bind(start / HOUR * HOUR)
-        .fetch_all(&self.0)
+        .fetch_all(&self.pool)
         .await?;
         let inst = inst.clone();
         Ok(tokio::task::spawn_blocking(move || {
@@ -335,7 +350,7 @@ impl Cache {
         }
         // Downloads happen outside this transaction. Reread just the affected
         // hours under the writer lock to avoid dropping a parallel append.
-        let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let stored: Vec<(i64, Vec<u8>)> = sqlx::query_as(
             "SELECT slot,data FROM candle_chunks WHERE feed=? AND slot BETWEEN ? AND ?",
         )
@@ -416,7 +431,8 @@ impl Cache {
             changes,
             |lo, hi| async move {
                 let mut origins = vec![];
-                let bars = quotes::research_bars(self, inst, base, lo, hi, &mut origins).await?;
+                let bars =
+                    super::research::research_bars(self, inst, base, lo, hi, &mut origins).await?;
                 Ok((bars, origins))
             },
         ))
@@ -493,15 +509,23 @@ impl Cache {
         let mut data = Vec::with_capacity(((end - start) / w) as usize);
         let mut cursor = start;
         let mut gaps = vec![];
+        let native = self.native_prices && matches!(series, Series::Futures(_));
         for b in blocks.values() {
             for row in b.rows.iter().filter(|b| b.ts > start && b.ts <= end) {
+                // Ignore a previous research substitution, even in a mixed
+                // block. A genuine observation can replace it on the next save.
+                if native && b.substituted(row.ts) {
+                    continue;
+                }
                 if row.ts > cursor + w {
                     gaps.push((cursor, row.ts - w))
                 }
                 data.push(*row);
                 cursor = row.ts;
             }
-            changes.extend(b.origins.iter().filter_map(|r| r.clipped(start, end)));
+            if !native {
+                changes.extend(b.origins.iter().filter_map(|r| r.clipped(start, end)));
+            }
         }
         if cursor < end {
             gaps.push((cursor, end))
@@ -509,6 +533,10 @@ impl Cache {
         let reused = (data.len() - fresh) as u64;
         for (lo, hi) in gaps {
             let (more, origins) = fetch(lo, hi).await?;
+            ensure!(
+                !native || origins.is_empty(),
+                "指定交易所的行情包含跨所补价"
+            );
             check_range(&more, step, lo, hi)?;
             self.save(&key, inst, step, &more, &origins).await?;
             changes.extend(origins);
@@ -566,6 +594,63 @@ mod tests {
                 .await
                 .is_err()
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn contract_reader_rechecks_only_substituted_closes_and_promotes_native_prices()
+    -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Store::open(dir.path()).await?;
+        let shared = Cache::workspace(&db, "contract").await?;
+        let strict = shared.clone().with_native_prices(true);
+        let inst = Source::Sample.instrument("bitget", "ETH_USDT").await?;
+        let t = crate::workbench::replay::parse("2025-01-01")?;
+        let original: Vec<_> = sample("ETH_USDT", t, t + 180, 60).collect();
+        let mut mixed = original.clone();
+        mixed[1].volume += 10.;
+        let replacement = Replacement {
+            spot: false,
+            aggregation: None,
+            symbol: inst.symbol.clone(),
+            exchange: "binance".into(),
+            from: t + 60,
+            to: t + 120,
+            rows: 1,
+            step: 60,
+        };
+        let key = fingerprint(&("research-v1", &inst, 60_u32))?;
+        shared
+            .save(&key, &inst, 60, &mixed, std::slice::from_ref(&replacement))
+            .await?;
+        let mut sources = vec![];
+        let series = Series::Futures(60);
+        let result = strict
+            .range(&inst, series, t, t + 180, &mut sources, |_, _| {
+                let v = replacement.clone();
+                let bar = mixed[1];
+                async move { Ok((vec![bar], vec![v])) }
+            })
+            .await;
+        assert!(result.unwrap_err().to_string().contains("跨所补价"));
+        assert!(sources.is_empty());
+        let (actual, hits) = strict
+            .range(&inst, series, t, t + 180, &mut sources, |lo, hi| {
+                assert_eq!((lo, hi), (t + 60, t + 120));
+                let bar = original[1];
+                async move { Ok((vec![bar], vec![])) }
+            })
+            .await?;
+        assert_eq!(hits, 2);
+        assert_eq!(actual, original);
+        let (again, hits) = shared
+            .range(&inst, series, t, t + 180, &mut sources, |_, _| async {
+                anyhow::bail!("native prices should be cached")
+            })
+            .await?;
+        assert_eq!(again, original);
+        assert_eq!(hits, 3);
+        assert!(sources.is_empty());
         Ok(())
     }
 
@@ -786,7 +871,7 @@ mod tests {
             .bind(&key)
             .bind(day)
             .bind(&past)
-            .execute(&cache.0)
+            .execute(&cache.pool)
             .await?;
         let (l, r) = tokio::join!(
             cache.save(&key, &inst, 10, &all[3..6], &[]),
@@ -812,12 +897,12 @@ mod tests {
         assert_eq!(changes[0].rows, 3);
         let previous: Vec<u8> = sqlx::query_scalar("SELECT data FROM candles WHERE feed=?")
             .bind(&key)
-            .fetch_one(&cache.0)
+            .fetch_one(&cache.pool)
             .await?;
         assert_eq!(past, previous);
         let bytes: Vec<u8> = sqlx::query_scalar("SELECT data FROM candle_chunks WHERE feed=?")
             .bind(&key)
-            .fetch_one(&cache.0)
+            .fetch_one(&cache.pool)
             .await?;
         assert_eq!(Block::unpack(&bytes, t, HOUR, &inst, 10)?.rows, all[3..]);
         Ok(())
@@ -920,7 +1005,7 @@ mod tests {
         );
         sqlx::query("UPDATE candle_chunks SET data=x'00' WHERE slot=?")
             .bind(start / HOUR * HOUR)
-            .execute(&cache.0)
+            .execute(&cache.pool)
             .await?;
         assert_eq!(
             cache

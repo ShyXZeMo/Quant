@@ -34,7 +34,7 @@ function editProfile(profile,isNew=false) {
   const changed=profile?.id!==state.draft?.id;
   if(changed){
     $("launch-mode").value="paper";
-    $("history-capital").value=String(window.QuantDaily?.needsInterest(profile?.rules)&&profile.rules.replay?.capital_usdt||10);
+    $("history-capital").value=String(QuantExecution.needsInterest(profile?.rules)&&profile.rules.replay?.capital_usdt||10);
     refreshHistoryCapital();
     work.side="long";work.risk="size";work.sections.clear();
     for(const id of ["strategy-identity","entry-model","market-model","news-control","work-review"])$(id).open=false;

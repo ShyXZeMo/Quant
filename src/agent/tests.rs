@@ -171,6 +171,7 @@ async fn strict_daily_never_falls_back_to_another_source_or_follow() -> Result<(
         ("sample_seconds", json!(30)),
         ("exchange", json!("gate")),
         ("signal_source", json!("binance")),
+        ("aggregate_exchanges", json!(["gate"])),
         ("all_history", json!(true)),
     ] {
         let mut q = base.clone();
@@ -178,6 +179,43 @@ async fn strict_daily_never_falls_back_to_another_source_or_follow() -> Result<(
         assert!(dispatch(&ctx, "backtest_submit", q).await.is_err());
     }
     assert!(db.jobs(ctx.access()).await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn market_group_round_trips_without_starting_a_worker() -> Result<()> {
+    let (_tmp, db, g) = fixture(Scope::Research).await?;
+    let ctx = Context {
+        db: &db,
+        grant: &g,
+        request: None,
+    };
+    let mut query = batch();
+    query["aggregate_exchanges"] = json!(["binance", "gate", "binance"]);
+    assert!(
+        dispatch(&ctx, "backtest_submit", query.clone())
+            .await
+            .is_err()
+    );
+    query["source"] = json!("public");
+    query["exchange"] = json!("gate");
+    let a = dispatch(&ctx, "backtest_submit", query.clone()).await?;
+    let job = &a["jobs"][0];
+    assert_eq!(job["aggregate_exchanges"], json!(["binance"]));
+    let id = &job["job_id"];
+    let detail = dispatch(
+        &ctx,
+        "backtest_detail",
+        json!({"job_id":id,"section":"profile"}),
+    )
+    .await?;
+    assert_eq!(detail["aggregate_exchanges"], job["aggregate_exchanges"]);
+    query["aggregate_exchanges"] = json!([]);
+    let b = dispatch(&ctx, "backtest_submit", query).await?;
+    let other = &b["jobs"][0]["job_id"];
+    assert_ne!(id, other);
+    let comparison = dispatch(&ctx, "backtest_results", json!({"job_ids":[id,other]})).await?;
+    assert_eq!(comparison["same_market_and_window"], false);
     Ok(())
 }
 

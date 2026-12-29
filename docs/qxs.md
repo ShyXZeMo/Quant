@@ -184,8 +184,20 @@ short 1 = rsi14 < 45
 
 ### 行情要求
 
-- 工作台选择币安 U 本位公开行情和对应合约。建议普通 5 分钟采样、15 分钟主周期。默认需要 2,897 根建立统计，加 112 根初始化限次状态，编译器给出的预热参考为 3,009 根。滚动状态和长周期递归的精确延续依赖已提交历史。
-- 历史数据使用币安 [合约持仓量统计](https://developers.binance.com/docs/derivatives/usds-margined-futures/market-data/rest-api/Open-Interest-Statistics) 的 `sumOpenInterest` 与 [公开归档](https://github.com/binance/binance-public-data) 的 `sum_open_interest`。老数据按日验证校验文件。数量和名义价值单位不同。公开源有缺口或限流时应使用完整快照复核，不能跨所补持仓量。
+- 持仓量因子跟随主信号交易所和当前合约，使用同一套 `OI_AT(0)`、`OI_AT(300)`、`oi_qty` 和 `oi_lag5`。只有编译出的指标依赖持仓量时才取数。工作台的[行情设置](workbench.md#跟随行情与聚合持仓量)可以指定附加交易所。
+- 依赖这些因子的公开行情回测保留主交易所原始价格。附加交易所不提供替代 K 线。主交易所历史价格不完整时，会提示更换采样周期或缩短区间。
+- HS 默认 5 分钟采样、15 分钟主周期。2,897 根建立统计，另用 112 根初始化限次状态，编译预热参考为 3,009 根（约 31.34 天）。实际请求还会预留周期边界和取样延迟。区间很短也要满足预热长度。
+- 各所统一为 **单边持仓的基础币数量**，例如 BTC 或 ETH。合计前按交易所去重，只取 UTC 5 分钟时间戳的交集。任一成员缺失就没有该时刻的合计值。不会插值、沿用旧值或改拿其他交易所补齐。迟到的数据不能改写过去的判断。成交价和信号 K 线不参与持仓量求和。
+
+| 交易所 | 数据与单位 | 5 分钟历史限制 |
+| --- | --- | --- |
+| [Gate](https://www.gate.com/docs/developers/apiv4/en/futures/) | USDT 合约统计 `open_interest` 按双边张数处理，乘合约面值 `quanto_multiplier` 再除以 2。统计期起点转换为期末时间。最近边界用已收完的最后一分钟核对，避免使用未完成的 5 分钟统计 | 请求起点最多回溯 180 天，需扣除预热 |
+| [币安](https://developers.binance.com/docs/derivatives/usds-margined-futures/market-data/rest-api/Open-Interest-Statistics) | USDⓈ-M 的 `sumOpenInterest`，或经校验的[日归档](https://github.com/binance/binance-public-data) `sum_open_interest` | 优先复用历史日档，最近区间使用同所 REST |
+| [OKX](https://www.okx.com/docs-v5/en/#trading-statistics-rest-api-get-contract-open-interest-history) | 单个 USDT 永续合约的 `oiCcy` | 最近 1,440 个观测，约 5 天 |
+| [Bitget](https://www.bitget.com/docs/catalog/market/derivatives) | USDT 永续合约的 `oneSideOpenInterest` | 接口只返回最近窗口，以实际首个时间戳为准 |
+
+Gate 双边折算依据同一时点合约 `position_size` 与行情 `total_size` 的对照。各所的张数、基础币数量和美元名义价值不能直接混算。当前 OKX、Bitget 的在线历史不足以初始化这份 HS 长窗口，适用于较短窗口或已准备好的离线数据。换来源后需要重新验证信号。
+
 - 离线任务的 `data.open_interest` 是按时间严格递增的数组。例如 `[{"ts":1767196500,"value":94559.372},{"ts":1767196800,"visible_at":1767196810,"value":94508.169}]`。`ts` 为对齐 5 分钟的 UTC 秒，`visible_at` 为首次可见 UTC 秒，缺省取 `ts`。第二个点直到 10 秒后才可读取。历史归档通常只有观测时刻，模拟不能验证实际网络延迟。
 - 工作台的币安日档回测会按合约自动取得并校验持仓量。离线回放时，将上述数组放入完整任务的 `data.open_interest`。切换合约或主行情后需重新匹配。除持仓量外的资产文档不超过 512 KiB，持仓量数组单独上限 8 MiB，HTTP 请求仍受总大小限制。
 - 同一脚本的信号、风控许可和模拟成交属于三个不同结果。默认绩效风控可以暂停后续入场。对照历史时请分别报告三者。任何放宽绩效暂停的实验应留在独立的离线副本。

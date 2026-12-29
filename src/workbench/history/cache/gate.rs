@@ -67,7 +67,7 @@ impl Cache {
         )
         .bind(key)
         .bind(-start)
-        .fetch_optional(&self.0)
+        .fetch_optional(&self.pool)
         .await?;
         let Some(edges) = info
             .and_then(|b| serde_json::from_slice::<[Edge; 2]>(&b).ok())
@@ -82,7 +82,7 @@ impl Cache {
         };
         let first = from / HOUR * HOUR;
         let chunks: Vec<(i64,Vec<u8>)> = sqlx::query_as("SELECT slot,data FROM candle_chunks WHERE feed=? AND slot>=? AND slot<? AND length(data)<=1048576 ORDER BY slot")
-            .bind(key).bind(first).bind(to).fetch_all(&self.0).await?;
+            .bind(key).bind(first).bind(to).fetch_all(&self.pool).await?;
         if chunks.len() as i64 != (to - 1 - first) / HOUR + 1 {
             return Ok(None);
         }
@@ -192,7 +192,7 @@ impl Cache {
                 move |input, start, end| fold(input, start, end, step, unit),
             )
             .await?;
-        let mut tx = self.0.begin().await?;
+        let mut tx = self.pool.begin().await?;
         let mut hours = chunks.blocks;
         // Negative month keys are metadata, positive slots are UTC hours.
         hours.insert(-start, serde_json::to_vec(&chunks.edges)?);
@@ -221,8 +221,8 @@ impl Cache {
         crate::exchange::venue::Venue::Gate.contract(symbol)?;
         let month = history::date(start)?.format("%Y%m").to_string();
         let end = history::next_month(start)?;
-        tokio::fs::create_dir_all(&self.1).await?;
-        let ready = self.1.join(format!("{symbol}-{month}.gate-gz"));
+        tokio::fs::create_dir_all(&self.gate_months).await?;
+        let ready = self.gate_months.join(format!("{symbol}-{month}.gate-gz"));
         let path = if ready.is_file() {
             ready.clone()
         } else {

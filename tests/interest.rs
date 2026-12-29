@@ -118,6 +118,13 @@ fn checkpoint_includes_visible_interest_only_and_persists_state() -> Result<()> 
     )?;
     let fresh = backtest::run(&full, root, &root.join("full"), None, |_, _| Ok(()))?;
     assert_eq!(resumed, fresh);
+    // Identical observations must not authorize a checkpoint from a
+    // different group. The selected markets are part of its input.
+    let mut combined = full.clone();
+    combined.data.aggregate_exchanges.insert("binance".parse()?);
+    let changed = root.join("changed-group");
+    assert!(backtest::run(&combined, root, &changed, Some(&old), |_, _| Ok(())).is_err());
+    assert!(!changed.exists());
     full.data.open_interest[58].value += 500.;
     let bad = root.join("rewritten");
     assert!(backtest::run(&full, root, &bad, Some(&old), |_, _| Ok(())).is_err());

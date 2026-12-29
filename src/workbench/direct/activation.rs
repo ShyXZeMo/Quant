@@ -8,7 +8,6 @@ use crate::{
     strategy::Plan,
     workbench::{
         accounts::Account,
-        cross,
         paper::Task,
         replay::{Research, check_range},
         tape::Source,
@@ -29,48 +28,16 @@ pub(in crate::workbench) async fn activation_data(
     let anchor = (Utc::now().timestamp() - 4) / i64::from(step) * i64::from(step);
     run.from = anchor - 300;
     run.until = anchor;
-    crate::workbench::interest::supported(
-        matches!(source, Source::Public),
-        &contract.exchange,
-        &plan.library,
-    )?;
-    let (first, warmup_5m) = run.warmup(source, plan, contract).await?;
-    let linked = cross::collect(
-        source,
-        contract,
-        &plan.strategy,
-        run.first(source, plan)?,
-        anchor,
-    )
-    .await?;
+    let (first, mut data) = run.seed_data(source, plan, contract, None).await?;
     let bars = source.bars(contract, step, step, first, anchor).await?;
     check_range(&bars, step, first, anchor)?;
     ensure!(
         bars.last().is_some_and(|b| b.ts == anchor),
         "预热缺少最新闭合行情"
     );
-    Ok(Dataset {
-        open_interest: crate::workbench::interest::collect(
-            source,
-            contract,
-            &plan.library,
-            run.first(source, plan)?,
-            anchor,
-            None,
-        )
-        .await?,
-        ordered: None,
-        version: format!("{} / {step}s / {anchor}", contract.exchange),
-        interval_secs: step,
-        cross: linked,
-        bars,
-        trade_from: Some(anchor),
-        warmup_5m,
-        replacements: vec![],
-        references: Default::default(),
-        archive: None,
-        events: vec![],
-    })
+    data.bars = bars;
+    data.trade_from = Some(anchor);
+    Ok(data)
 }
 
 pub(in crate::workbench) async fn start_job(

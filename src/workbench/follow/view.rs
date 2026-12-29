@@ -58,6 +58,7 @@ impl Row {
             _ => "following",
         };
         json!({"id":self.seed,"name":self.name,"profile_id":run.profile["id"],
+            "aggregate_exchanges":run.aggregate_exchanges,
             "enabled":self.enabled,"updated":self.updated,"start":run.start,
             "cursor":ready.then_some(self.cursor),"initial_end":run.end,"phase":phase,
             "next_at":self.next_at.max(self.cursor+i64::from(run.sample_seconds)+PUBLISH_DELAY),
@@ -203,6 +204,7 @@ pub(crate) async fn detail(db: &Store, a: &Access, id: &str) -> Result<Value> {
         let job=json!({
             "id":format!("auto-{}-{}",r.seed,r.cursor),"status":"done","name":r.name,
             "rolling_snapshot":true,"follow_id":r.seed,"symbol":run.symbol,"source":run.source,"exchange":run.exchange,
+            "aggregate_exchanges":run.aggregate_exchanges,
             "public_history":run.uses_public_history(),
             "start":run.start,"end":run.end,"sample_seconds":run.sample_seconds,"runtime":run.runtime,"playback":run.playback,"profile":run.profile,
             "research_settings":run.research_settings,"completed_at":r.updated,"result":result

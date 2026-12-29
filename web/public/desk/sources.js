@@ -3,6 +3,8 @@
   const byId=id=>document.getElementById("qx-"+id);
   const dialog=byId("sources"),source=byId("source"),info=byId("source-info");
   const platform=byId("source-venue");
+  const group=QuantExecution.marketGroup("qx-source-aggregate",dialog);
+  platform.parentElement.after(group.box);
   dialog.addEventListener("click",e=>{if(e.target.closest("a[href]"))dialog.close();});
   for(const [id,name] of Object.entries(QuantDesk.venues))platform.add(new Option(name,id));
   const switcher=byId("source-confirm"),history=byId("history"),revisions=byId("revisions");
@@ -86,11 +88,12 @@
   function describe(){
     const fixed=!descriptions.has(source.value)||!["public","sample"].includes(source.value);
     platform.parentElement.hidden=fixed;
-    switcher.disabled=!source.value||source.value===QuantDesk.selected()&&(fixed||platform.value===QuantDesk.preferred());
+    group.draw(platform.value,source.value==="public");
+    switcher.disabled=!source.value||source.value===QuantDesk.selected()&&(fixed||platform.value===QuantDesk.preferred()&&group.value().join()===QuantDesk.group().join());
     info.textContent=descriptions.get(source.value)||"该归档在此工作区不可用。";
   }
-  source.onchange=platform.onchange=describe;
-  switcher.onclick=()=>QuantDesk.onTape(source.value,platform.value);
+  source.onchange=platform.onchange=group.box.onchange=describe;
+  switcher.onclick=()=>QuantDesk.onTape(source.value,platform.value,group.value());
   byId("source-open").onclick=async()=>{
     history.open=false;
     setImport(false);
@@ -99,6 +102,7 @@
     source.replaceChildren(new Option("交易所公开行情","public"),new Option("示例行情 · 离线","sample"));
     source.value=QuantDesk.selected();
     platform.value=QuantDesk.preferred();
+    group.draw(platform.value,source.value==="public",QuantDesk.group());
     describe();
     try{
       const res=await fetch("/api/market",{headers:{"X-Quant-Workspace":QuantDesk.workspace()}});

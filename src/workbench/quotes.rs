@@ -14,7 +14,7 @@ use std::{
 };
 use tokio::sync::{Mutex, Semaphore};
 
-const GATE: &str = "https://api.gateio.ws/api/v4/futures/usdt";
+pub(super) const GATE: &str = "https://api.gateio.ws/api/v4/futures/usdt";
 static CHANNELS: Semaphore = Semaphore::const_new(4);
 static CLIENT: LazyLock<Result<reqwest::Client>> = LazyLock::new(collector::client);
 // A day-by-day replay may request a missing monthly file dozens of times.
@@ -120,13 +120,16 @@ pub(super) async fn fetch(url: String, ttl: u64) -> Result<Arc<[u8]>> {
     // Many historical pages for spot, reference and marks share one venue
     // budget. Space cache misses without delaying uncached close-boundary
     // observations or taking a connection slot while waiting.
-    if ttl != 0 && url.starts_with("https://openapi.okx.com/api/v5/market/history-") {
+    let oi_history = url
+        .starts_with("https://openapi.okx.com/api/v5/rubik/stat/contracts/open-interest-history?");
+    if ttl != 0 && (url.starts_with("https://openapi.okx.com/api/v5/market/history-") || oi_history)
+    {
         static NEXT: Mutex<Option<Instant>> = Mutex::const_new(None);
         let mut next = NEXT.lock().await;
         if let Some(at) = *next {
             tokio::time::sleep_until(at.into()).await;
         }
-        *next = Some(Instant::now() + Duration::from_millis(170));
+        *next = Some(Instant::now() + Duration::from_millis(if oi_history { 210 } else { 170 }));
     }
     let _slot = CHANNELS.acquire().await?;
     static ARCHIVES: LazyLock<Result<reqwest::Client>> = LazyLock::new(collector::archive_client);
@@ -166,7 +169,7 @@ pub(super) async fn fetch(url: String, ttl: u64) -> Result<Arc<[u8]>> {
     body.map_err(anyhow::Error::msg)
 }
 
-fn number(v: &Value) -> Option<f64> {
+pub(super) fn number(v: &Value) -> Option<f64> {
     v.as_f64()
         .or_else(|| v.as_str()?.parse().ok())
         .filter(|x| x.is_finite())
@@ -222,8 +225,6 @@ pub fn quote(data: &Value, at: i64) -> Value {
         "oi":number(&data["position_size"]),"lot_size":number(&data["quanto_multiplier"]),
         "tick_size":number(&data["order_price_round"])})
 }
-
-pub(crate) use super::history::research::research_bars;
 
 // A boundary read must never cache a not-yet-published bar. Coalesce
 // concurrent account requests, retain only verified results for this close.

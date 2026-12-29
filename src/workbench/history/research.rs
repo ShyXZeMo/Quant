@@ -502,7 +502,7 @@ pub(super) async fn published_gate(
     Ok(rows)
 }
 
-pub(crate) async fn research_bars(
+pub(super) async fn research_bars(
     cache: &super::cache::Cache,
     inst: &Instrument,
     step: u32,
@@ -536,6 +536,24 @@ pub(crate) async fn research_bars(
             .native(cache, inst, now)
             .await
             .with_context(|| format!("{} {} 公开历史读取失败", inst.exchange, inst.symbol))?;
+        if cache.native_prices {
+            if let Some(gap) = part.gaps(&native)?.first() {
+                let tip = if step < 300 {
+                    "可改用 5 分钟采样或缩短区间"
+                } else {
+                    "请缩短区间或提供同所离线行情"
+                };
+                anyhow::bail!(
+                    "{} {} 自 {} 起缺少 {step} 秒 K 线。持仓量策略只使用主行情的价格，不跨所补价。{tip}",
+                    inst.exchange,
+                    inst.symbol,
+                    crate::workbench::replay::readable(gap.start)
+                );
+            }
+            rows.extend(native);
+            cursor = stop;
+            continue;
+        }
         let (data, segments) = repair(inst, part, native, |venue, window| async move {
             if venue == Venue::Binance && window.step == 10 {
                 return aggregate::missing(cache, inst, window).await;

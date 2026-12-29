@@ -31,6 +31,9 @@ pub(super) struct Launch {
     /// 默认 account 跟随每个执行账户。也可选 gate、bitget、okx、binance 或逐笔数据源的 strategy。
     #[serde(default)]
     signal_source: crate::workbench::replay::SignalSource,
+    /// 可选的附加交易所，与信号市场去重后聚合单边基础币持仓量。成交仍由账户决定。
+    #[serde(default)]
+    aggregate_exchanges: crate::exchange::venue::MarketGroup,
     /// 基础 K 线。秒数不影响盘中成交推送频率。
     sample_seconds: u32,
     /// 旧客户端兼容字段。新任务使用 runtime.evaluation，两者不要同时传入。
@@ -137,6 +140,7 @@ async fn launch(ctx: &Context<'_>, q: Launch, environment: &str) -> Result<Reply
         evaluation_ms: q.evaluation_ms,
         source: q.source,
         signal_source: q.signal_source,
+        aggregate_exchanges: q.aggregate_exchanges,
     };
     let run = direct.clone().resolve(ctx.db, ctx.access()).await?;
     let (plan, sim) = run.execution()?;
@@ -162,7 +166,7 @@ async fn launch(ctx: &Context<'_>, q: Launch, environment: &str) -> Result<Reply
             "实盘请逐户明确分配资金、杠杆和名义金额上限"
         );
         let mut variant = run.clone();
-        variant.exchange = a.exchange.clone();
+        variant.bind_exchange(a.exchange.clone())?;
         t.apply(&mut variant, &plan.strategy, &sim);
         let (p, s) = variant.execution()?;
         if live {
@@ -176,11 +180,15 @@ async fn launch(ctx: &Context<'_>, q: Launch, environment: &str) -> Result<Reply
             } else {
                 String::new()
             };
-            let signals = if variant.signal_version.is_some() {
+            let mut signals = if variant.signal_source.is_some() || variant.signal_version.is_some()
+            {
                 format!("，信号行情 {}", variant.signal_exchange())
             } else {
                 String::new()
             };
+            if !variant.aggregate_exchanges.is_empty() {
+                signals.push_str(&format!("，持仓量聚合 {}", variant.market_label()));
+            }
             lines.push(format!(
                 "{}\n分配 {} USDT，{} 倍杠杆，名义上限 {} USDT{fixed}{margin}{signals}",
                 label(&a),

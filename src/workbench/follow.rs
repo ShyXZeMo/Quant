@@ -130,7 +130,11 @@ async fn read_part(db: &Store, lease: &Lease, head: &Head, end: i64) -> Result<P
     let cache = if matches!(source, Source::Public) {
         let contract = source.instrument(&inst.exchange, &inst.symbol).await?;
         ensure!(&contract == inst, "合约规格发生变化，请核对后新建自动回测");
-        Some(cache::Cache::open(db, &a).await?)
+        Some(
+            cache::Cache::open(db, &a)
+                .await?
+                .with_native_prices(!head.job.data.open_interest.is_empty()),
+        )
     } else {
         None
     };

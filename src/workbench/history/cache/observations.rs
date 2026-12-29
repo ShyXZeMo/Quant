@@ -138,7 +138,7 @@ impl Cache {
         let key = fingerprint(&("chart-trades-v1", inst, 10_u32))?;
         let chunks: Vec<(i64, Vec<u8>)> = sqlx::query_as(
             "SELECT slot,data FROM candle_chunks WHERE feed=? AND slot>=? AND slot<? AND length(data)<=1048576 ORDER BY slot",
-        ).bind(key).bind(start / HOUR * HOUR).bind(end).fetch_all(&self.0).await?;
+        ).bind(key).bind(start / HOUR * HOUR).bind(end).fetch_all(&self.pool).await?;
         let mut data = Vec::<Prints>::new();
         for (slot, bytes) in chunks {
             let Ok(block) = serde_json::from_slice::<Prints>(&bytes) else {
@@ -207,7 +207,7 @@ impl Cache {
             )
             .bind(&key)
             .bind(at)
-            .fetch_optional(&self.0)
+            .fetch_optional(&self.pool)
             .await?;
             if let Some(bytes) = bytes
                 && let Ok(rows) = serde_json::from_slice::<Prints>(&bytes)
@@ -231,7 +231,7 @@ impl Cache {
                 .bind(&key)
                 .bind(at)
                 .bind(serde_json::to_vec(&rows)?)
-                .execute(&self.0)
+                .execute(&self.pool)
                 .await?;
             return Ok(rows);
         }
@@ -347,7 +347,7 @@ mod tests {
                 .bind(&key)
                 .bind(begin)
                 .bind(serde_json::to_vec(&rows)?)
-                .execute(&cache.0)
+                .execute(&cache.pool)
                 .await?;
         }
         let rows = cache.verified_aggregates(&inst, t + 20, t + 580).await?;
@@ -367,7 +367,7 @@ mod tests {
         assert!(cache.native(&inst, 10, t, t + 600).await?.is_none());
         sqlx::query("UPDATE candle_chunks SET data=x'00' WHERE slot=?")
             .bind(t)
-            .execute(&cache.0)
+            .execute(&cache.pool)
             .await?;
         let rest = cache.verified_aggregates(&inst, t, t + 600).await?;
         assert_eq!(rest.len(), 1);

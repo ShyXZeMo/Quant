@@ -146,7 +146,7 @@ function initQxsEditor(copyProfile) {
     result=reply;
     const {inspection:i,profile:p}=reply,r=p.rules;
     const uses=i.open_interest_delays?.length;
-    const reason=uses?" · 需要币安 U 本位合约持仓量":"";
+    const reason=uses?" · 持仓量跟随所选公开行情，可聚合多所":"";
     const same=p.id===baseId;
     status("编译通过"+reason+(same?"":"。ID 已变更，请导入为副本。"),"success");
     summary.replaceChildren();

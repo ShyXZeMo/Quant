@@ -18,7 +18,7 @@ async function previewBudget(){
   estimateRequest?.abort();
   const controller=estimateRequest=new AbortController();
   try{
-    const data=await api("/api/terminal/preview",{exchange,symbol,profile},controller);
+    const data=await api("/api/terminal/preview",{exchange,symbol,profile,...QuantDesk.groupParams()},controller);
     if(controller===estimateRequest&&data.symbol===symbol&&key===ruleFeedKey()){
       ruleSpec=data;estimateError="";
     }
@@ -70,7 +70,7 @@ async function fetchRuleFeed(){
         if(older.symbol===symbol&&older.network===QuantDesk.network()&&older.bars?.at(-1)?.ts<bars[0].ts)bars=[...older.bars,...bars];
       }catch(e){if(!active())return;}
     }
-    const res=await read("/api/indicator-series",{indicator_library:m.indicator_library,interval:unit,symbol,exchange,prime:true,
+    const res=await read("/api/indicator-series",{indicator_library:m.indicator_library,interval:unit,symbol,exchange,prime:true,...QuantDesk.groupParams(),
       bars:bars.map(b=>[b.ts,b.open,b.high,b.low,b.close,b.volume]),offset:Math.max(0,bars.length-3)});
     if(!active())return;
     const val=i=>Object.fromEntries(m.indicator_library.map(d=>[d.id,res.series[d.id]?.at(i)??null]));
@@ -80,6 +80,7 @@ async function fetchRuleFeed(){
       ruleSeries.cur=ruleTiming()!=="close"&&page.forming?val(-1):closed;
       if(ruleTiming()==="close"||!page.forming)ruleSeries.prev=val(page.forming?-3:-2);
       ruleStamp=page.as_of;
+      ruleSeries.interestNote=QuantExecution.interestNote(res.open_interest_coverage);
     }
     if(unit==="1h")ruleSeries.hour=closed;
     for(const [minutes,u] of Object.entries(minuteUnits))if(u===unit)ruleSeries["m"+minutes]=closed;
@@ -191,7 +192,8 @@ function renderRuleFacts(){
     line("试算基准价",quoteFmt(limit.price)+" · "+checkedTime(limit.ts));
   }
   const ready=match&&fresh(ruleStamp);
-  txt("rule-feed-state",ruleErrors||(ready?"已收盘行情 · "+checkedTime(ruleStamp):ruleRequest||ruleTimer?"正在读取行情…":limit?"收盘试算 · "+checkedTime(limit.ts):"等待行情"));
+  const updated=["已收盘行情",checkedTime(ruleStamp),ruleSeries.interestNote].filter(Boolean).join(" · ");
+  txt("rule-feed-state",ruleErrors||(ready?updated:ruleRequest||ruleTimer?"正在读取行情…":limit?"收盘试算 · "+checkedTime(limit.ts):"等待行情"));
   ruleValues=Object.fromEntries(Object.keys(stateNames).map(k=>[k,null]));
   ruleValues.price=limit?.price??q.last;ruleValues.mark=q.mark_price??ruleValues.price;ruleValues.equity=limit?.capital;
   if(m.events){

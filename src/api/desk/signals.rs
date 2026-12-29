@@ -6,7 +6,6 @@ use crate::{
     domain::fingerprint,
     engine::Engine,
     exchange,
-    market::Dataset,
     storage::Store,
     workbench::{
         calibration,
@@ -25,6 +24,8 @@ static PERMITS: Semaphore = Semaphore::const_new(2);
 #[derive(Deserialize)]
 pub(super) struct Input {
     exchange: Option<String>,
+    #[serde(default)]
+    aggregate_exchanges: crate::exchange::venue::MarketGroup,
     symbol: String,
     profile: Value,
     #[serde(default)]
@@ -48,6 +49,9 @@ pub(super) async fn signals(
     };
     validate_range(&q)?;
     if calibration::selected(&q.profile) {
+        if !q.aggregate_exchanges.is_empty() {
+            return Err(anyhow::anyhow!("已绑定的模型使用原始信号行情").into());
+        }
         if !matches!(tape, Source::Public) {
             return Err(anyhow::anyhow!("校准历史多空请切至对应交易所的公开行情").into());
         }
@@ -115,7 +119,13 @@ async fn compute(tape: Source, q: Input, preview: bool) -> Result<Value> {
     if from >= until {
         return Ok(page);
     }
+    // Reject oversized chart queries before loading independent histories.
+    ensure!(
+        (until - from) / step <= 300_000,
+        "信号历史过长，请缩小图表范围"
+    );
     let data = Research {
+        aggregate_exchanges: q.aggregate_exchanges,
         exchange: tape.venue(q.exchange.as_deref())?,
         from,
         until,
@@ -135,52 +145,23 @@ async fn compute(tape: Source, q: Input, preview: bool) -> Result<Value> {
         source: tape.key().into(),
     };
     let (plan, simulation) = data.compile()?;
-    crate::workbench::interest::supported(data.source == "public", &data.exchange, &plan.library)?;
     let inst = tape.instrument(&data.exchange, &data.symbol).await?;
-    let (first, warmup_5m) = data.warmup(&tape, &plan, &inst).await?;
+    let (first, mut snapshot) = data.seed_data(&tape, &plan, &inst, None).await?;
     ensure!(
         (until - first) / step <= 300_000,
         "信号历史过长，请缩小图表范围"
     );
     let bars = tape.bars(&inst, interval, interval, first, until).await?;
     crate::workbench::replay::check_range(&bars, interval, first, until)?;
-    let cross = crate::workbench::cross::collect(
-        &tape,
-        &inst,
-        &plan.strategy,
-        data.first(&tape, &plan)?,
-        until,
-    )
-    .await?;
-    let open_interest = crate::workbench::interest::collect(
-        &tape,
-        &inst,
-        &plan.library,
-        data.first(&tape, &plan)?,
-        until,
-        None,
-    )
-    .await?;
+    snapshot.bars = bars;
+    snapshot.version = "图表候选".into();
     let job = Job {
         format: JOB_FORMAT.into(),
         strategy: plan.strategy.clone(),
         instrument: inst,
         simulation,
         basis: None,
-        data: Dataset {
-            open_interest,
-            ordered: None,
-            replacements: vec![],
-            cross,
-            version: "图表候选".into(),
-            interval_secs: interval,
-            events: vec![],
-            references: Default::default(),
-            archive: None,
-            trade_from: Some(from),
-            warmup_5m,
-            bars,
-        },
+        data: snapshot,
     };
     tokio::task::spawn_blocking(move||{
         if preview {return crate::engine::preview(&job,&plan);}

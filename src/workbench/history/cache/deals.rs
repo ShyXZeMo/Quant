@@ -134,7 +134,7 @@ impl Cache {
         )
         .bind(&key)
         .bind(start)
-        .fetch_optional(&self.0)
+        .fetch_optional(&self.pool)
         .await?;
         if let Some(bytes) = saved {
             let instrument = inst.clone();
@@ -156,7 +156,7 @@ impl Cache {
             .bind(&key)
             .bind(start)
             .bind(packed)
-            .execute(&self.0)
+            .execute(&self.pool)
             .await?;
         Ok(rows)
     }

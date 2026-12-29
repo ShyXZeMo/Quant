@@ -53,7 +53,7 @@
 | GET /profiles/templates | 可复用的内置策略模板，不写入当前工作区 |
 | POST /profiles/compile | 传入 source 源码和可选 parameters 对象。按当前因子库返回 profile、inputs 和 inspection，只编译，不保存 |
 | POST /profiles/source | 传入可编辑策略对象或工作台导出文件，校验后返回 source。生成规则见 [QXS 1](qxs.md) |
-| POST /indicator-series | 传入 indicator_library、interval、bars，可选 offset。每根为 [开盘秒,开,高,低,收,量]。可附 open_interest 数组。依赖 OI 且未提供时，需选择币安公开行情并传 symbol、exchange，prime 可补充预热 |
+| POST /indicator-series | 传入 indicator_library、interval、bars，可选 offset。每根为 [开盘秒,开,高,低,收,量]。可附 open_interest 快照。依赖 OI 且未提供快照时，根据公开行情的 symbol、exchange 取数。prime 可补充预热，aggregate_exchanges 可加入其他交易所 |
 | POST /profiles/normalize | 传入单条策略对象，转换并验证旧评分配置，返回可编辑策略。不保存、不启动 |
 | POST /profiles/save | revision、profile，可传 create_only。/profiles/a3/save 为相同入口 |
 | POST /profiles/activate、/profiles/delete | revision、id。/profiles/a3/delete 为删除别名 |
@@ -126,6 +126,20 @@
 - 切换工作区、交易所、合约、策略版本或 `signal_version` 时丢弃旧页。已保存任务的回测依据仍通过 `/job/signals` 读取。
 
 ### 行情与执行设置
+
+若采集时公开接口仍缺少最后一根已收盘的持仓量，`open_interest_coverage.pending_at` 给出该时刻的 UTC 秒。它不计入内部缺口，完成补采后新增的观测不会追改旧信号。
+
+公开行情的主交易所由 `exchange` 指定。直接运行的 `signal_source` 默认是 `account`，按每个执行账户解析。若指定了信号交易所，持仓量跟随信号行情。公式只声明 `OI_AT` 及其延迟，编译器自动识别依赖。
+
+普通回测、区间查询、自动回测、信号图、指标预览及直接运行可传可选字段 `aggregate_exchanges`，元素为 `gate`、`binance`、`okx`、`bitget`。例如以下两个字段表示 Gate 主行情和 Gate、币安两所持仓量。
+
+```json
+{"exchange":"gate","aggregate_exchanges":["binance"]}
+```
+
+对依赖合约持仓量的公开行情任务，历史 K 线必须来自信号交易所。缓存中的跨所补价会触发同所重取。若仍缺失，任务返回主交易所、合约、时间和采样周期，不会把其他交易所的成交价写入回测。已有快照可按原样查看。
+
+主交易所始终计入，重复项去重。省略数组表示单所。附加交易所只贡献持仓量，计算规则见[行情要求](qxs.md#行情要求)。组合参与任务复用和快照校验。显式 `open_interest` 快照、示例行情、本地归档、绑定模型与强制日档不能和在线聚合混用。指标响应与回测详情的 `result` 中，`open_interest_coverage` 记录有效点数 `points`、内部缺口数 `missing`、首个缺口的 UTC 秒 `first_gap` 和最后一个观测 `last`。
 
 币安 BTC、ETH 的单次历史回测在符合[币安日档条件](workbench.md#币安历史回测)时返回 `source: "binance-daily"`。使用 `X-Quant-Tape: public`，向 `POST /api/desk/backtest` 提交 `require_daily: true` 可限定只用日档。这时必须提供已保存的 `strategy_id`、当前 `revision`、固定 UTC 时间 `start` 和 `end`，选择 `exchange: "binance"`，采样为 60 或 300 秒。不支持动态区间、自动回测或从日档报告启动账户。条件不符时直接拒绝，不切换行情源。
 

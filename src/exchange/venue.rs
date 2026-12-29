@@ -4,7 +4,24 @@ use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::str::FromStr;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, Default, Hash)]
+/// Additional public markets on a request. Sorting and deduplication also
+/// make the request key and the order of floating point sums deterministic.
+pub type MarketGroup = std::collections::BTreeSet<Venue>;
+
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    PartialEq,
+    Ord,
+    PartialOrd,
+    Serialize,
+    Deserialize,
+    Default,
+    Hash,
+    schemars::JsonSchema,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum Venue {
     #[default]

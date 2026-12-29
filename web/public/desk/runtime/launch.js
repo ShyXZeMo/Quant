@@ -161,9 +161,12 @@ const QuantLaunch=(()=>{
     const text=el("span",a.label);
     const accountInfo=el("small",QuantDesk.platform(a.exchange)+" · "+(reason||(local()?"本地模拟":!fresh?"核对时刷新账户":modeName(a.snapshot.mode))));
     text.append(accountInfo);
-    if(!reason&&report.source==="public"&&(r.realtime||r.signal_source&&r.signal_source!=="account")){
+    const extra=r.aggregate_exchanges||report.aggregate_exchanges||[];
+    if(!reason&&report.source==="public"&&(r.realtime||r.signal_source&&r.signal_source!=="account"||extra.length)){
       const market=r.signal_source&&r.signal_source!=="account"?r.signal_exchange:a.exchange;
-      text.append(el("span","信号 · "+QuantDesk.platform(market),"batch-signal-market"));
+      const fill=market===a.exchange?"":" · 成交 "+QuantDesk.platform(a.exchange);
+      const group=extra.length?" · 持仓量 "+QuantExecution.marketLabel(market,extra):"";
+      text.append(el("span","信号 · "+QuantDesk.platform(market)+fill+group,"batch-signal-market"));
     }
     title.append(check,QuantVisual.venue(a),text);box.append(title);
     const budget=!local()&&!resume()&&!direct()?r.strategy_capital??r.capital:r.capital;

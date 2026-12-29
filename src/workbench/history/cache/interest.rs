@@ -25,7 +25,7 @@ fn parse(csv: &[u8], symbol: &str, day: i64) -> Result<Vec<OpenInterest>> {
             .and_utc()
             .timestamp();
         ensure!(
-            &r[contract] == symbol && (day..day + DAY).contains(&ts) && rows.len() < 288,
+            &r[contract] == symbol && (day..day + DAY).contains(&ts) && rows.len() < 576,
             "持仓量日期、条数或合约不正确"
         );
         rows.push(OpenInterest {
@@ -34,11 +34,38 @@ fn parse(csv: &[u8], symbol: &str, day: i64) -> Result<Vec<OpenInterest>> {
             visible_at: None,
         });
     }
-    // Some official metrics archives are out of order.
+    // The official 2020-09-01 BTC archive repeats the entire series.
+    // Accept identical observations only. Conflicting duplicates still fail.
     rows.sort_unstable_by_key(|r| r.ts);
+    rows.dedup();
     OpenInterest::validate(&rows)?;
     ensure!(!rows.is_empty(), "持仓量日归档为空");
     Ok(rows)
+}
+
+/// Only list the first official archive key when discovering the calendar.
+/// No candles or metrics files are downloaded here.
+pub(in crate::workbench) async fn first(symbol: &str) -> Result<Option<i64>> {
+    let prefix = format!("data/futures/um/daily/metrics/{symbol}/");
+    let url = format!(
+        "https://s3-ap-northeast-1.amazonaws.com/data.binance.vision?prefix={prefix}&max-keys=1"
+    );
+    let raw = quotes::historical_page(|| quotes::fetch(url.clone(), 3600)).await?;
+    let listing = std::str::from_utf8(&raw)?;
+    if !listing.contains("<Contents>") && listing.contains("</ListBucketResult>") {
+        return Ok(None);
+    }
+    let date = listing
+        .split_once(&format!("<Key>{prefix}{symbol}-metrics-"))
+        .and_then(|(_, part)| part.split_once(".zip</Key>"))
+        .context("无法确认币安持仓量归档起点，请手动指定回测起点")?
+        .0;
+    Ok(Some(
+        chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")?
+            .and_time(chrono::NaiveTime::MIN)
+            .and_utc()
+            .timestamp(),
+    ))
 }
 
 pub(in crate::workbench) async fn day(
@@ -56,7 +83,7 @@ pub(in crate::workbench) async fn day(
         )
         .bind(&key)
         .bind(day)
-        .fetch_optional(&cache.0)
+        .fetch_optional(&cache.pool)
         .await?;
         if let Some(bytes) = bytes
             && let Ok(rows) = decode(&bytes)
@@ -76,7 +103,7 @@ pub(in crate::workbench) async fn day(
             .bind(key)
             .bind(day)
             .bind(data)
-            .execute(&cache.0)
+            .execute(&cache.pool)
             .await?;
     }
     Ok(rows)
@@ -89,6 +116,8 @@ mod tests {
     fn reads_quantity_sorts_utc_and_rejects_wrong_symbol_or_timestamp() {
         let src = "create_time,symbol,sum_open_interest,sum_open_interest_value\n1970-01-01 00:10:00,BTCUSDT,2,15000\n1970-01-01 00:05:00,BTCUSDT,3,20000\n";
         let rows = parse(src.as_bytes(), "BTCUSDT", 0).unwrap();
+        let twice = format!("{src}{}", src.split_once('\n').unwrap().1);
+        assert_eq!(parse(twice.as_bytes(), "BTCUSDT", 0).unwrap(), rows);
         assert_eq!((rows[0].ts, rows[0].value), (300, 3.));
         for bad in ["ETHUSDT", "BTCUSDT"] {
             let s = src.replace("00:10:00", "00:05:00");

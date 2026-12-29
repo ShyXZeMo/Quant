@@ -1,131 +1,222 @@
 //! Public open interest has its own UTC observation clock. It is snapshotted
 //! with each job. Backtesting and resuming the snapshot require no network.
+mod venues;
 use super::{
     history::cache::{Cache, interest},
     quotes,
     tape::Source,
 };
 use crate::{
-    config::Job, domain::Instrument, exchange::venue::Venue, market::OpenInterest,
+    config::Job,
+    domain::Instrument,
+    exchange::venue::{MarketGroup, Venue},
+    market::OpenInterest,
     strategy::Library,
 };
 use anyhow::{Context, Result, ensure};
 use chrono::Utc;
 use futures_util::{StreamExt, TryStreamExt, stream};
-use serde_json::Value;
 
-const STEP: i64 = 300;
+pub(super) const STEP: i64 = 300;
 const DAY: i64 = 86400;
 
-fn decode(raw: &[u8], symbol: &str, lo: i64, hi: i64) -> Result<Vec<OpenInterest>> {
-    let data: Vec<Value> = serde_json::from_slice(raw).context("币安持仓量历史响应无效")?;
-    ensure!(data.len() <= 500, "持仓量响应超出范围");
-    let mut rows = Vec::with_capacity(data.len());
-    for item in data {
-        let ms = item["timestamp"].as_i64().context("持仓量缺少时间")?;
-        let ts = ms / 1000;
-        ensure!(
-            item["symbol"] == symbol && ms % 1000 == 0 && (lo..=hi).contains(&ts),
-            "持仓量合约、时间或精度错误"
-        );
-        let v = &item["sumOpenInterest"];
-        let value = v
-            .as_f64()
-            .or_else(|| v.as_str()?.parse().ok())
-            .context("持仓量缺少合约数量 sumOpenInterest")?;
-        rows.push(OpenInterest {
-            ts,
-            value,
-            visible_at: None,
-        });
+/// Count internal holes on the published clock, including boundaries
+/// between a frozen seed and its incremental updates.
+#[derive(Default, Clone, Copy, serde::Serialize)]
+pub(crate) struct Coverage {
+    pub points: usize,
+    pub missing: usize,
+    pub first_gap: Option<i64>,
+    last: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_at: Option<i64>,
+}
+impl Coverage {
+    /// Derive the missing tail at the snapshot boundary, never from the
+    /// wall clock when an old report is opened. A later append can resolve it.
+    pub fn through(mut self, until: i64) -> Self {
+        let close = until.div_euclid(STEP) * STEP;
+        self.pending_at = self.last.filter(|&t| t < close).map(|_| close);
+        self
     }
-    rows.sort_unstable_by_key(|r| r.ts);
-    OpenInterest::validate(&rows)?;
-    Ok(rows)
+
+    pub fn observe(&mut self, rows: &[OpenInterest]) {
+        for row in rows {
+            if let Some(last) = self.last
+                && row.ts > last + STEP
+            {
+                self.first_gap.get_or_insert(last + STEP);
+                self.missing += ((row.ts - last) / STEP - 1) as usize;
+            }
+            self.points += 1;
+            self.last = Some(row.ts);
+        }
+    }
 }
 
-pub(super) fn check(rows: &[OpenInterest], lo: i64, hi: i64, now: i64) -> Result<()> {
+/// The explicit Binance daily archive is a complete-grid contract.
+pub(super) fn check(venue: Venue, rows: &[OpenInterest], lo: i64, hi: i64, now: i64) -> Result<()> {
+    validate_public(venue, rows, lo, hi, now)?;
     let mut t = lo;
     for row in rows {
         ensure!(
-            row.ts == t,
-            "币安持仓量中断于 {}，不进行插值或跨所替换",
+            row.ts == t && row.ts <= hi,
+            "{} 持仓量中断于 {}，不进行插值或跨所替换",
+            venue.id(),
             super::replay::readable(t)
         );
         t += STEP;
     }
+    Ok(())
+}
+
+// Public APIs occasionally omit an observation inside an otherwise valid
+// response. Keep the real timestamps sparse: OI_AT uses an exact lookup and
+// returns unknown at those instants. Never extrapolate a missing market tail.
+fn validate_public(venue: Venue, rows: &[OpenInterest], lo: i64, hi: i64, now: i64) -> Result<()> {
+    OpenInterest::validate(rows)?;
+    ensure!(
+        rows.first().is_none_or(|r| r.ts >= lo) && rows.last().is_none_or(|r| r.ts <= hi),
+        "{} 持仓量超出请求区间",
+        venue.id()
+    );
+    let t = rows.last().map_or(lo, |r| r.ts + STEP);
     if t <= hi {
         // The timestamp of the very last bucket may precede its publication.
         // An unobserved value stays unknown. The next update can publish it
         // for lagged readers but must never rewrite a previous decision.
-        if t == hi && t > now - 120 {
+        let grace = match venue {
+            Venue::Gate | Venue::Bitget => STEP,
+            _ => 120,
+        };
+        if t == hi && t > now - grace {
             return Ok(());
         }
-        return Err(
-            quotes::Unpublished(format!("币安持仓量（{}）", super::replay::readable(t))).into(),
-        );
+        return Err(quotes::Unpublished(format!(
+            "{} 持仓量（{}）",
+            venue.id(),
+            super::replay::readable(t)
+        ))
+        .into());
     }
     Ok(())
 }
 
-async fn read(symbol: &str, lo: i64, hi: i64, cache: Option<&Cache>) -> Result<Vec<OpenInterest>> {
+pub(crate) fn supported(public: bool, lib: &Library) -> Result<()> {
+    ensure!(
+        !lib.uses_open_interest() || public,
+        "策略需要合约持仓量，请选择交易所公开行情，或在离线任务中提供 data.open_interest"
+    );
+    Ok(())
+}
+
+/// Exact inner join on UTC seconds. A missing contributor suppresses that
+/// timestamp for the entire group. Never add different clocks by row index.
+fn combine(sum: &mut Vec<OpenInterest>, leg: &[OpenInterest]) -> Result<()> {
+    let mut leg = leg.iter().peekable();
+    sum.retain_mut(|total| {
+        while leg.next_if(|p| p.ts < total.ts).is_some() {}
+        let Some(part) = leg.next_if(|p| p.ts == total.ts) else {
+            return false;
+        };
+        total.value += part.value;
+        total.visible_at = total.visible_at.max(part.visible_at);
+        true
+    });
+    OpenInterest::validate(sum)
+}
+
+fn markets(primary: Venue, extra: &MarketGroup) -> MarketGroup {
+    let mut group = extra.clone();
+    group.insert(primary);
+    group
+}
+
+/// Calendar discovery only. Leave one bucket of margin on moving windows
+/// so the first observation survives a close while the job is queued.
+pub(super) async fn earliest(
+    primary: Venue,
+    extra: &MarketGroup,
+    symbol: &str,
+    now: i64,
+) -> Result<(Venue, i64)> {
+    let mut first = (primary, 0);
+    for venue in markets(primary, extra) {
+        let at = match venue {
+            Venue::Binance => interest::first(&venue.contract(symbol)?)
+                .await?
+                .unwrap_or((now / DAY - 27) * DAY),
+            Venue::Bitget => {
+                venues::bitget_window(symbol, now)
+                    .await?
+                    .first()
+                    .context("无法确定 Bitget 持仓量起点")?
+                    .ts
+                    + STEP
+            }
+            _ => venues::rolling_limit(venue, now).context("无法确定持仓量起点")? + STEP,
+        };
+        if at > first.1 {
+            first = (venue, at);
+        }
+    }
+    Ok(first)
+}
+
+async fn read(
+    inst: &Instrument,
+    extra: &MarketGroup,
+    lo: i64,
+    hi: i64,
+    cache: Option<&Cache>,
+) -> Result<Vec<OpenInterest>> {
     if lo > hi {
         return Ok(vec![]);
     }
     let now = Utc::now().timestamp();
     ensure!(
-        lo >= 0 && hi <= now && hi - lo <= STEP * 1_100_000,
+        lo >= 0 && hi <= now && hi - lo <= STEP * 1_100_000 && lo % STEP == 0 && hi % STEP == 0,
         "持仓量查询区间无效或过长"
     );
-    let contract = Venue::Binance.contract(symbol)?;
-    let cut = (now / DAY - 27) * DAY;
-    let mut rows = vec![];
-    if lo < cut {
-        let days = (lo / DAY..=hi.min(cut - 1) / DAY).map(|i| i * DAY);
-        let contract = &contract;
-        let mut pending = stream::iter(days)
-            .map(|day| async move {
-                interest::day(cache, contract, day).await.with_context(|| {
-                    format!(
-                        "读取 {contract} 的持仓量日归档 {}",
-                        super::replay::readable(day)
-                    )
-                })
-            })
-            .buffered(3);
-        while let Some(block) = pending.try_next().await? {
-            rows.extend(block.into_iter().filter(|v| (lo..=hi).contains(&v.ts)))
+    let group = markets(inst.exchange.parse()?, extra);
+    // Check the shortest windows before requesting any larger history.
+    for &venue in &group {
+        if let Some(first) = venues::rolling_limit(venue, now) {
+            ensure!(
+                lo >= first,
+                "{} 的 5 分钟持仓量从 {} 起可用，未覆盖含预热的起点 {}。请缩短区间或提供离线快照",
+                venue.id(),
+                super::replay::readable((first + STEP - 1) / STEP * STEP),
+                super::replay::readable(lo)
+            );
         }
     }
-    let mut start = lo.max(cut);
-    while start <= hi {
-        let end = hi.min(start + 499 * STEP);
-        let url = format!(
-            "https://fapi.binance.com/futures/data/openInterestHist?symbol={contract}&period=5m&startTime={}&endTime={}&limit=500",
-            start * 1000,
-            end * 1000 + 1
-        );
-        let data = quotes::historical_page(|| quotes::window(url.clone(), end)).await?;
-        rows.extend(decode(&data, &contract, start, end)?);
-        start = end + STEP;
+    // Fetch independently but consume in the canonical order on every run.
+    let mut legs = stream::iter(group)
+        .map(|venue| async move {
+            let rows = match venue {
+                Venue::Binance => venues::binance(&inst.symbol, lo, hi, now, cache).await,
+                Venue::Gate => venues::gate(inst, lo, hi, now).await,
+                Venue::Okx => venues::okx(&inst.symbol, lo, hi).await,
+                Venue::Bitget => venues::bitget(&inst.symbol, lo, hi).await,
+            }
+            .with_context(|| format!("读取 {} {} 合约持仓量", venue.id(), inst.symbol))?;
+            validate_public(venue, &rows, lo, hi, now)?;
+            Ok::<_, anyhow::Error>(rows)
+        })
+        .buffered(4);
+    let mut sum = legs.try_next().await?.context("缺少行情来源")?;
+    while let Some(rows) = legs.try_next().await? {
+        combine(&mut sum, &rows)?;
     }
-    OpenInterest::validate(&rows)?;
-    check(&rows, lo, hi, now)?;
-    Ok(rows)
-}
-
-pub(crate) fn supported(public: bool, exchange: &str, lib: &Library) -> Result<()> {
-    ensure!(
-        !lib.uses_open_interest() || (public && exchange == "binance"),
-        "策略使用合约持仓量，请选择币安 U 本位公开行情，或在离线任务中提供 data.open_interest"
-    );
-    Ok(())
+    Ok(sum)
 }
 
 pub(crate) async fn collect(
     source: &Source,
     inst: &Instrument,
     lib: &Library,
+    extra: &MarketGroup,
     start: i64,
     end: i64,
     cache: Option<&Cache>,
@@ -133,10 +224,10 @@ pub(crate) async fn collect(
     let Some(delay) = lib.interest_delays().max() else {
         return Ok(vec![]);
     };
-    supported(matches!(source, Source::Public), &inst.exchange, lib)?;
+    supported(matches!(source, Source::Public), lib)?;
     let lo = (start.div_euclid(STEP) + 1) * STEP - i64::from(delay);
     let hi = end.div_euclid(STEP) * STEP;
-    let rows = read(&inst.symbol, lo, hi, cache).await?;
+    let rows = read(inst, extra, lo, hi, cache).await?;
     ensure!(!rows.is_empty(), "行情区间没有已发布的持仓量");
     Ok(rows)
 }
@@ -154,17 +245,24 @@ pub(super) async fn next(
         return Ok(vec![]);
     };
     ensure!(
-        inst.exchange == "binance" && inst.symbol == job.strategy.symbol,
+        inst.symbol == job.strategy.symbol,
         "持仓量来源与策略合约不匹配"
     );
     let hi = end.div_euclid(STEP) * STEP;
     if hi <= start {
         return Ok(vec![]);
     }
-    let mut rows = read(&inst.symbol, previous.ts + STEP, hi, cache).await?;
+    let mut rows = read(
+        inst,
+        &job.data.aggregate_exchanges,
+        previous.ts + STEP,
+        hi,
+        cache,
+    )
+    .await?;
     for row in &mut rows {
         if row.ts <= start {
-            row.visible_at = Some(start + 1)
+            row.visible_at = Some(row.visible().max(start + 1))
         }
     }
     Ok(rows)
@@ -173,36 +271,136 @@ pub(super) async fn next(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
     #[test]
-    fn never_substitute_notional_or_backfill_an_earlier_gap() {
-        let data = r#"[{"symbol":"BTCUSDT","timestamp":300000,"sumOpenInterest":"12.3","sumOpenInterestValue":"300000"}]"#;
-        let rows = decode(data.as_bytes(), "BTCUSDT", 300, 600).unwrap();
-        assert_eq!(rows[0].value, 12.3);
-        assert!(decode(data.as_bytes(), "ETHUSDT", 300, 600).is_err());
+    fn aggregate_requires_every_leg_at_the_same_time_and_obeys_visibility() -> Result<()> {
+        let q = |ts, value, visible_at| OpenInterest {
+            ts,
+            value,
+            visible_at,
+        };
+        let mut first = vec![q(300, 1., Some(306)), q(600, 2., None)];
+        let second = vec![q(300, 3., Some(309))];
+        check(Venue::Gate, &second, 300, 600, 780)?;
+        combine(&mut first, &second)?;
+        assert_eq!(first.len(), 1);
+        assert_eq!(OpenInterest::at(&first, 300, 308), None);
+        assert_eq!(OpenInterest::at(&first, 300, 309), Some(4.));
+        assert_eq!(OpenInterest::at(&first, 600, 1000), None);
+        combine(&mut first, &[q(600, 1., None)])?;
+        assert!(first.is_empty());
+        let mut partial = vec![q(300, 1., None), q(900, 2., None), q(1200, 3., None)];
+        let other = vec![q(300, 1., None), q(600, 10., None), q(1200, 4., None)];
+        validate_public(Venue::Gate, &partial, 300, 1200, 1500)?;
+        combine(&mut partial, &other)?;
+        assert_eq!(partial, vec![q(300, 2., None), q(1200, 7., None)]);
+        assert!(OpenInterest::at(&partial, 900, 1200).is_none());
+        let mut coverage = Coverage::default();
+        coverage.observe(&partial[..1]);
+        coverage.observe(&[]);
+        coverage.observe(&partial[1..]);
+        assert_eq!(coverage.points, 2);
+        assert_eq!(coverage.missing, 2);
+        assert_eq!(coverage.first_gap, Some(600));
+        assert_eq!(coverage.through(1499).pending_at, None);
+        assert_eq!(coverage.through(1500).pending_at, Some(1500));
+        coverage.observe(&[q(1500, 2., Some(1550))]);
+        assert_eq!(coverage.through(1560).pending_at, None);
+        assert_eq!(coverage.missing, 2);
+        assert!(check(Venue::Gate, &second, 300, 600, 900).is_err());
         assert!(
-            decode(
-                data.replace("sumOpenInterest", "x").as_bytes(),
-                "BTCUSDT",
+            check(
+                Venue::Gate,
+                &[q(300, 1., None), q(900, 2., None)],
                 300,
-                600
+                900,
+                903
             )
             .is_err()
         );
-        assert!(check(&rows, 300, 600, 605).is_ok());
-        assert!(check(&rows, 0, 600, 605).is_err());
-        assert!(check(&rows, 300, 600, 900).is_err());
-        assert!(check(&rows, 300, 900, 905).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn group_is_canonical_and_vetted_by_the_shared_venue_type() -> Result<()> {
+        let a: MarketGroup = serde_json::from_value(json!(["binance", "gate", "gate"]))?;
+        let b: MarketGroup = serde_json::from_value(json!(["gate", "binance"]))?;
+        assert_eq!(a, b);
+        assert_eq!(a.len(), 2);
+        assert!(serde_json::from_value::<MarketGroup>(json!(["spot"])).is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "reads the four public exchanges without a trading account"]
+    async fn public_markets_match_independent_snapshots() -> Result<()> {
+        let end = (Utc::now().timestamp() / STEP - 3) * STEP;
+        let lo = end - 2 * STEP;
+        for symbol in ["ETH_USDT", "BTC_USDT"] {
+            let mut sum = vec![0.; 3];
+            let mut group = MarketGroup::new();
+            for venue in [Venue::Gate, Venue::Bitget, Venue::Okx, Venue::Binance] {
+                let inst = Source::Public.instrument(venue.id(), symbol).await?;
+                let rows = read(&inst, &MarketGroup::new(), lo, end, None).await?;
+                assert_eq!(rows.len(), 3);
+                for (s, row) in sum.iter_mut().zip(&rows) {
+                    assert!(row.value > 0.);
+                    *s += row.value;
+                }
+                println!("{symbol} {} {} {}", venue.id(), end, rows[2].value);
+                group.insert(venue);
+            }
+            let inst = Source::Public.instrument("gate", symbol).await?;
+            let combined = read(&inst, &group, lo, end, None).await?;
+            assert_eq!(combined.iter().map(|r| r.value).collect::<Vec<_>>(), sum);
+            // Simulate a frozen seed followed by a late middle publication.
+            // The job's execution market is deliberately not the signal one.
+            let mut job: Job = crate::domain::decode(include_bytes!("../../examples/rising.json"))?;
+            job.instrument.exchange = "okx".into();
+            job.strategy.symbol = symbol.into();
+            job.data.open_interest = combined[..1].to_vec();
+            group.remove(&Venue::Gate);
+            job.data.aggregate_exchanges = group;
+            let middle = end - STEP;
+            let update = next(&job, &inst, middle, end, None).await?;
+            assert_eq!(update.len(), 2);
+            assert_eq!(update[0].value, sum[1]);
+            assert_eq!(update[1], combined[2]);
+            assert_eq!(OpenInterest::at(&update, middle, middle), None);
+            assert_eq!(OpenInterest::at(&update, middle, end), Some(sum[1]));
+            println!("{symbol} {} sum {}", end, sum[2]);
+        }
+        Ok(())
+    }
+    #[test]
+    fn archive_never_backfills_an_earlier_gap() {
+        let rows = [OpenInterest {
+            ts: 300,
+            value: 12.3,
+            visible_at: None,
+        }];
+        assert!(check(Venue::Binance, &rows, 300, 600, 605).is_ok());
+        assert!(check(Venue::Binance, &rows, 0, 600, 605).is_err());
+        assert!(check(Venue::Binance, &rows, 300, 600, 900).is_err());
+        assert!(check(Venue::Binance, &rows, 300, 900, 905).is_err());
     }
     #[tokio::test]
     #[ignore = "read-only verified Binance daily archive and recent public REST observation"]
     async fn public_quantity_archive_and_rest() -> Result<()> {
         let now = Utc::now().timestamp();
         let day = (now / DAY - 40) * DAY;
-        let past = read("BTC_USDT", day, day + DAY - STEP, None).await?;
+        let past = venues::binance("BTC_USDT", day, day + DAY - STEP, now, None).await?;
+        check(Venue::Binance, &past, day, day + DAY - STEP, now)?;
         assert_eq!(past.len(), 288);
-        let end = (now / STEP - 1) * STEP;
-        let recent = read("ETH_USDT", end - 501 * STEP, end, None).await?;
-        assert_eq!(recent.len(), 502);
+        // Public REST can contain interior gaps. Validate paging, bounds
+        // and ordering independently of completeness of the recent tape.
+        let end = (now / STEP - 3) * STEP;
+        let recent = venues::binance_rest("ETHUSDT", end - 501 * STEP, end).await?;
+        validate_public(Venue::Binance, &recent, end - 501 * STEP, end, now)?;
+        assert!(recent.first().is_some_and(|p| p.ts == end - 501 * STEP));
+        assert!(recent.last().is_some_and(|p| p.ts == end));
+        assert!((2..=502).contains(&recent.len()));
         assert!(past.iter().chain(&recent).all(|v| v.value > 0.));
         Ok(())
     }

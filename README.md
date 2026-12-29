@@ -4,6 +4,11 @@
 
 [下载稳定版](https://github.com/ShyXZeMo/Quant/releases/latest) · [工作台](docs/workbench.md) · [安装与备份](docs/operations.md) · [软件更新](docs/updates.md) · [MCP 服务](docs/mcp-setup.md)
 
+## 0.4.6 · 持仓量跟随行情来源
+
+- 策略使用合约持仓量时，默认读取所选信号行情交易所的持仓量。Gate、Binance、OKX、Bitget 共用同一套指标，无需逐个配置。
+- 在行情来源中可选多家交易所聚合持仓量。系统先统一单位、对齐时间，再按完整数据求和。缺少来源时显示原因，避免把缺失值当作零。交易执行仍使用所选账户的交易所。
+
 ## 0.4.5 · 实时成交允许跳号
 
 - Gate、Bitget、OKX 和 Binance 的实时逐笔允许成交编号向前跳过任意数量。模拟和实盘会立即接收下一笔有效成交，跳号本身不会触发补读、等待收盘或暂停任务。
@@ -16,7 +21,8 @@
 
 ## 0.4.3 · 工作台币安历史回测
 
-- 在「策略工作台」选择已保存的 BTC 或 ETH 收盘策略，点「币安历史回测」。可直接查看单次任务进度和报告。含持仓量的策略会一并读取同合约的 5 分钟持仓量。
+- 在「策略工作台」点「用当前版本回测」，持仓量自动跟随主行情。直接运行默认跟随账户。需要多所合计时，在[行情设置](docs/workbench.md#跟随行情与聚合持仓量)中选择附加交易所，沿用原策略公式。
+- 需要单独核验币安日档时，选择已保存的 BTC 或 ETH 收盘策略，点「币安历史回测」。可直接查看单次任务进度和报告。
 - 在 1 分钟日档报告中点「逐笔复核」，可使用入场时的价格轨道分别核算首仓和加仓，导出 CSV。复核不会改写原报告，未平仓或同分钟双触不推断结果。
 - [币安日归档](docs/workbench.md#币安历史回测)只覆盖已经发布的完整 UTC 日。回测校验 K 线和持仓量，缺失时停止，不切换交易所，也不会开启自动回测或交易。
 - 行情文件在行情源菜单中导入。策略、订单和报告集中在策略工作台和回测研究，旧工具链接会自动跳转。
@@ -188,7 +194,7 @@ cargo run --locked -- --data ./local/data web
 
 - 在 Windows 的开发环境运行 `powershell -File tools/build-windows.ps1`，或在 Linux 运行 `sh tools/build-linux.sh`。
 - 已构建时可执行 `python tools/notices.py` 和 `python tools/package.py windows` 或 `python tools/package.py linux`。运行 `python tools/package.py source` 可单独打包源码。打包工具只拷贝发布清单的资源。
-- 验证解压后的安装包可用 `python tools/smoke.py dist/QuantXZeMo-Windows-x64-v0.4.5`，Linux 换成对应目录。
+- 验证解压后的安装包可用 `python tools/smoke.py dist/QuantXZeMo-Windows-x64-v0.4.6`，Linux 换成对应目录。
 - [代码分层与扩展](docs/architecture.md) 说明从哪里添加函数、行情或新执行能力。依赖信息和随附声明见 `THIRD_PARTY_NOTICES.txt`。
 
 ### 兼容范围

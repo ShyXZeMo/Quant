@@ -9,21 +9,35 @@ const QuantDesk = (() => {
     return Object.hasOwn(venues,saved)?saved:"gate";
   };
   const venue=()=>archive?.instrument.exchange||preferred();
+  const group=()=>network()==="mainnet"?(localStorage.getItem("qx.aggregate."+current)||"")
+    .split(",").filter(v=>Object.hasOwn(venues,v)&&v!==preferred()):[];
+  const groupParams=(selected=group())=>selected.length?{aggregate_exchanges:selected}:{};
   const platform=key=>venues[key||venue()]||key||venue();
+  function refreshTape(){
+    // Reopen only the selected saved strategy after a market change.
+    // The workspace consumes this link without changing the active strategy.
+    if(location.hash==="#strategies"){
+      const id=document.querySelector("#profile-list .selected[data-profile-id]")?.dataset.profileId;
+      if(id)history.replaceState(null,"",location.pathname+location.search+"#strategies/"+encodeURIComponent(id));
+    }
+    QuantSession.refresh();
+  }
   window.addEventListener("storage",event=>{
-    if(current&&["qx.tape."+current,"qx.venue."+current].includes(event.key))QuantSession.refresh();
+    if(current&&["qx.tape."+current,"qx.venue."+current,"qx.aggregate."+current].includes(event.key))refreshTape();
   });
   const json = (body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"Content-Type":"application/json"}});
   const context=()=>document.body.classList.contains("research-page")?"research":"terminal";
   const selected=()=>tape||localStorage.getItem("qx.tape."+current)||"public";
   const network=()=>selected()==="public"?"mainnet":selected()==="sample"?"sample":"archive";
   const label=()=>({mainnet:"公开行情",sample:"示例行情",archive:"本地归档"})[network()];
-  const onTape=(id,platform=preferred())=>{
-    if(id===selected()&&platform===preferred())return;
+  const onTape=(id,platform=preferred(),extra=group())=>{
+    const combined=Object.keys(venues).filter(v=>v!==platform&&extra.includes(v)).join(",");
+    if(id===selected()&&platform===preferred()&&(id!=="public"||combined===group().join(",")))return;
+    if(id==="public")localStorage.setItem("qx.aggregate."+current,combined);
     if(["public","sample"].includes(id)&&Object.hasOwn(venues,platform))
       localStorage.setItem("qx.venue."+current,platform);
     localStorage.setItem("qx.tape."+current,id);
-    QuantSession.refresh();
+    refreshTape();
   };
   async function session(signal){
     const options={credentials:"same-origin",cache:"no-store",signal};
@@ -110,5 +124,5 @@ const QuantDesk = (() => {
     }
     return [...choices.values()];
   }
-  return {uniqueProfiles,request,read,selected,label,network,onTape,matches,venue,venues,preferred,platform,archive:()=>archive,workspace:()=>current};
+  return {uniqueProfiles,request,read,selected,label,network,onTape,matches,venue,venues,preferred,platform,group,groupParams,archive:()=>archive,workspace:()=>current};
 })();
