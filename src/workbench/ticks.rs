@@ -385,7 +385,7 @@ async fn trade_socket(
                 let batch = feed.trades(text.as_bytes())?;
                 // The first batch of a reconnected stream was sent before we
                 // received its acknowledgement. Retain the fresh overlap for
-                // the sequence verifier. Charts still bootstrap separately.
+                // the reconnect overlap. Charts still bootstrap separately.
                 let stream = accumulator.get_or_insert_with(|| {
                     Accumulator::new(if marks.is_some() { now - 15000 } else { now })
                 });

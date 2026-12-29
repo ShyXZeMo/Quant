@@ -4,6 +4,11 @@
 
 [下载稳定版](https://github.com/ShyXZeMo/Quant/releases/latest) · [工作台](docs/workbench.md) · [安装与备份](docs/operations.md) · [软件更新](docs/updates.md) · [MCP 服务](docs/mcp-setup.md)
 
+## 0.4.5 · 实时成交允许跳号
+
+- Gate、Bitget、OKX 和 Binance 的实时逐笔允许成交编号向前跳过任意数量。模拟和实盘会立即接收下一笔有效成交，跳号本身不会触发补读、等待收盘或暂停任务。
+- 连接正常时，系统也不会通过编号发现实际漏发的成交。断线重连或订阅积压后仍会核对同合约的公开成交。历史回测、委托时效和账户对账规则保持不变。
+
 ## 0.4.4 · 升级检查与策略库批量操作
 
 - 保留交易所原始回执，单独记录通过人工核对、账户身份、空仓和无挂单检查的已接受委托。升级时分别提示待对账、未核对委托、待确认、后台回测和自动回测。旧站点请先查看[更新说明](docs/updates.md)。
@@ -183,7 +188,7 @@ cargo run --locked -- --data ./local/data web
 
 - 在 Windows 的开发环境运行 `powershell -File tools/build-windows.ps1`，或在 Linux 运行 `sh tools/build-linux.sh`。
 - 已构建时可执行 `python tools/notices.py` 和 `python tools/package.py windows` 或 `python tools/package.py linux`。运行 `python tools/package.py source` 可单独打包源码。打包工具只拷贝发布清单的资源。
-- 验证解压后的安装包可用 `python tools/smoke.py dist/QuantXZeMo-Windows-x64-v0.4.4`，Linux 换成对应目录。
+- 验证解压后的安装包可用 `python tools/smoke.py dist/QuantXZeMo-Windows-x64-v0.4.5`，Linux 换成对应目录。
 - [代码分层与扩展](docs/architecture.md) 说明从哪里添加函数、行情或新执行能力。依赖信息和随附声明见 `THIRD_PARTY_NOTICES.txt`。
 
 ### 兼容范围

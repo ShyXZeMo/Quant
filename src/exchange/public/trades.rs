@@ -15,7 +15,7 @@ pub(crate) struct Print {
 }
 
 /// Gate assigns IDs to internal transfers as well as public matches. Keep
-/// their sequence evidence separate from prices, volume and execution.
+/// these notices separate from prices, volume and execution.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum TradeUpdate {
     Market(Print),

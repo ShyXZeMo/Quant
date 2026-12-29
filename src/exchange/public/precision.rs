@@ -1,6 +1,5 @@
 //! Public derivatives feeds used by execution. Normalize sizes to base
 //! currency here so the broker never receives exchange-specific contracts.
-pub(crate) mod gate;
 use super::{Feed, Venue, number, trades::Print};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -233,7 +232,7 @@ impl Feed {
     }
 
     // A bounded same-contract REST overlap repairs a disconnected stream.
-    // Bitget transaction IDs increase, but are not consecutive integers.
+    // Numeric distances only size a query. They never establish data loss.
     pub(crate) fn recovery_url(
         &self,
         anchor: Print,
@@ -290,6 +289,29 @@ impl Feed {
         })
     }
 
+    // On an actual reconnect a busy Gate second may hide the overlap.
+    // An offset is just a seek hint. Always verify the exact two records.
+    pub(crate) fn older_gate_page(
+        &self,
+        bytes: &[u8],
+        anchor: Print,
+        end: Print,
+    ) -> Result<Option<u64>> {
+        if self.venue != Venue::Gate {
+            return Ok(None);
+        }
+        let value: Value = serde_json::from_slice(bytes)?;
+        let rows = trade_rows(Venue::Gate, &value)?;
+        if !matches!(rows.len(), 64 | 1000)
+            || trade_id(Venue::Gate, rows.last().unwrap())? <= anchor.id
+        {
+            return Ok(None);
+        }
+        let high = trade_id(Venue::Gate, &rows[0])?;
+        let offset = high.saturating_sub(end.id).saturating_sub(48);
+        Ok((1..=7000).contains(&offset).then_some(offset))
+    }
+
     pub(crate) fn recover(
         &self,
         bytes: &[u8],
@@ -313,10 +335,7 @@ impl Feed {
                 continue;
             }
             if let Some(prev) = last {
-                ensure!(
-                    seq > prev && (self.venue == Venue::Bitget || seq - prev == 1),
-                    "补读成交编号不连续"
-                );
+                ensure!(seq > prev, "补读成交编号重复或倒序");
             }
             last = Some(seq);
             let Some(row) = trade(self.venue, &id, self.contract, seq, row)? else {
@@ -508,9 +527,8 @@ mod tests {
                 .is_err()
             );
             assert_eq!(
-                f.recover(encode(&[10, 13]).as_bytes(), p(10), Some(p(13)))
-                    .is_ok(),
-                venue == "bitget"
+                f.recover(encode(&[10, 13]).as_bytes(), p(10), Some(p(13)))?,
+                [p(13)]
             );
         }
         Ok(())

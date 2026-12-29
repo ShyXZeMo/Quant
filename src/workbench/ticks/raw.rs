@@ -2,10 +2,7 @@
 //! latest-value channel. A short disconnect can be repaired only with a
 //! verified overlap of the same public contract. No cross-venue substitution.
 use super::{Instrument, MarkEvent, Print, Receiver, TradeUpdate, channel};
-use crate::exchange::public::{
-    Feed,
-    precision::{Mark, gate},
-};
+use crate::exchange::public::{Feed, precision::Mark};
 use crate::workbench::quotes;
 use anyhow::{Context, Result, ensure};
 use std::{collections::VecDeque, time::Duration};
@@ -14,22 +11,19 @@ use tokio::{
     time::{Instant, sleep, timeout},
 };
 
-mod verify;
 type Trades = broadcast::Receiver<Option<TradeUpdate>>;
 
 pub(in crate::workbench) struct Raw {
     _keep: Receiver,
     stream: Trades,
-    audit: Option<Trades>,
     contract: Instrument,
     ready: VecDeque<Print>,
     last: Option<Print>,
-    // End of a contiguous run of explicitly flagged internal IDs immediately
-    // following last. A time or sequence gap still requires an overlap.
+    // The latest explicit internal record cannot also be a market trade.
     internal: Option<(u64, i64)>,
     checked: Instant,
-    // Unknown continuity is different from a proven sequence hole.
-    // A socket restart by itself is not evidence of a lost trade.
+    // Only a transport event triggers a mandatory overlap. Public trade
+    // IDs order the records but need not be consecutive on any venue.
     interrupted: Option<&'static str>,
     marks: broadcast::Receiver<MarkEvent>,
     head: Option<MarkEvent>,
@@ -43,7 +37,6 @@ pub(in crate::workbench) fn raw(inst: &Instrument, step: u32) -> Result<Raw> {
     Ok(Raw {
         _keep,
         stream: tx.prints.subscribe(),
-        audit: (inst.exchange == "gate").then(|| tx.prints.subscribe()),
         contract: inst.clone(),
         ready: VecDeque::new(),
         last: None,
@@ -145,7 +138,7 @@ impl Raw {
         if self.ready.is_empty() {
             // A quiet market is not a disconnect. If the socket resumes
             // during a precautionary REST probe, process the stream event
-            // immediately, retaining mandatory gap and reconnect checks.
+            // immediately, retaining checks after a transport interruption.
             let message = match timeout(wait, self.stream.recv()).await {
                 Ok(msg) => msg,
                 Err(_)
@@ -162,8 +155,8 @@ impl Raw {
                         probe=Self::probe(&feed, anchor)=>{
                             self.checked = Instant::now();
                             // A failed optional read (including a shared host
-                            // cooldown) does not prove a hole. Mandatory repair
-                            // will still fail closed on any throttle or gap.
+                            // cooldown) cannot establish a disconnect. Mandatory
+                            // recovery still requires a confirmed overlap.
                             if let Ok(rows) = probe {
                                 self.ready.extend(rows);
                             }
@@ -181,10 +174,9 @@ impl Raw {
                     if let Some(a) = self.last {
                         ensure!(id != a.id, "同一成交编号的类型发生变化");
                         let (prev, at) = self.internal.unwrap_or((a.id, a.ms));
-                        if prev.checked_add(1) == Some(id) && ms >= at {
+                        if id > prev {
+                            ensure!(ms >= at, "内部成交时间倒退");
                             self.internal = Some((id, ms));
-                        } else if id > prev {
-                            self.interrupted = Some("内部成交编号或时间不连续");
                         }
                     }
                     return Ok(None);
@@ -205,8 +197,8 @@ impl Raw {
                                 "内部成交与公开成交的编号或时间冲突"
                             );
                         }
-                        if self.needs_repair(a, p) {
-                            self.repair(a, p).await?;
+                        if let Some(reason) = self.interrupted {
+                            self.repair(a, p, reason).await?;
                         } else {
                             self.ready.push_back(p);
                         }
@@ -215,10 +207,7 @@ impl Raw {
                     }
                     self.interrupted = None;
                 }
-                // Wait for a real right-hand edge. A consecutive print
-                // proves continuity on sequence-numbered feeds even if
-                // the REST service is slow. On a sparse feed require
-                // both edges of a reconnect in the same REST response.
+                // Wait for the next real market print before checking the overlap.
                 Ok(None) => self.interrupted = self.last.map(|_| "行情重连"),
                 Err(broadcast::error::RecvError::Lagged(_)) => {
                     self.interrupted = self.last.map(|_| "订阅积压")
@@ -240,13 +229,6 @@ impl Raw {
             Ok(None)
         }
     }
-    fn needs_repair(&self, anchor: Print, next: Print) -> bool {
-        if self.contract.exchange == "bitget" {
-            self.interrupted.is_some()
-        } else {
-            self.internal.map_or(anchor.id, |(id, _)| id).checked_add(1) != Some(next.id)
-        }
-    }
 
     // A quiet-market probe is best effort and preempted by the socket.
     // Never block the next print on a long archive download or a stale page.
@@ -258,29 +240,20 @@ impl Raw {
         feed.recover(&data, anchor, None)
     }
 
-    async fn repair(&mut self, anchor: Print, required: Print) -> Result<()> {
+    async fn repair(&mut self, anchor: Print, required: Print, reason: &str) -> Result<()> {
         let feed = Feed::new(&self.contract, 60)?;
-        let rows = repair_gap(
-            &feed,
-            anchor,
-            required,
-            self.audit.as_mut(),
-            quotes::live_tail,
-        )
-        .await
-        .with_context(|| {
-            format!(
-                "{} {} {}后逐笔缺口无法核实，停止推进（成交编号 {} → {}）",
-                self.contract.exchange,
-                self.contract.symbol,
-                self.interrupted.unwrap_or("成交跳号"),
-                anchor.id,
-                required.id
-            )
-        })?;
+        let rows = recover_overlap(&feed, anchor, required, quotes::live_tail)
+            .await
+            .with_context(|| {
+                format!(
+                    "{} {} {reason}后逐笔重叠记录无法核实，停止推进（成交编号 {} → {}）",
+                    self.contract.exchange, self.contract.symbol, anchor.id, required.id
+                )
+            })?;
         if let Some((id, ms)) = self.internal {
             ensure!(
-                rows.first().is_some_and(|p| p.id > id && p.ms >= ms),
+                rows.iter()
+                    .all(|p| (p.id < id && p.ms <= ms) || (p.id > id && p.ms >= ms)),
                 "补读与内部成交编号冲突"
             );
         }
@@ -290,14 +263,12 @@ impl Raw {
     }
 }
 
-// A real hole is never bridged by a candle, an unverified successor or
-// data from a different venue. Enlarge only when an actual page was too
-// short. Leave time inside the independent execution freshness deadline.
-async fn repair_gap<F: Future<Output = Result<Vec<u8>>>>(
+// A transport interruption requires a same-contract overlap. Return only
+// published prints up to the right edge, never an inferred fill.
+async fn recover_overlap<F: Future<Output = Result<Vec<u8>>>>(
     feed: &Feed,
     anchor: Print,
     required: Print,
-    mut audit: Option<&mut Trades>,
     mut request: impl FnMut(String) -> F,
 ) -> Result<Vec<Print>> {
     let mut wide = false;
@@ -321,23 +292,9 @@ async fn repair_gap<F: Future<Output = Result<Vec<u8>>>>(
             Ok(Ok(bytes)) => match feed.recover(&bytes, anchor, Some(required)) {
                 Ok(rows) => return Ok(rows),
                 Err(e) => {
-                    match feed.gate_hint(&bytes, anchor, required)? {
-                        gate::Hint::Offset(by) => {
-                            offset = (offset + by).min(7000);
-                        }
-                        gate::Hint::Verify => {
-                            return verify::confirm(
-                                feed,
-                                anchor,
-                                required,
-                                audit.take(),
-                                &mut request,
-                            )
-                            .await
-                            .context("Gate 同一合约的逐笔与收盘核验未通过");
-                        }
-                        gate::Hint::Retry => offset = 0,
-                    }
+                    offset = feed
+                        .older_gate_page(&bytes, anchor, required)?
+                        .map_or(0, |by| (offset + by).min(7000));
                     wide = true;
                     last = Some(e);
                 }
@@ -370,7 +327,6 @@ mod tests {
     ) -> Raw {
         Raw {
             _keep: tokio::sync::watch::channel(None).1,
-            audit: Some(stream.resubscribe()),
             stream,
             contract: instrument(),
             ready: VecDeque::new(),
@@ -396,7 +352,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn gate_internal_ids_prove_sequence_but_never_become_market_prints() -> Result<()> {
+    async fn gate_internal_ids_never_become_market_prints() -> Result<()> {
         let (tx, ticks) = broadcast::channel(16);
         let (_marks, rx) = broadcast::channel(1);
         let mut raw = reader(ticks, rx);
@@ -424,15 +380,14 @@ mod tests {
         }
         assert_eq!(raw.recv().await?, a);
         assert!(raw.poll(Duration::ZERO).await?.is_none());
-        assert!(raw.needs_repair(a, b)); // Missing even one marker cannot pass.
+        assert!(raw.interrupted.is_none());
         assert!(raw.poll(Duration::ZERO).await?.is_none());
-        assert!(!raw.needs_repair(a, b));
+        assert!(raw.interrupted.is_none());
         assert!(raw.awaiting_link()); // The public print is already queued.
         assert_eq!(raw.last, Some(a));
         assert_eq!(timeout(Duration::from_millis(100), raw.recv()).await??, b);
         assert!(raw.internal.is_none());
         assert!(!raw.awaiting_link());
-        assert!(raw.needs_repair(b, print(97, at + 50)));
         assert!(
             feed.trades(frame.to_string().replace("true", "1").as_bytes())
                 .is_err()
@@ -445,44 +400,83 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn internal_notice_cannot_cover_a_hole_or_conflicting_public_print() -> Result<()> {
+    async fn forward_ids_on_every_live_venue_need_no_rest_even_across_a_close() -> Result<()> {
+        for venue in ["gate", "bitget", "okx", "binance"] {
+            let (tx, ticks) = broadcast::channel(16);
+            let (_marks, rx) = broadcast::channel(1);
+            let mut raw = reader(ticks, rx);
+            raw.contract.exchange = venue.into();
+            let ms = 1_700_000_009_999;
+            let expected = [
+                print(10, ms),
+                print(12, ms),
+                print(19, ms + 1),
+                print(98_005, ms + 2),
+                print(98_007, ms + 2),
+                print(u64::MAX, ms + 3),
+            ];
+            for p in expected {
+                tx.send(Some(TradeUpdate::Market(p)))?;
+            }
+            for p in expected {
+                assert_eq!(
+                    timeout(Duration::from_millis(100), raw.recv()).await??,
+                    p,
+                    "{venue}"
+                );
+                assert!(raw.ready.is_empty() && raw.interrupted.is_none());
+            }
+            assert!(!raw.awaiting_link());
+            assert!(raw.stream.is_empty());
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn internal_markers_also_accept_forward_ids_but_reject_conflicting_market_prints()
+    -> Result<()> {
         let (tx, ticks) = broadcast::channel(8);
         let (_marks, rx) = broadcast::channel(1);
         let mut raw = reader(ticks, rx);
         let a = print(10, 1_700_000_000_200);
         raw.last = Some(a);
-        for (id, ms) in [(12, a.ms + 2), (11, a.ms - 1)] {
-            tx.send(Some(TradeUpdate::Internal { id, ms }))?;
-            assert!(raw.poll(Duration::ZERO).await?.is_none());
-            assert!(raw.awaiting_link());
-            assert!(raw.needs_repair(a, print(13, a.ms + 3)));
-            assert!(raw.internal.is_none());
-        }
         tx.send(Some(TradeUpdate::Internal {
-            id: 11,
+            id: 18,
             ms: a.ms + 1,
         }))?;
-        tx.send(Some(TradeUpdate::Market(print(11, a.ms + 1))))?;
+        assert!(raw.poll(Duration::ZERO).await?.is_none());
+        assert!(!raw.awaiting_link());
+        tx.send(Some(TradeUpdate::Market(print(28, a.ms + 2))))?;
+        assert_eq!(
+            timeout(Duration::from_millis(100), raw.recv()).await??,
+            print(28, a.ms + 2)
+        );
+        tx.send(Some(TradeUpdate::Internal {
+            id: 37,
+            ms: a.ms + 3,
+        }))?;
+        tx.send(Some(TradeUpdate::Market(print(37, a.ms + 3))))?;
         assert!(raw.poll(Duration::ZERO).await?.is_none());
         assert!(raw.poll(Duration::ZERO).await.is_err());
-        assert_eq!(raw.last, Some(a));
+        assert_eq!(raw.last, Some(print(28, a.ms + 2)));
         Ok(())
     }
 
     #[tokio::test]
-    async fn reconnect_with_a_quiet_consecutive_print_needs_no_rest_or_invented_fill() -> Result<()>
-    {
+    async fn reconnect_replaying_the_same_anchor_resumes_without_an_invented_fill() -> Result<()> {
         let (tx, ticks) = broadcast::channel(8);
         let (_marks, rx) = broadcast::channel(8);
         let mut r = reader(ticks, rx);
         let first = print(10, 1_700_000_000_083);
-        let next = print(11, first.ms + 9504);
+        let next = print(812, first.ms + 9504);
         tx.send(Some(TradeUpdate::Market(first)))?;
         assert_eq!(r.recv().await?, first);
         tx.send(None)?;
+        tx.send(Some(TradeUpdate::Market(first)))?;
         tx.send(Some(TradeUpdate::Market(next)))?;
         assert_eq!(r.poll(Duration::ZERO).await?, None);
         assert!(r.awaiting_link());
+        assert_eq!(r.interrupted, Some("行情重连"));
         assert_eq!(r.last, Some(first));
         assert_eq!(timeout(Duration::from_millis(100), r.recv()).await??, next);
         assert!(!r.awaiting_link());
@@ -494,21 +488,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn lag_does_not_exempt_sparse_ids_or_allow_a_timestamp_rollback() -> Result<()> {
+    async fn lag_is_a_transport_event_and_clock_rollback_still_fails() -> Result<()> {
         let (tx, ticks) = broadcast::channel(1);
         let (_marks, rx) = broadcast::channel(1);
         let mut r = reader(ticks, rx);
         let a = print(1, 1_700_000_000_000);
         r.last = Some(a);
-        r.contract.exchange = "bitget".into();
-        assert!(!r.needs_repair(a, print(8, a.ms)));
+        assert!(r.interrupted.is_none());
         tx.send(Some(TradeUpdate::Market(a)))?;
         tx.send(Some(TradeUpdate::Market(print(9, a.ms))))?;
         assert!(r.poll(Duration::ZERO).await?.is_none());
         assert!(r.awaiting_link());
-        assert!(r.needs_repair(a, print(9, a.ms)));
-        r.contract.exchange = "gate".into();
-        assert!(r.needs_repair(a, print(9, a.ms)));
+        assert_eq!(r.interrupted, Some("订阅积压"));
         tx.send(Some(TradeUpdate::Market(print(2, a.ms - 1))))?;
         assert!(r.poll(Duration::ZERO).await?.is_none());
         assert!(r.poll(Duration::ZERO).await.is_err());
@@ -517,8 +508,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn actual_jump_waits_for_a_page_with_both_edges_and_all_intermediate_prints() -> Result<()>
-    {
+    async fn reconnect_requires_both_edges_and_only_returns_observed_prints() -> Result<()> {
         let i = instrument();
         let feed = Feed::new(&i, 60)?;
         let start = 1_700_000_000_100;
@@ -539,7 +529,7 @@ mod tests {
         let b = print(3, start + 3);
         let mut calls = vec![];
         let began = Instant::now();
-        let recovered = repair_gap(&feed, a, b, None, |url| {
+        let recovered = recover_overlap(&feed, a, b, |url| {
             calls.push(url);
             let data = if calls.len() == 1 {
                 page(&[3, 2])
@@ -556,7 +546,7 @@ mod tests {
         // A delayed request is retried at the narrow size. The response
         // can include later trades which must stay on the socket clock.
         let mut attempts = 0;
-        let rows = repair_gap(&feed, a, b, None, |url| {
+        let rows = recover_overlap(&feed, a, b, |url| {
             attempts += 1;
             assert!(url.ends_with("&limit=64"));
             let stalled = attempts == 1;
@@ -572,16 +562,16 @@ mod tests {
         assert_eq!(attempts, 2);
         assert_eq!(rows, recovered);
         let mut calls = 0;
-        let error = repair_gap(&feed, a, b, None, |_| {
+        let error = recover_overlap(&feed, a, b, |_| {
             calls += 1;
-            std::future::ready(Ok(page(&[3, 1])))
+            std::future::ready(Ok(page(&[3, 2])))
         })
         .await
         .unwrap_err();
         assert_eq!(calls, 3);
-        assert!(format!("{error:#}").contains("编号不连续"));
+        assert!(format!("{error:#}").contains("未覆盖最后一次逐笔记录"));
         let mut calls = 0;
-        let error = repair_gap(&feed, a, b, None, |_| {
+        let error = recover_overlap(&feed, a, b, |_| {
             calls += 1;
             std::future::ready(Err(anyhow::anyhow!("不允许请求")))
         })
@@ -593,86 +583,27 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn gate_hole_seeks_the_older_traffic_and_verifies_the_closed_bucket() -> Result<()> {
+    async fn a_dense_gate_reconnect_seeks_the_earlier_page_and_accepts_sparse_ids() -> Result<()> {
         let f = Feed::new(&instrument(), 60)?;
-        let start = 1_700_000_000;
-        let ms = start * 1000 + 123;
+        let ms = 1_700_000_000_123;
         let (a, b) = (print(400, ms), print(402, ms));
         let mut calls = vec![];
-        let recovered = repair_gap(&f, a, b, None, |url|{
+        let recovered = recover_overlap(&f, a, b, |url|{
             let range=|from,to| (from..=to).rev().filter(|&n|n!=401).map(|id|
-                json!({"id":id,"contract":"ETH_USDT","price":"100","size":"-0.1","create_time_ms":ms,
-                "create_time_us":ms*1000+800})).collect::<Vec<_>>();
+                json!({"id":id,"contract":"ETH_USDT","price":"100","size":"-0.1","create_time_ms":ms})).collect::<Vec<_>>();
             let data=if url.ends_with("limit=64"){range(1525,1588)}
                 else if url.ends_with("offset=1138"){range(1,450)}
-                else if url.ends_with("offset=0"){range(589,1588)}
-                else if url.ends_with("offset=1000"){range(1,588)}
-                else if url.contains("interval=10s"){
-                    vec![json!({"t":start,"o":"100","h":"100","l":"100","c":"100","v":"158.7"})]
-                }else{vec![]};
+                else {vec![]};
             calls.push(url);
             std::future::ready(Ok(serde_json::to_vec(&data).unwrap()))
         }).await?;
         assert_eq!(recovered, [b]);
+        assert_eq!(calls.len(), 2);
         assert!(calls[1].ends_with("limit=1000&offset=1138"));
-        assert!(calls.iter().any(|url| url.ends_with("limit=1000&offset=0")));
-        assert!(
-            calls
-                .iter()
-                .any(|url| url.ends_with("limit=1000&offset=1000"))
-        );
-        assert!(calls.iter().any(|url| url.contains("interval=10s")));
-        assert!(calls.iter().all(
-            |u| u.starts_with("https://api.gateio.ws/api/v4/futures/usdt/")
+        assert!(calls.iter().all(|u| {
+            u.starts_with("https://api.gateio.ws/api/v4/futures/usdt/trades?")
                 && u.contains("contract=ETH_USDT")
-        ));
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn gate_complete_stream_needs_only_a_close_after_public_overlap() -> Result<()> {
-        let f = Feed::new(&instrument(), 60)?;
-        let t = 1_700_000_000_i64;
-        let start = t * 1000;
-        let (a, b) = (print(2, start + 100), print(4, start + 101));
-        let (sender, mut original) = broadcast::channel(32);
-        let mut copy = original.resubscribe();
-        let sequence = [
-            print(1, start - 1),
-            a,
-            b,
-            print(5, start + 200),
-            print(6, start + 10000),
-        ];
-        for p in sequence {
-            sender.send(Some(TradeUpdate::Market(p)))?;
-        }
-        let mut calls = vec![];
-        let rows = repair_gap(&f, a, b, Some(&mut copy), |url| {
-            let data = if url.contains("candlesticks?") {
-                // The first close lookup may return an unpublished candle.
-                if calls.len() == 1 {
-                    json!([])
-                } else {
-                    json!([{"t":t,"o":"100","h":"100","l":"100","c":"100","v":"0.3"}])
-                }
-            } else {
-                json!([sequence[3], b, a].map(|p| json!({
-                    "id":p.id,"contract":"ETH_USDT","price":"100",
-                    "size":"-0.1","create_time_ms":p.ms
-                })))
-            };
-            calls.push(url);
-            std::future::ready(Ok(serde_json::to_vec(&data).unwrap()))
-        })
-        .await?;
-        assert_eq!(rows, [b]);
-        assert_eq!(calls.len(), 3);
-        assert!(calls[1].contains("interval=10s"));
-        assert_eq!(calls[1], calls[2]);
-        for p in sequence {
-            assert_eq!(original.try_recv()?, Some(TradeUpdate::Market(p)));
-        }
+        }));
         Ok(())
     }
 
@@ -906,7 +837,7 @@ mod tests {
     }
 
     #[test]
-    fn verifies_both_overlap_edges_size_precision_and_all_intervening_ids() {
+    fn overlap_requires_matching_edges_and_order_but_accepts_sparse_ids() {
         let i = instrument();
         let feed = Feed::new(&i, 60).unwrap();
         let p = |id| Print {
@@ -922,8 +853,13 @@ mod tests {
             feed.recover(&valid, p(1), Some(p(3))).unwrap(),
             [p(2), p(3)]
         );
+        assert_eq!(
+            feed.recover(&bytes(vec![row(3), row(1)]), p(1), Some(p(3)))
+                .unwrap(),
+            [p(3)]
+        );
         for bad in [
-            vec![row(3), row(1)],
+            vec![row(3), row(2), row(4), row(1)],
             vec![row(2), row(1)],
             vec![row(3), row(2)],
             vec![row(3), row(2), row(2), row(1)],
@@ -966,7 +902,7 @@ mod tests {
                         let anchor = prev.unwrap();
                         let next = timeout(Duration::from_secs(15), r.recv()).await??;
                         let feed = Feed::new(&inst, 60)?;
-                        let recovered = repair_gap(&feed, anchor, next, None, quotes::live_tail)
+                        let recovered = recover_overlap(&feed, anchor, next, quotes::live_tail)
                             .await
                             .with_context(|| format!("{venue} 逐笔重叠核验失败"))?;
                         ensure!(
