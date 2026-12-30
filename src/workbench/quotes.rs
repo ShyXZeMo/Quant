@@ -107,7 +107,26 @@ async fn archive_request<F: Future<Output = Result<Vec<u8>>>>(
 }
 
 pub(super) async fn fetch(url: String, ttl: u64) -> Result<Arc<[u8]>> {
-    let read = flight(&url);
+    fetch_on(url, ttl, &CHANNELS, false).await
+}
+
+// Rate lookups, including a late mark for a past cutoff, never consume
+// the channels used to finish a live candle. Coalesce within each lane.
+pub(super) async fn funding(url: String, ttl: u64) -> Result<Arc<[u8]>> {
+    static RATES: Semaphore = Semaphore::const_new(2);
+    fetch_on(url, ttl, &RATES, true).await
+}
+async fn fetch_on(
+    url: String,
+    ttl: u64,
+    channels: &Semaphore,
+    financing: bool,
+) -> Result<Arc<[u8]>> {
+    let read = if financing {
+        flight(&format!("funding|{url}"))
+    } else {
+        flight(&url)
+    };
     let _guard = read.lock().await;
     if let Some(found) = CACHE
         .lock()
@@ -131,7 +150,7 @@ pub(super) async fn fetch(url: String, ttl: u64) -> Result<Arc<[u8]>> {
         }
         *next = Some(Instant::now() + Duration::from_millis(if oi_history { 210 } else { 170 }));
     }
-    let _slot = CHANNELS.acquire().await?;
+    let _slot = channels.acquire().await?;
     static ARCHIVES: LazyLock<Result<reqwest::Client>> = LazyLock::new(collector::archive_client);
     let file = url.starts_with("https://download.gatedata.org/");
     let client = if file { &ARCHIVES } else { &CLIENT }

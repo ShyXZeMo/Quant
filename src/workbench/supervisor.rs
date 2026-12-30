@@ -10,6 +10,29 @@ use tokio::{
     time::{Instant, sleep},
 };
 
+fn stop_reason(error: &anyhow::Error) -> String {
+    use std::io::ErrorKind;
+    if error.is::<sqlx::Error>() {
+        return "执行端存储暂时不可用".into();
+    }
+    if let Some(e) = error.downcast_ref::<std::io::Error>() {
+        return match e.kind() {
+            ErrorKind::ConnectionRefused
+            | ErrorKind::ConnectionReset
+            | ErrorKind::ConnectionAborted
+            | ErrorKind::HostUnreachable
+            | ErrorKind::NetworkUnreachable
+            | ErrorKind::NotConnected
+            | ErrorKind::NetworkDown
+            | ErrorKind::AddrNotAvailable => "执行端网络连接异常",
+            ErrorKind::TimedOut => "执行端读写超时",
+            _ => "执行端存储暂时不可用",
+        }
+        .into();
+    }
+    format!("{error:#}")
+}
+
 pub struct Supervisor {
     db: Store,
     _owner: File,
@@ -100,6 +123,15 @@ impl Supervisor {
     }
 
     pub async fn serve(self) -> Result<()> {
+        let (completed, rx) = tokio::sync::mpsc::unbounded_channel();
+        // Dropping the supervisor also cancels background funding checks.
+        let mut runner = std::pin::pin!(self.run(completed));
+        tokio::select! {
+            result=&mut runner=>result,
+            _=super::funding::recovery::run(&self.db,rx)=>runner.await,
+        }
+    }
+    async fn run(&self, completed: tokio::sync::mpsc::UnboundedSender<String>) -> Result<()> {
         let db = &self.db;
         let mut tasks: HashMap<String, (Task, JoinHandle<Result<()>>)> = HashMap::new();
         let mut previous = Instant::now();
@@ -115,10 +147,7 @@ impl Supervisor {
                 };
                 let failure = match handle.await {
                     Ok(Ok(())) => None,
-                    Ok(Err(e)) if e.is::<sqlx::Error>() || e.is::<std::io::Error>() => {
-                        Some("执行端存储暂时不可用".into())
-                    }
-                    Ok(Err(e)) => Some(format!("{e:#}")),
+                    Ok(Err(e)) => Some(stop_reason(&e)),
                     Err(_) => Some("运行任务异常中断".into()),
                 };
                 // If storage is unavailable we must retain ownership until
@@ -129,6 +158,9 @@ impl Supervisor {
                         eprintln!("任务状态写入失败 {e:#}");
                         sleep(Duration::from_secs(1)).await;
                     }
+                }
+                if task.remote || task.follow {
+                    let _ = completed.send(id);
                 }
             }
             if db
@@ -165,4 +197,17 @@ impl Supervisor {
 async fn heartbeat(db: &Store) -> Result<()> {
     let _guard = db.execution_guard().await?;
     pulse(&mut *db.app.acquire().await?).await
+}
+
+#[test]
+fn incident_does_not_mislabel_an_interrupted_socket_as_a_storage_failure() {
+    for (kind, expected) in [
+        (std::io::ErrorKind::ConnectionReset, "执行端网络连接异常"),
+        (std::io::ErrorKind::TimedOut, "执行端读写超时"),
+        (std::io::ErrorKind::PermissionDenied, "执行端存储暂时不可用"),
+    ] {
+        let err =
+            anyhow::Error::from(std::io::Error::new(kind, "private detail")).context("hidden path");
+        assert_eq!(stop_reason(&err), expected);
+    }
 }

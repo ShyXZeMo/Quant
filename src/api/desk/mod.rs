@@ -32,6 +32,7 @@ pub(super) fn routes() -> Router<Store> {
         .route("/runner/batch", post(paper::batch))
         .route("/runner/reconcile", post(paper::reconcile))
         .route("/runners", get(paper::list))
+        .route("/runner/funding", get(paper::funding))
         .route("/runner/start", post(paper::start))
         .route("/runner/stop", post(paper::stop))
         .route("/runner/remove", post(paper::remove))

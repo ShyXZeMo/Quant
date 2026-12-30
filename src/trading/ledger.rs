@@ -27,6 +27,8 @@ struct LedgerImage<'a> {
     shadow_confirmation: Confirmation,
 }
 
+mod funding;
+pub(crate) use funding::funding_updates;
 mod layered;
 pub(crate) use layered::{Book, simulated_receipts};
 
@@ -41,6 +43,7 @@ struct Image<'a> {
 
 pub(super) struct Ledger {
     pub db: SqlitePool,
+    pub(super) funding: funding::Journal,
     _exclusive: File,
 }
 
@@ -144,8 +147,10 @@ impl Ledger {
             .await?;
             tx.commit().await?;
         }
+        let funding = funding::Journal::load(&db).await?;
         Ok(Self {
             db,
+            funding,
             _exclusive: file,
         })
     }
@@ -293,7 +298,12 @@ impl Ledger {
         .bind(image.paused_at)
         .execute(&mut *tx)
         .await?;
+        let written = self.funding.write(&mut tx).await?;
         tx.commit().await?;
+        self.funding.committed(written);
+        if written > 0 {
+            funding::notify(&view.key)
+        }
         Ok(())
     }
 }
@@ -339,15 +349,11 @@ impl Store {
 }
 
 impl Store {
-    /// A caller can only open a ledger that the account registry binds to
-    /// the authenticated workspace. Pages are bounded and ordered by time.
-    pub(crate) async fn desk_activity(
+    async fn desk_ledger(
         &self,
         a: &Access,
         account: &str,
-        before: Option<i64>,
-    ) -> Result<Option<serde_json::Value>> {
-        use serde_json::{Value, json};
+    ) -> Result<Option<(Identity, SqliteConnection)>> {
         let key = sqlx::query_as::<_, Identity>(
             "SELECT exchange,environment,account,workspace,symbol FROM execution_accounts
             WHERE workspace=? AND environment IN ('paper','recorded') AND account=?",
@@ -360,7 +366,45 @@ impl Store {
         let opts = SqliteConnectOptions::new()
             .filename(key.location(self)?.join("ledger.sqlite3"))
             .read_only(true);
-        let mut conn = SqliteConnection::connect_with(&opts).await?;
+        Ok(Some((key, SqliteConnection::connect_with(&opts).await?)))
+    }
+
+    /// Only non-financial metadata can leave the signed status endpoint.
+    pub(crate) async fn funding_status(
+        &self,
+        a: &Access,
+        account: &str,
+    ) -> Result<serde_json::Value> {
+        let Some((key, mut conn)) = self.desk_ledger(a, account).await? else {
+            return Ok(serde_json::Value::Null);
+        };
+        let mut tx = conn.begin().await?;
+        let owner: Option<sqlx::types::Json<View>> =
+            sqlx::query_scalar("SELECT view FROM machine WHERE singleton=1")
+                .fetch_optional(&mut *tx)
+                .await?;
+        let Some(sqlx::types::Json(owner)) = owner else {
+            return Ok(serde_json::Value::Null);
+        };
+        ensure!(owner.key == key, "执行账本归属不匹配");
+        let status = funding::status(&mut tx).await?;
+        tx.commit().await?;
+        conn.close().await?;
+        Ok(status)
+    }
+
+    /// A caller can only open a ledger that the account registry binds to
+    /// the authenticated workspace. Pages are bounded and ordered by time.
+    pub(crate) async fn desk_activity(
+        &self,
+        a: &Access,
+        account: &str,
+        before: Option<i64>,
+    ) -> Result<Option<serde_json::Value>> {
+        use serde_json::{Value, json};
+        let Some((key, mut conn)) = self.desk_ledger(a, account).await? else {
+            return Ok(None);
+        };
         let mut tx = conn.begin().await?;
         let snapshot: Option<(String, String)> =
             sqlx::query_as("SELECT view,state FROM machine WHERE singleton=1")
@@ -396,14 +440,28 @@ impl Store {
             sqlx::query_scalar("SELECT step FROM decisions ORDER BY ts DESC LIMIT 1")
                 .fetch_optional(&mut *tx)
                 .await?;
-        let point = latest
+        let mut point = latest
             .map(|s| serde_json::from_str::<Value>(&s))
             .transpose()?
             .map(|r| r["point"].clone());
+        let funding = funding::summary(&mut tx).await?;
+        // A fee can be posted between two samples or after a stop. Display
+        // the corrected cash at the last known mark without inventing a
+        // decision, a new market price or a recomputed drawdown history.
+        if (!funding["last"].is_null() || !funding["partial"].is_null())
+            && let Some(p) = &mut point
+            && let (Some(cash), Some(equity)) = (p["cash"].as_f64(), p["equity"].as_f64())
+            && (view.cash - cash).abs() > 1e-10
+        {
+            p["cash"] = json!(view.cash);
+            p["equity"] = json!(equity + (view.cash - cash));
+            p["drawdown_pct"] = Value::Null;
+            p["funding_adjusted"] = json!(true);
+        }
         tx.commit().await?;
         conn.close().await?;
         Ok(Some(
-            json!({"view":view,"requirements":state.latest,"legs":state.account.legs,"stats":state.account.stats,"point":point,"steps":details,"next":next}),
+            json!({"view":view,"funding":funding,"requirements":state.latest,"legs":state.account.legs,"stats":state.account.stats,"point":point,"steps":details,"next":next}),
         ))
     }
 }

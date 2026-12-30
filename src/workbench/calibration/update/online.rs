@@ -2,6 +2,7 @@
 //! shared checkpoint ends before activation. Thereafter each immutable
 //! task advances its own cursor with observed opens and settled closes.
 mod changes;
+pub(super) mod financing;
 
 use super::super::{
     Compiled, compile,
@@ -98,12 +99,12 @@ pub(crate) struct Live {
     state: State,
     changes: Changes,
     prices: Option<feed::klines::Watch>,
+    financing: financing::Financing,
 }
 
 pub(crate) struct Close {
     pub bar: Bar,
     pub first: f64,
-    pub funding: Option<f64>,
     pub edges: Vec<Edge>,
 }
 
@@ -134,6 +135,7 @@ impl Live {
             state,
             changes: Changes::default(),
             prices: None,
+            financing: Default::default(),
         })
     }
     pub async fn prepare(db: &Store, workspace: &str, run: &Research) -> Result<Self> {
@@ -237,6 +239,9 @@ impl Live {
         assign(&mut policy.context, signal);
         let mut execution_policy = policy.clone();
         assign(&mut execution_policy.context, execution);
+        // Configuration and preflight are synchronous and side-effect free.
+        // Open public subscriptions only in the asynchronous warm-up.
+        self.financing.market = Some(signal.clone());
         Ok(execution_policy)
     }
     pub fn program(&self) -> &Compiled {
@@ -256,6 +261,9 @@ impl Live {
             until >= last && until % step == 0,
             "实时数据源位于未来或采样边界无效"
         );
+        if let Some(market) = self.financing.market.take() {
+            self.financing.feed = Some(crate::workbench::funding::start(&market));
+        }
         if until == last && !self.state.market.five.is_empty() && self.changes.ready {
             return Ok(());
         }
@@ -302,25 +310,48 @@ impl Live {
             self.changes = Changes::seed(&st.cursor, c.recipe.price.is_some(), st.recent.clone());
             return Ok(());
         }
-        let batch = if until - from <= 300 {
-            feed::settled(
-                &self.market,
-                &source.program,
-                &mut self.state.market,
-                from,
-                until,
-                None,
-            )
-            .await?
-        } else {
-            feed::gather(
-                &self.market,
-                &source.program,
-                &mut self.state.market,
-                from,
-                until,
-            )
-            .await?
+        let batch = {
+            let prices = async {
+                if until - from <= 300 {
+                    feed::settled(
+                        &self.market,
+                        &source.program,
+                        &mut self.state.market,
+                        from,
+                        until,
+                        None,
+                    )
+                    .await
+                } else {
+                    feed::prices(
+                        &self.market,
+                        &source.program,
+                        &mut self.state.market,
+                        from,
+                        until,
+                    )
+                    .await
+                }
+            };
+
+            // During pre-activation only, reuse realized history if it arrives
+            // while the candles load. A slow rate request never delays a start.
+            let inst = self.financing.feed.as_ref().map(|v| v.instrument.clone());
+            let history = async {
+                if let Some(i) = inst {
+                    crate::workbench::funding::recent(&i, from, until)
+                        .await
+                        .unwrap_or_default()
+                } else {
+                    Default::default()
+                }
+            };
+            tokio::pin!(prices);
+            tokio::select! {
+                biased;
+                rows=history=>{ self.financing.warm=rows; prices.await? }
+                batch=&mut prices=>batch?,
+            }
         };
         let state = &mut self.state;
         if !self.changes.ready || batch.start > last {
@@ -329,8 +360,9 @@ impl Live {
                 .models(&source.program, &mut state.market, batch.start)?;
         }
         if until > last {
-            state.append(&source.program, batch)?;
+            state.append_with(&source.program, batch, Some(&mut self.financing))?;
         }
+        self.financing.warm.clear();
         ensure!(state.cursor.last == until, "预热没有到达最新收盘");
         self.changes = Changes::seed(
             &state.cursor,
@@ -361,6 +393,7 @@ impl Live {
             market: &self.market,
             state: &mut self.state,
             changes: &mut self.changes,
+            financing: &mut self.financing,
             prices: self.prices.as_ref(),
             pipeline: c
                 .recipe
@@ -374,6 +407,7 @@ pub(crate) struct Clock<'a> {
     market: &'a Index,
     state: &'a mut State,
     changes: &'a mut Changes,
+    financing: &'a mut financing::Financing,
     prices: Option<&'a feed::klines::Watch>,
     pipeline: crate::learning::runner::Pipeline<'a>,
     first: Option<(f64, f64)>,
@@ -384,7 +418,7 @@ impl Clock<'_> {
     }
     pub fn evidence(&self) -> Value {
         let cur = &self.state.cursor;
-        json!({"source":"projection","as_of":cur.last,"progress":cur.progress,
+        json!({"source":"projection","signal_funding_pending":self.financing.count(),"as_of":cur.last,"progress":cur.progress,
             "recent":self.changes.recent,"gaps":self.state.gaps,"signal_exchange":self.market.venue,
             "references":cur.references().map(|p|json!({"id":p.order.pulse.at,"at":p.start,"side":p.order.side,"stop":p.stop})).collect::<Vec<_>>(),
             "reference":cur.current.as_ref().map(|p|json!({"id":p.order.pulse.at,"at":p.start,"side":p.order.side,"stop":p.stop}))})
@@ -398,6 +432,8 @@ impl Clock<'_> {
             "盘中标记价越过采样边界，时间 {at:.3}，应在 [{start}, {end}) 内"
         );
         ensure!(price.is_finite() && price > 0., "盘中标记价格无效");
+        self.financing
+            .apply(&mut self.state.cursor, at.floor() as i64);
         self.state
             .cursor
             .mark(&self.pipeline, at, price, self.changes)?;
@@ -420,6 +456,8 @@ impl Clock<'_> {
             "首笔成交过期或不属于当前采样"
         );
 
+        self.financing
+            .apply(&mut self.state.cursor, at.floor() as i64);
         self.state.cursor.opening(
             &self.pipeline,
             &self.state.market.sources(),
@@ -431,6 +469,8 @@ impl Clock<'_> {
     }
     pub fn print(&mut self, at: f64, bar: Bar, due: bool) -> Result<Vec<Edge>> {
         ensure!(self.opened(), "首笔交易尚未确认");
+        self.financing
+            .apply(&mut self.state.cursor, at.floor() as i64);
         self.state.cursor.print(
             &self.pipeline,
             &self.state.market.sources(),
@@ -492,16 +532,7 @@ impl Clock<'_> {
         );
         let src = self.state.market.sources();
         let cursor = &mut self.state.cursor;
-        let mut funding = None;
-        for (at, rate) in batch.funding {
-            ensure!(
-                at == end && funding.is_none(),
-                "资金费结算时点与标记价格未对齐"
-            );
-            let value = cursor.funding + rate * mark;
-            funding = Some(value - cursor.funding);
-            cursor.fund(&self.pipeline, at as f64, value);
-        }
+        self.financing.observe(cursor, &self.pipeline, end, mark);
         let sink = &mut *self.changes;
         cursor.mark(&self.pipeline, end as f64, mark, sink)?;
         bar.mark = Some(mark);
@@ -519,7 +550,6 @@ impl Clock<'_> {
         Ok(Close {
             bar,
             first,
-            funding,
             edges: sink.take(),
         })
     }

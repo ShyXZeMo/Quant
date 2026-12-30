@@ -182,7 +182,7 @@ registry! {
     "backtest_cancel",research::Id,Research,Owner,true,false,research::cancel,"取消指定排队或运行中的回测，不删除历史，不停止交易策略。";
     "follow_list",Empty,Read,Shared,false,false,research::follows,"查询后台自动回测与增量更新状态。";
     "follow_control",research::Control,Research,Owner,true,true,research::change,"暂停、续跑一个自动回测，或将当前进度保存为独立报告。";
-    "execution_status",Empty,Read,Owner,false,false,execution::status,"查账户、平台、环境、版本、核验状态及运行策略，不返回交易凭据或余额。";
+    "execution_status",Empty,Read,Owner,false,false,execution::status,"查账户、平台、环境、版本、核验状态、运行策略、资金费待核对期数及脱敏的停止原因与核对建议，不返回交易凭据或余额。";
     "paper_account_create",execution::PaperAccount,Research,Owner,false,false,execution::create,"添加一个不含交易所凭据的本地模拟账户。";
     "demo_start",execution::Launch,Research,Local,false,true,execution::demo,"使用已绑定的交易所 demo 模拟账户运行策略，不能用于主网或本地模拟。";
     "demo_stop",execution::Stop,Research,Local,true,false,execution::demo_stop,"停止指定的交易所 demo 模拟任务，转入待对账。";

@@ -28,6 +28,7 @@ async fn fixture(
             })
         },
         123,
+        &Default::default(),
     )
     .await;
     assert!(rows.next().is_none(), "a required request was skipped");

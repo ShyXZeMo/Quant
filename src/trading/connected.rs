@@ -114,6 +114,14 @@ impl Session {
         })
     }
 
+    pub(crate) async fn flush_funding(&mut self, through: i64) -> Result<()> {
+        self.trader
+            .flush_funding(&mut self.image, self.job.instrument.units(), through)
+            .await
+    }
+    pub(crate) fn use_funding(&mut self, feed: crate::market::funding::Feed) -> Result<()> {
+        self.trader.ledger.funding.connect(&self.trader.key, feed)
+    }
     pub fn last(&self) -> i64 {
         self.image.state.last.expect("initialized").ts
     }
@@ -151,6 +159,11 @@ impl Session {
         ms: i64,
         fills: Vec<ExternalFill>,
     ) -> Result<Vec<Order>> {
+        self.trader.ledger.funding.account(
+            &mut self.image.state.account,
+            self.job.instrument.units(),
+            ms / 1000,
+        )?;
         let old = self.image.state.evaluated_ms;
         let receipts = fills.iter().map(|f| f.receipt.clone()).collect::<Vec<_>>();
         let step = self
@@ -200,8 +213,14 @@ impl Session {
         fills: Vec<ExternalFill>,
     ) -> Result<Vec<Order>> {
         if signal.is_none() && fills.is_empty() {
+            self.flush_funding(ms / 1000).await?;
             return Ok(vec![]);
         }
+        self.trader.ledger.funding.account(
+            &mut self.image.state.account,
+            self.job.instrument.units(),
+            ms / 1000,
+        )?;
         let receipts = fills.iter().map(|r| r.receipt.clone()).collect::<Vec<_>>();
         let old = self.image.state.evaluated_ms;
         let step = if let Some(signal) = signal {
@@ -231,11 +250,35 @@ impl Session {
     }
     pub async fn advance_on(
         &mut self,
-        bar: Bar,
+        mut bar: Bar,
         signal: Bar,
         fills: Vec<ExternalFill>,
     ) -> Result<Vec<Order>> {
+        // An adapter may carry a historical rate in a live price frame.
+        // Never let the ordinary mark-to-market path debit a private account.
+        if self.trader.key.environment == "recorded" {
+            bar.funding_bps = None;
+        }
         let receipts = fills.iter().map(|f| f.receipt.clone()).collect::<Vec<_>>();
+        let unit = self.job.instrument.units();
+        self.trader
+            .ledger
+            .funding
+            .account(&mut self.image.state.account, unit, bar.ts)?;
+        // A delayed close can already see a receipt filled *after* its
+        // cutoff. Replay only the eligible receipts on a private copy.
+        let at_cutoff = if crate::market::funding::boundary(bar.ts)
+            && fills.iter().any(|f| f.receipt.at > bar.ts)
+        {
+            let prior = fills
+                .iter()
+                .filter(|f| f.receipt.at <= bar.ts)
+                .cloned()
+                .collect::<Vec<_>>();
+            Some(self.preview(&prior)?)
+        } else {
+            None
+        };
         let step = if (signal.liquidity_lots == Some(0) && signal.volume == 0.)
             || (bar.liquidity_lots == Some(0) && bar.volume == 0.)
         {
@@ -250,6 +293,13 @@ impl Session {
         ensure!(
             self.trader.key.environment == "paper" || step.cancelled.is_empty(),
             "存在未经交易所确认的撤单"
+        );
+        // Existing receipts are applied before funding. A new order at the
+        // close is not a position and must not enter the signed snapshot.
+        self.trader.ledger.funding.capture_account(
+            at_cutoff.as_ref().unwrap_or(&self.image.state.account),
+            unit,
+            bar,
         );
         self.track(bar.ts * 1000, &step.orders);
         self.digest.push(bar);
@@ -267,6 +317,9 @@ impl Session {
         Ok(orders)
     }
 }
+
+#[cfg(test)]
+mod funding_tests;
 
 #[cfg(test)]
 mod tests {

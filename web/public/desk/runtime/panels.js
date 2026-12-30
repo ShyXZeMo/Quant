@@ -34,6 +34,9 @@ const QuantTerminal = (()=>{
     railKey=menuKey=settingsKey=renderKey=feedback="";
     $("qx-run-follow").value="fixed";
     txt("terminal-feedback","");
+    txt("terminal-financing","");
+    $("terminal-financing").title="";
+    txt("terminal-advice","");
     $("account-menu").hidden=true;
     $("account-heading-button").setAttribute("aria-expanded","false");
   }
@@ -174,6 +177,41 @@ const QuantTerminal = (()=>{
     }
     const warning=t?.error||(m.disabled?"此工作区已禁用执行。":m.runnerOnline===false?"执行端离线，账本显示最后一次同步。":mismatch?"当前图表与任务行情不同，请在参数中切换行情。":"");
     txt("terminal-feedback",warning||feedback);
+    const advice=t?.diagnostic;
+    txt("terminal-advice",advice?[advice.summary,advice.check].filter(Boolean).join(" · "):"");
+    const f=t&&m.activity?.funding;
+    const delayed=f?.pending>0&&(f.oldest?.delayed||["identity","conflict"].includes(f.oldest?.waiting));
+    const running=t?.state==="running"&&!t.error&&m.runnerOnline!==false&&!m.disabled;
+    txt("terminal-financing",delayed?pendingFunding(m.activity,t.remote)+(running?" · 策略仍在运行":""):"");
+    $("terminal-financing").title=delayed?"资金费单独核对，核实后写入原任务账本。已停止的任务不会自动恢复。":"";
+  }
+  function pendingFunding(activity,remote){
+    const f=activity?.funding;
+    if(!(f?.pending>0))return "";
+    const parts=[(remote?"资金流水核对中":"模拟资金费核对中")+" "+f.pending+" 期"];
+    if(f.oldest?.at)parts.push((f.pending>1?"最早 ":"")+clock(f.oldest.at));
+    const reason={conflict:"同一期流水已归属其他任务，未重复记账",identity:"账户授权已变更，请核对原账户",unavailable:"数据源暂不可用",history:"历史数据未齐",mark:"结算标记价未齐"};
+    if(reason[f.oldest?.waiting])parts.push(reason[f.oldest.waiting]);
+    return parts.join(" · ");
+  }
+  function postedFunding(activity,remote){
+    const f=activity?.funding;
+    const paid=v=>(v>0?"支出 ":v<0?"收入 ":"")+Math.abs(v).toFixed(8)+" USDT";
+    const texts=[];
+    const pending=pendingFunding(activity,remote);
+    if(pending)texts.push(pending);
+    if(Number.isFinite(f?.partial?.amount))texts.push("已核实部分流水 "+clock(f.partial.at)+" "+paid(f.partial.amount));
+    const last=f?.last;
+    if(Number.isFinite(last?.amount)){
+      const label={account_push:"账户推送",account_book:"账户流水",rate_push:"模拟费率推送",rate_history:"模拟历史费率"};
+      const rate=Number.isFinite(last.rate)?" "+(last.rate*100).toFixed(6)+"%":"";
+      texts.push("最近资金费 "+clock(last.at)+" "+(label[last.source]||"")+rate+" "+paid(last.amount));
+    }
+    const total=activity?.stats?.funding;
+    if((last||f?.partial)&&Number.isFinite(total))texts.push("资金费累计"+paid(total));
+    const signals=activity?.requirements?.signal_funding_pending;
+    if(signals>0)texts.push("信号模型资金费核对中 "+signals+" 期");
+    return texts.length?" · "+texts.join(" · "):"";
   }
   function chart(m){
     if(!window.GateTerminalChart)return;
@@ -425,7 +463,7 @@ const QuantTerminal = (()=>{
     stage("monitor",t?status:"回测结果",clock(time),
       facts([["初始资金",num(r.capital)],...(m.job.direct?[]:[["回测期末",num(r.ending)],["回测收益",pct(r.return_pct,true)],["最大回撤",pct(r.max_drawdown_pct)],
         ["平仓胜率",pct(r.win_rate_pct)],["回测成交",r.fills+" 次"]]),...(feed?[["行情评估",feed.detail]]:[]),["任务现金",num(point?.cash)],["任务权益",num(point?.equity)],
-        ["任务回撤",pct(point?.drawdown_pct)],["任务成交",num(a?.view?.fills)],["待成交",num(a?.view?.pending)],["最后同步",clock(t?.touched)]]),
+        ["任务回撤",pct(point?.drawdown_pct)],...(a?.funding?.last?[["累计资金费支出（负数为收入）",num(a.stats.funding,8)]]:[]),["任务成交",num(a?.view?.fills)],["待成交",num(a?.view?.pending)],["最后同步",clock(t?.touched)]]),
       positions(m),t?.error?note(t.error):note(t?.remote?environment(m)+" · 任务账本按已确认回执计算。账户快照见交易总览。":t?.state==="finished"?"模拟现金、成交次数和多空手数与原始回测一致。":t?"本地模拟任务不向交易所发单。":"请选择执行账户并核对回测。"));
   }
   function ledger(m){
@@ -443,7 +481,7 @@ const QuantTerminal = (()=>{
     const wins=real&&!m.side&&!m.filterSymbol?m.activity.stats.wins:reportWins;
     const count=real&&!m.side&&!m.filterSymbol?m.activity.stats.completed:closed.length;
     txt("activity-win-rate","胜率 "+(count?pct(100*wins/count):"—"));
-    txt("activity-note",now+" · "+m.symbol+" · 北京时间 · "+list.length+" 条"+(m.next?" · 可继续载入":"")+(type==="orders"&&!m.task?" · 模拟启动后记录委托，原始回测委托可在报告中下载。":""));
+    txt("activity-note",now+" · "+m.symbol+" · 北京时间 · "+list.length+" 条"+(m.next?" · 可继续载入":"")+(type==="orders"&&!m.task?" · 模拟启动后记录委托，原始回测委托可在报告中下载。":"")+postedFunding(m.activity,m.task?.remote));
     const headers=type==="orders"?["委托时间","委托编号","方向","操作","手数","止损距离","原因"]:
       ["成交时间","编号","方向","操作","成交价","数量","手续费",pnl,"现金余额","原因"];
     const content=type==="orders"?list.map(o=>[clock(o.signal_at),o.id,dir(o.side),E.action(o.action),o.lots,pct(o.stop_pct),E.reason(o.reason)]):
@@ -488,7 +526,7 @@ const QuantTerminal = (()=>{
   }
   function render(m){
     rail(m);config(m);
-    const stamp=JSON.stringify([m.id,m.task?.id,m.job?.id,m.profile?.id,state.profiles?.revision,m.task?.state,m.task?.feed_state,m.task?.error,m.runnerOnline,m.task?.touched,m.activity?.view?.last_ts,m.activity?.requirements?.at_ms,m.activity?.view?.fills,m.more.length,m.candidate]);
+    const stamp=JSON.stringify([m.id,m.task?.id,m.job?.id,m.profile?.id,state.profiles?.revision,m.task?.state,m.task?.feed_state,m.task?.error,m.runnerOnline,m.task?.touched,m.activity?.view?.last_ts,m.activity?.requirements?.at_ms,m.activity?.view?.fills,m.activity?.funding,m.activity?.requirements?.signal_funding_pending,m.more.length,m.candidate]);
     if(renderKey!==stamp){
       renderKey=stamp;flow(m);ledger(m);
     }

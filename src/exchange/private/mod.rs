@@ -5,7 +5,9 @@ mod margin;
 mod settings;
 pub(crate) use margin::MarginMode;
 pub(crate) use settings::Adjustment;
+mod funding;
 mod gate;
+pub(crate) use funding::Billing;
 mod guards;
 pub(crate) use guards::{Guard, Guards};
 mod mode;
@@ -33,6 +35,7 @@ pub struct Client {
     http: reqwest::Client,
     venue: Venue,
     keys: Credentials,
+    gate_user: std::sync::OnceLock<u64>,
     demo: bool,
     pub(crate) margin: MarginMode,
     keep_gate_margin: bool,
@@ -54,6 +57,7 @@ impl Client {
             http: crate::market::collector::client()?,
             venue,
             keys,
+            gate_user: Default::default(),
             demo: environment == "demo",
             margin: MarginMode::default(),
             keep_gate_margin: false,

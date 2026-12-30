@@ -174,6 +174,14 @@ impl State {
     }
 
     fn append(&mut self, c: &Compiled, batch: Batch) -> Result<()> {
+        self.append_with(c, batch, None)
+    }
+    fn append_with(
+        &mut self,
+        c: &Compiled,
+        batch: Batch,
+        financing: Option<&mut online::financing::Financing>,
+    ) -> Result<()> {
         let width = i64::from(c.profile.execution_modules.context.interval);
         ensure!(
             batch.marks.len() == batch.bars.len() + 1
@@ -184,7 +192,7 @@ impl State {
                     .all(|(i, b)| b.ts == batch.start + i as i64 * width),
             "实时标记价未连续覆盖"
         );
-        self.advance(c, batch, width, None)
+        self.advance(c, batch, width, None, financing)
     }
 
     fn replay(&mut self, c: &Compiled, batch: Batch, runs: &[directions::Replayed]) -> Result<()> {
@@ -203,6 +211,7 @@ impl State {
             batch,
             i64::from(first.seconds),
             Some((first.marks, last.marks)),
+            None,
         )
     }
 
@@ -214,6 +223,7 @@ impl State {
         batch: Batch,
         width: i64,
         history: Option<(u32, u32)>,
+        mut financing: Option<&mut online::financing::Financing>,
     ) -> Result<()> {
         let m = &c.profile.execution_modules.context;
         let p = c.recipe.compile(&c.plan, m.lot_size, m.tick_size, width)?;
@@ -284,6 +294,9 @@ impl State {
                 cursor.fund(&p, at as f64, cursor.funding + amount);
             }
             while let Some(mark) = marks.next_if(|b| b.ts <= t) {
+                if let Some(f) = financing.as_deref_mut() {
+                    f.observe(cursor, &p, mark.ts, mark.close);
+                }
                 cursor.mark(&p, mark.ts as f64, mark.close, &mut journal)?;
             }
             let candle = if t % 300 == 0 {

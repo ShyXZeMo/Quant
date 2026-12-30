@@ -14,10 +14,9 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-mod funding;
 mod minutes;
 pub(super) mod observed;
-pub(super) use funding::rates;
+pub(super) use crate::workbench::funding::rates;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -99,7 +98,7 @@ pub(super) async fn chart_range(
     range(inst, step, start, end).await
 }
 
-pub(super) async fn marks(
+pub(in crate::workbench) async fn marks(
     inst: &Instrument,
     interval: u32,
     start: i64,
@@ -195,6 +194,34 @@ pub(super) async fn gather(
     previous: i64,
     until: i64,
 ) -> Result<Batch> {
+    let start = price_start(previous, until);
+    let cfg = index.refresh.as_ref().context("此数据源未开通增量行情")?;
+    let inst = contract(&index.symbol, &index.venue, cfg.trade_volume)?;
+    let (mut batch, funding) = tokio::try_join!(
+        prices(index, c, m, previous, until),
+        rates(&inst, start, until)
+    )?;
+    batch.funding = funding;
+    Ok(batch)
+}
+
+fn price_start(previous: i64, until: i64) -> i64 {
+    if until - previous > 94000 {
+        (until - 86400) / 300 * 300
+    } else {
+        previous
+    }
+}
+
+// Account clocks collect prices only. Verified archives and shared model
+// checkpoints use gather() and continue to require complete funding history.
+pub(super) async fn prices(
+    index: &Index,
+    c: &Compiled,
+    m: &mut Market,
+    previous: i64,
+    until: i64,
+) -> Result<Batch> {
     let cfg = index.refresh.as_ref().context("此数据源未开通增量行情")?;
     let step = i64::from(index.interval);
     ensure!(
@@ -202,19 +229,14 @@ pub(super) async fn gather(
         "该周期须从连续逐笔和标记价实时生成，不允许用分钟线推测"
     );
     ensure!(until > previous && until % step == 0, "未到下一个收盘时点");
-    let start = if until - previous > 94000 {
-        (until - 86400) / 300 * 300
-    } else {
-        previous
-    };
+    let start = price_start(previous, until);
     if start > previous {
         *m = Market::default();
     }
     let inst = contract(&index.symbol, &index.venue, cfg.trade_volume)?;
-    let (bars, marks, funding, ()) = tokio::try_join!(
+    let (bars, marks, ()) = tokio::try_join!(
         range(&inst, index.interval, start, until),
         marks(&inst, index.interval, start - step, until),
-        rates(&inst, start, until),
         Candles::Native.auxiliary(index, c, m, start, until, start > previous)
     )?;
     Ok(Batch {
@@ -222,7 +244,7 @@ pub(super) async fn gather(
         openings: None,
         bars,
         marks,
-        funding,
+        funding: vec![],
     })
 }
 
@@ -411,20 +433,6 @@ impl Candles<'_> {
     }
 }
 
-pub(in crate::workbench) async fn settlement(
-    inst: &Instrument,
-    start: i64,
-    end: i64,
-    mark: f64,
-) -> Result<Option<f64>> {
-    let due = rates(inst, start, end).await?;
-    match due.as_slice() {
-        [] => Ok(None),
-        [(at, r)] if *at == end => Ok(Some(mark * r)),
-        _ => anyhow::bail!("资金费结算时点与标记价格未对齐"),
-    }
-}
-
 fn compact<const N: usize>(rows: &mut Vec<[f64; N]>, cut: i64) {
     let left = rows.partition_point(|r| r[0] < cut as f64);
     rows.drain(..left);
@@ -498,7 +506,7 @@ pub(super) async fn settled(
                         })
                         .await?;
                     }
-                    let mut batch = gather(index, c, m, start, end).await?;
+                    let mut batch = prices(index, c, m, start, end).await?;
                     let candle = batch.bars.first_mut().context("尚未发布收盘行情")?;
                     window.verify(&index.venue, tick, *candle)?;
                     // Keep the exchange OHLCV in the cache. Only this order
@@ -506,19 +514,18 @@ pub(super) async fn settled(
                     candle.open = bar.open;
                     return Ok(batch);
                 }
-                let (funding, ()) = tokio::try_join!(
-                    rates(&inst, start, end),
-                    Candles::Native.auxiliary(index, c, m, start, end, false)
-                )?;
+                Candles::Native
+                    .auxiliary(index, c, m, start, end, false)
+                    .await?;
                 return Ok(Batch {
                     start,
                     bars: vec![bar],
                     openings: None,
                     marks: vec![],
-                    funding,
+                    funding: vec![],
                 });
             }
-            gather(index, c, m, start, end).await
+            prices(index, c, m, start, end).await
         };
         match timeout_at(limit, collect).await {
             Ok(Ok(batch)) => return Ok(batch),

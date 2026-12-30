@@ -233,6 +233,8 @@ fn runtime_grid_and_auxiliary_market_are_scoped_to_one_account() -> Result<()> {
             ..native.clone()
         };
         let cfg = session.bind_markets(&contract, &contract, SignalSource::Account)?;
+        assert!(session.financing.feed.is_none());
+        assert_eq!(session.financing.market.as_ref(), Some(&contract));
         assert!(cfg.hedge);
         assert_eq!(cfg.context.venue, venue);
         assert_eq!(
@@ -257,6 +259,8 @@ fn runtime_grid_and_auxiliary_market_are_scoped_to_one_account() -> Result<()> {
         );
         let mut split = synthetic_live(tmp.path(), 60)?;
         let live = split.bind_markets(&native, &contract, SignalSource::Strategy)?;
+        assert_eq!(split.financing.market.as_ref(), Some(&native));
+        assert!(split.financing.feed.is_none());
         assert_eq!(live.context.lot_size, contract.units());
         assert_eq!(split.market.venue, "gate");
         assert_eq!(
@@ -291,4 +295,82 @@ async fn public_five_minute_clock_with_dual_positions() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let live = synthetic_live(tmp.path(), 300)?;
     crate::workbench::layered::verify_public_stream(live, intervals(1)).await
+}
+
+#[test]
+fn signal_funding_is_causal_matches_verified_history_and_is_not_doubled() -> Result<()> {
+    use super::financing::Financing;
+    use crate::market::funding::{Feed, Outcome, Rate, Update, Waiting};
+    let tmp = tempfile::tempdir()?;
+    seed(tmp.path());
+    let draft = crate::workbench::calibration::tests::hedged();
+    let c = compile(&draft)?;
+    let mut bundle = Bundle::open(tmp.path(), &c)?;
+    let m = &c.profile.execution_modules.context;
+    let p = c
+        .recipe
+        .compile(&c.plan, m.lot_size, m.tick_size, i64::from(m.interval))?;
+    let market = bundle.read(&c)?;
+    let mut original = None;
+    for i in [3, 2, 1] {
+        let mut cur = Cursor::new(&p)?;
+        let mut changes = Changes::seed(&cur, false, Default::default());
+        bundle.index.until = crate::workbench::calibration::tests::T + i * 3600;
+        stream::scan(
+            &bundle,
+            &p,
+            &market.sources(),
+            &mut cur,
+            &mut changes,
+            &mut |_| Ok(()),
+        )?;
+        if cur.funding_snapshot(&p, cur.last).is_some() {
+            original = Some(cur);
+            break;
+        }
+    }
+    let mut cur = original.context("no reference positions in fixture")?;
+    let at = cur.last;
+    let initial = cur.funding;
+    let mut verified = cur.clone();
+    verified.fund(&p, at as f64, initial + 0.125);
+    let (feed, mut worker) = Feed::channel(&m.instrument());
+    let mut a = Financing::default();
+    a.feed = Some(feed);
+    let mut primed = cur.clone();
+    a.warm.insert(at, 0.00125);
+    a.observe(&mut primed, &p, at, 100.);
+    assert_eq!(
+        serde_json::to_value(&primed)?,
+        serde_json::to_value(&verified)?
+    );
+    assert!(worker.requests.try_recv().is_err());
+    a.observe(&mut cur, &p, at, 100.);
+    assert_eq!(worker.requests.try_recv()?.at, at);
+    worker.updates.send(Update {
+        at,
+        seen: at + 5,
+        outcome: Outcome::Pending(Waiting::Publication),
+    })?;
+    for _ in 0..2 {
+        worker.updates.send(Update {
+            at,
+            seen: at + 61,
+            outcome: Outcome::Published(Rate {
+                posted: at,
+                value: 0.00125,
+                mark: None,
+            }),
+        })?;
+    }
+    a.apply(&mut cur, at + 60);
+    assert_eq!(a.count(), 1);
+    assert_eq!(cur.funding, initial);
+    a.apply(&mut cur, at + 61);
+    assert_eq!(a.count(), 0);
+    assert_eq!(
+        serde_json::to_value(&cur)?,
+        serde_json::to_value(&verified)?
+    );
+    Ok(())
 }

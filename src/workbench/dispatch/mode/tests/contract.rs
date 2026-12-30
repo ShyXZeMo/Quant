@@ -287,7 +287,7 @@ async fn check(venue: Venue, case: Scenario) -> Result<()> {
         db: &db,
         task: &task,
         account,
-        api,
+        api: std::sync::Arc::new(api),
         access: &access,
     };
     assert!(task.preparing(&db, "warming").await?);

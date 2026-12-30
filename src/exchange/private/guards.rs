@@ -110,8 +110,14 @@ impl Guards {
         Ok(closing.is_some_and(|s| found[s.index()]))
     }
 
-    pub async fn verify(&self, api: &Client, i: &Instrument, mode: PositionMode) -> Result<()> {
-        self.reconcile(i, mode, &api.pending_stops().await?, None)?;
+    pub async fn verify(
+        &self,
+        api: &Client,
+        i: &Instrument,
+        mode: PositionMode,
+        peers: &[String],
+    ) -> Result<()> {
+        self.reconcile(i, mode, &api.pending_stops(peers).await?, None)?;
         Ok(())
     }
 
@@ -121,14 +127,15 @@ impl Guards {
         i: &Instrument,
         mode: PositionMode,
         side: Side,
+        peers: &[String],
     ) -> Result<()> {
-        let present = self.reconcile(i, mode, &api.pending_stops().await?, Some(side))?;
+        let present = self.reconcile(i, mode, &api.pending_stops(peers).await?, Some(side))?;
         let old = self.0[side.index()]
             .take()
             .context("已平仓方向缺少保护单记录")?;
         if present {
             api.cancel_protection(i, &old.id).await?;
-            self.verify(api, i, mode).await?;
+            self.verify(api, i, mode, peers).await?;
         }
         Ok(())
     }

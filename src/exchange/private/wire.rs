@@ -12,7 +12,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha512};
 use zeroize::Zeroizing;
 
-fn auth(raw: &str) -> Result<HeaderValue> {
+pub(super) fn auth(raw: &str) -> Result<HeaderValue> {
     let mut h = HeaderValue::from_str(raw).context("账户授权字段不合法")?;
     h.set_sensitive(true);
     Ok(h)
@@ -24,7 +24,10 @@ fn join(path: &str, query: &str) -> String {
         format!("{path}?{query}")
     }
 }
-async fn read_body(mut res: reqwest::Response, limit: usize) -> Result<Zeroizing<Vec<u8>>> {
+pub(super) async fn read_body(
+    mut res: reqwest::Response,
+    limit: usize,
+) -> Result<Zeroizing<Vec<u8>>> {
     let mut bytes = Zeroizing::new(Vec::new());
     while let Some(part) = res
         .chunk()
@@ -38,7 +41,7 @@ async fn read_body(mut res: reqwest::Response, limit: usize) -> Result<Zeroizing
 }
 
 impl Client {
-    fn host(&self) -> &'static str {
+    pub(super) fn host(&self) -> &'static str {
         match (self.venue, self.demo) {
             (Venue::Gate, false) => "https://api.gateio.ws",
             (Venue::Gate, true) => "https://api-testnet.gateapi.io",

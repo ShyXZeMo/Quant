@@ -29,7 +29,7 @@ pub struct Tick {
     pub at: i64,
 }
 type Sender = watch::Sender<Option<Tick>>;
-type Subscriptions = HashMap<String, std::sync::Weak<Sender>>;
+type Subscriptions = HashMap<(tokio::runtime::Id, String), std::sync::Weak<Sender>>;
 static SUBS: LazyLock<Mutex<Subscriptions>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 pub fn subscribe(
@@ -51,7 +51,10 @@ pub fn subscribe(
     } else {
         Some(Feed::new(&inst, base)?)
     };
-    let key = crate::domain::fingerprint(&(&inst, step, sample))?;
+    let key = (
+        tokio::runtime::Handle::current().id(),
+        crate::domain::fingerprint(&(&inst, step, sample))?,
+    );
     let mut map = SUBS.lock().unwrap();
     map.retain(|_, weak| weak.strong_count() > 0);
     if let Some(tx) = map
@@ -274,7 +277,10 @@ mod tests {
         assert_eq!(tick.mode, "sample");
         assert!(tick.bar.ts > tick.at && tick.bar.ts <= tick.at + 300);
         tick.bar.validate(300)?;
-        let key = crate::domain::fingerprint(&(&inst, 300u32, true))?;
+        let key = (
+            tokio::runtime::Handle::current().id(),
+            crate::domain::fingerprint(&(&inst, 300u32, true))?,
+        );
         let old = SUBS.lock().unwrap()[&key].clone();
         drop(next);
         time::timeout(Duration::from_secs(2), async {

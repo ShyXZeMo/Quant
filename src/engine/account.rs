@@ -30,6 +30,9 @@ pub struct Stats {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Position {
     pub opened_at: i64,
+    /// Distinguish two positions opened during the same UTC second.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opening_order: Option<u64>,
     pub last_add: i64,
     pub lots: i64,
     pub budget: i64,
@@ -55,6 +58,9 @@ pub struct Position {
 }
 
 impl Position {
+    pub(crate) fn funding_key(&self) -> i64 {
+        self.opening_order.map_or(-self.opened_at, |v| v as i64)
+    }
     pub fn pnl(&self, side: Side, price: f64, unit: f64) -> f64 {
         (price - self.avg) * side.sign() * self.lots as f64 * unit
     }
@@ -69,6 +75,7 @@ impl Position {
         let side = order.side;
         if self.lots == 0 {
             self.opened_at = r.at;
+            self.opening_order = Some(r.order_id);
             self.protection = order.intent.map(Into::into);
         }
         if order.action == Action::Add && order.filled == 0 {

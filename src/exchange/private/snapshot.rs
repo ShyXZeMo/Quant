@@ -9,6 +9,8 @@ pub struct Holding {
     pub symbol: String,
     pub size: f64,
     pub entry: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) margin: Option<super::MarginMode>,
     pub pnl: f64,
 }
 #[derive(Serialize, Deserialize)]
@@ -119,6 +121,30 @@ fn signed_quantity(venue: Venue, mode: &str, row: &Value, n: f64) -> Result<f64>
     Ok(n)
 }
 
+// Not all position endpoints expose a margin mode. If present, verify it
+// independently of the contract settings checked before each opening order.
+fn holding_margin(venue: Venue, row: &Value) -> Result<Option<super::MarginMode>> {
+    let field = match venue {
+        Venue::Gate => "pos_margin_mode",
+        Venue::Okx => "mgnMode",
+        Venue::Bitget => "marginMode",
+        Venue::Binance => "marginType",
+    };
+    if let Some(value) = row.get(field).filter(|v| !v.is_null() && *v != "") {
+        return super::MarginMode::parse(value).map(Some);
+    }
+    if venue == Venue::Gate
+        && let Some(l) = row.get("leverage").filter(|v| !v.is_null() && *v != "")
+    {
+        return Ok(Some(if amount(l)? == 0. {
+            super::MarginMode::Crossed
+        } else {
+            super::MarginMode::Isolated
+        }));
+    }
+    Ok(None)
+}
+
 pub(super) fn holdings(venue: Venue, list: &Value, mode: &str) -> Result<Vec<Holding>> {
     let rows = list.as_array().context("持仓列表不可用，未认定为空仓")?;
     ensure!(rows.len() < 500, "须核对分页持仓");
@@ -140,6 +166,8 @@ pub(super) fn holdings(venue: Venue, list: &Value, mode: &str) -> Result<Vec<Hol
             symbol,
             size,
             entry: amount(&row[entry])?,
+            margin: holding_margin(venue, row)?,
+
             pnl: amount(&row[pnl])?,
         });
     }
@@ -151,8 +179,12 @@ impl Client {
         let start = UtcTime::now();
         let (uid, equity, available, unrealized, mode, positions) = match self.venue {
             Venue::Gate => {
-                return super::gate::read(|path, query| self.get(path, query), start.timestamp())
-                    .await;
+                return super::gate::read(
+                    |path, query| self.get(path, query),
+                    start.timestamp(),
+                    &self.gate_user,
+                )
+                .await;
             }
             Venue::Okx => {
                 let (c, b, p) = tokio::try_join!(

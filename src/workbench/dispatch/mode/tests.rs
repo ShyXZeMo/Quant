@@ -219,7 +219,7 @@ async fn exercise(venue: Venue, dual: bool, case: Case) -> Result<()> {
         db: &db,
         task: &task,
         account,
-        api,
+        api: std::sync::Arc::new(api),
         access: &access,
     };
     let result = runner

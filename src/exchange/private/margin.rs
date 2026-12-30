@@ -28,6 +28,20 @@ impl MarginMode {
             _ => bail!("保证金模式只能选择逐仓或全仓"),
         }
     }
+    /// Legacy Gate profiles leave the contract margin unchanged. They
+    /// cannot share an account unless the profile pins isolated margin.
+    pub(crate) fn execution(venue: Venue, profile: &Value) -> Result<Option<Self>> {
+        let mode = Self::from_profile(profile)?;
+        Ok(
+            if profile.get("margin_mode").is_some() || venue == Venue::Bitget {
+                Some(mode)
+            } else if venue == Venue::Gate {
+                None
+            } else {
+                Some(Self::Isolated)
+            },
+        )
+    }
     pub(crate) fn code(self) -> &'static str {
         match self {
             Self::Isolated => "isolated",
@@ -57,14 +71,9 @@ impl MarginMode {
 
 impl Client {
     pub(crate) fn use_margin(&mut self, profile: &Value) -> Result<()> {
-        let mode = MarginMode::from_profile(profile)?;
-        let common = profile.get("margin_mode").is_some();
-        self.keep_gate_margin = self.venue == Venue::Gate && !common;
-        self.margin = if common || self.venue == Venue::Bitget {
-            mode
-        } else {
-            MarginMode::Isolated
-        };
+        let mode = MarginMode::execution(self.venue, profile)?;
+        self.keep_gate_margin = mode.is_none();
+        self.margin = mode.unwrap_or_default();
         Ok(())
     }
 }

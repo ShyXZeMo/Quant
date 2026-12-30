@@ -214,8 +214,142 @@ pub(super) async fn list(
         .collect();
     let accounts = accounts::list(&db, &a).await?;
     let runner = crate::workbench::supervisor::status(&db).await?;
+    let details: Vec<_> = tasks
+        .iter()
+        .map(|t| {
+            let mut v = json!(t);
+            if let Some(reason) = t.diagnostic() {
+                v["diagnostic"] = json!(reason);
+            }
+            v
+        })
+        .collect();
     Ok(Json(
-        json!({"tasks":tasks,"accounts":accounts,"selected_task":task.map(|t|&t.id),
+        json!({"tasks":details,"accounts":accounts,"selected_task":task.map(|t|&t.id),
         "activity":activity,"reports":options,"direct_runs":direct_runs,"disabled":db.root.join("TRADING_DISABLED").exists(),"live_enabled":runner.live && a.can_write(),"live_access":runner.live_access(a.can_write()),"owner_confirmation":runner.owner_confirmation && a.can_write(),"runner_online":runner.online}),
     ))
+}
+
+/// Wake only a viewer of this workspace's selected task. The browser must
+/// reread the authorized ledger after a commit. No account data in SSE.
+pub(super) async fn funding(
+    State(db): State<Store>,
+    Extension(a): Extension<Access>,
+    Query(q): Query<Selection>,
+) -> Api<axum::response::Response> {
+    funding_stream(&db, a, q, crate::trading::funding_updates()).await
+}
+async fn funding_stream(
+    db: &Store,
+    a: Access,
+    q: Selection,
+    rx: tokio::sync::broadcast::Receiver<(String, String)>,
+) -> Api<axum::response::Response> {
+    use axum::response::{
+        IntoResponse, Sse,
+        sse::{Event, KeepAlive},
+    };
+    use futures_util::{StreamExt, stream};
+    use std::time::Duration;
+    use tokio::sync::broadcast::error::RecvError;
+    let id = q.task_id.ok_or_else(Failure::missing)?;
+    if !paper::listing(db, &a)
+        .await?
+        .iter()
+        .any(|t| t.task.id == id)
+    {
+        return Err(Failure::missing());
+    }
+    let account = format!("desk-{id}");
+    let events = stream::unfold(
+        (rx, account, a.workspace),
+        |(mut rx, account, workspace)| async move {
+            loop {
+                match rx.recv().await {
+                    Err(RecvError::Closed) => return None,
+                    Ok((w, k)) if w != workspace || k != account => continue,
+                    Err(RecvError::Lagged(_)) => return None,
+                    Ok(_) => break,
+                }
+            }
+            let event = Event::default().data("refresh");
+            Some((
+                Ok::<_, std::convert::Infallible>(event),
+                (rx, account, workspace),
+            ))
+        },
+    );
+    let stop = async {
+        tokio::select! {
+            _=tokio::time::sleep(Duration::from_secs(300))=>(),
+            _=tokio::signal::ctrl_c()=>(),
+        }
+    };
+    let mut response = Sse::new(events.take_until(stop))
+        .keep_alive(KeepAlive::new().interval(Duration::from_secs(10)))
+        .into_response();
+    response.headers_mut().insert(
+        "x-accel-buffering",
+        axum::http::HeaderValue::from_static("no"),
+    );
+    Ok(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::StreamExt;
+    use tokio::time::{Duration, timeout};
+    #[tokio::test]
+    async fn funding_alert_is_scoped_to_one_workspace_and_task_with_no_private_data() -> Result<()>
+    {
+        let root = tempfile::tempdir()?;
+        let db = Store::open(root.path()).await?;
+        sqlx::raw_sql("INSERT INTO workspaces(id) VALUES('alice'),('bob');
+            INSERT INTO desk_accounts(id,workspace,environment,exchange,label) VALUES
+            ('one','alice','paper','gate','alice-one'),('two','alice','paper','gate','alice-two'),('three','bob','paper','gate','bob-three');
+            INSERT INTO desk_direct(id,workspace,account_id,revision,metadata,summary) VALUES
+            ('s1','alice','one',1,'{}','{}'),('s2','alice','two',1,'{}','{}'),('s3','bob','three',1,'{}','{}');
+            INSERT INTO desk_tasks(id,direct_id,workspace,account_id,symbol,generation,state,follow,remote) VALUES
+            ('t1','s1','alice','one','ETH_USDT',1,'running',1,0),
+            ('t2','s2','alice','two','ETH_USDT',1,'running',1,0),
+            ('t3','s3','bob','three','ETH_USDT',1,'running',1,0);
+        ").execute(&db.app).await?;
+        let access = |s: &str| Access {
+            workspace: s.into(),
+            role: "editor".into(),
+        };
+        let select = |s: &str| Selection {
+            task_id: Some(s.into()),
+            job_id: None,
+            before: None,
+        };
+        let (tx, rx) = tokio::sync::broadcast::channel(16);
+        assert!(
+            funding_stream(&db, access("bob"), select("t1"), tx.subscribe())
+                .await
+                .is_err()
+        );
+        let Ok(res) = funding_stream(&db, access("alice"), select("t1"), rx).await else {
+            anyhow::bail!("missing subscription")
+        };
+        assert_eq!(res.headers()["x-accel-buffering"], "no");
+        let mut body = res.into_body().into_data_stream();
+        for (who, task) in [("bob", "desk-t3"), ("bob", "desk-t1"), ("alice", "desk-t2")] {
+            tx.send((who.into(), task.into()))?;
+        }
+        assert!(
+            timeout(Duration::from_millis(35), body.next())
+                .await
+                .is_err()
+        );
+        tx.send(("alice".into(), "desk-t1".into()))?;
+        let bytes = timeout(Duration::from_secs(1), body.next())
+            .await?
+            .unwrap()?;
+        assert_eq!(std::str::from_utf8(&bytes)?.trim(), "data: refresh");
+        drop(body);
+        assert_eq!(tx.receiver_count(), 0);
+        Ok(())
+    }
 }

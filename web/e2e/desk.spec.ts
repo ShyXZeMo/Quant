@@ -1398,6 +1398,18 @@ test('盘中窗口进度和真实错误分开展示，恢复后显示逐笔评�
     evaluation_ms: 200,
     direct: true,
   }
+  let activity: Record<string, unknown> | null = null
+  let pushes = 0
+  let pushOwner = ''
+  await page.route('**/api/desk/runner/funding?**', async (route) => {
+    pushes++
+    pushOwner = new URL(route.request().url()).searchParams.get('task_id') || ''
+    await route.fulfill({
+      contentType: 'text/event-stream',
+      body: ': keepalive\\n\\ndata: refresh\\n\\n',
+    })
+  })
+  let diagnostic: Record<string, unknown> | null = null
   const task = {
     account_id: a.id,
     id: '8'.repeat(32),
@@ -1426,7 +1438,8 @@ test('盘中窗口进度和真实错误分开展示，恢复后显示逐笔评�
       json: {
         ...raw,
         accounts: [a],
-        tasks: [task],
+        tasks: [{ ...task, diagnostic }],
+        activity: q.get('task_id') === task.id ? activity : null,
         direct_runs: [record],
         selected_task: q.get('task_id') === task.id ? task.id : null,
       },
@@ -1464,7 +1477,60 @@ test('盘中窗口进度和真实错误分开展示，恢复后显示逐笔评�
   await page.setViewportSize({ width: 390, height: 820 })
   await fits(page)
   await shot(page, 'feed-running-mobile')
+  activity = {
+    view: { last_ts: 1798588810, fills: 0, pending: 0 },
+    requirements: null,
+    stats: { completed: 0, wins: 0, funding: 0 },
+    steps: [],
+    legs: [],
+    point: null,
+    funding: { pending: 1, oldest: { at: 1798588800, waiting: 'publication' }, last: null },
+  }
+  const funding = page.locator('#terminal-financing')
+  await expect(page.locator('#activity-note')).toContainText('模拟资金费核对中 1 期')
+  await expect(funding).toBeHidden()
+  await expect(page.locator('body')).not.toContainText('等待费率发布')
+  await expect(summary).toContainText('200 毫秒')
+  await expect(page.locator('#qx-run-state')).toHaveText('跟随中')
+  await expect(page.locator('#terminal-feedback')).toBeEmpty()
+  await fits(page)
+  await expect.poll(() => pushes).toBeGreaterThan(0)
+  expect(pushOwner).toBe(task.id)
+  await shot(page, 'funding-running')
+  task.remote = true
+  activity.funding = {
+    pending: 0,
+    oldest: null,
+    last: { source: 'account_push', at: 1798588800, amount: -0.00001234 },
+  }
+  activity.stats = { completed: 0, wins: 0, funding: -0.00001234 }
+  await expect(funding).toBeHidden()
+  await expect(page.locator('#activity-note')).toContainText('收入 0.00001234 USDT')
+  await expect(page.locator('#activity-note')).toContainText('账户推送')
+  await expect(page.locator('#activity-note')).not.toContainText('NaN')
+  await expect(page.locator('#activity-note')).not.toContainText('%')
+  activity.funding = {
+    pending: 1,
+    oldest: { at: 1798588800, waiting: 'statement' },
+    partial: { at: 1798588800, amount: 0.125 },
+    last: null,
+  }
+  await expect(page.locator('#activity-note')).toContainText('已核实部分流水')
+  await expect(page.locator('#activity-note')).toContainText('支出 0.12500000 USDT')
+  await expect(funding).toBeHidden()
+  await expect(page.locator('#qx-run-state')).toHaveText('运行中')
+  diagnostic = { summary: '行情未通过核验', check: '核对行情连续性。' }
+  activity.funding = {
+    pending: 1,
+    oldest: { at: 1798588800, waiting: 'unavailable', delayed: true },
+    last: null,
+  }
+  task.state = 'failed'
   task.error = '行情缺口仍未恢复'
+  await expect(funding).toContainText('数据源暂不可用')
+  await expect(funding).not.toContainText('策略仍在运行')
+  await expect(page.locator('#terminal-advice')).toContainText('核对行情连续性')
+  await fits(page)
   await expect(page.locator('#terminal-feedback')).toHaveText(task.error)
   await expect(summary).toHaveCount(0)
   expect(errors).toEqual([])
@@ -1914,6 +1980,74 @@ for (const environment of ['live', 'demo'] as const) {
     expect(errors).toEqual([])
   })
 }
+
+test('逐仓并行启动按合约核验，扣除其他策略预算且不重复扣保证金', async ({ page }) => {
+  const errors = await register(page)
+  const api = {
+    id: 'split-demo',
+    label: '合约测试',
+    revision: 1,
+    environment: 'demo',
+    exchange: 'binance',
+    snapshot: {
+      checked_at: Math.floor(Date.now() / 1000),
+      mode: 'dual',
+      equity: 1000,
+      available: 700,
+      unrealized: 0,
+      positions: [{ symbol: 'BTCUSDT', size: 1, entry: 10000, pnl: 0, margin: 'isolated' }],
+    },
+  }
+  const sibling = {
+    id: 'mock-btc',
+    generation: 1,
+    remote: true,
+    follow: true,
+    direct: true,
+    job_id: 'direct-other',
+    account_id: api.id,
+    symbol: 'BTC_USDT',
+    state: 'running',
+    isolation: { mode: 'dual', budget: 600 } as { mode: string; budget: number } | null,
+  }
+  await page.route('**/api/desk/runners**', async (route) => {
+    const response = await route.fetch()
+    await route.fulfill({
+      response,
+      json: { ...(await response.json()), accounts: [api], tasks: [sibling], runner_online: true },
+    })
+  })
+  const launch = async () => {
+    await page.goto(base + '/#overview')
+    await page.locator('.account-status .wallet-play').click()
+    await page.locator('#batch-strategy').selectOption('D2-1')
+  }
+  const check = page.locator('.batch-target input[type=checkbox]')
+  const field = page.locator('.batch-target input[type=number]').first()
+  const row = page.locator('.batch-target')
+  await launch()
+  await expect(check).toBeEnabled()
+  await expect(row).toContainText('其他逐仓已分配 600 USDT')
+  await expect(field).toHaveAttribute('max', '400')
+  await field.fill('500')
+  await expect(field).toHaveValue('400')
+  await expect(page.locator('#batch-submit')).toBeEnabled()
+  await shot(page, 'isolated-account-budget')
+  await page.locator('#batch-close').click()
+  sibling.symbol = 'ETH_USDT'
+  await page.reload()
+  await launch()
+  await expect(row).toContainText('该合约已有运行中或待对账任务')
+  await expect(check).toBeDisabled()
+  await page.locator('#batch-close').click()
+  sibling.symbol = 'BTC_USDT'
+  sibling.isolation = null
+  await page.reload()
+  await launch()
+  await expect(row).toContainText('不同合约同时运行须全部使用逐仓')
+  await expect(check).toBeDisabled()
+  expect(errors).toEqual([])
+})
 
 test('实盘核对账户后无需输入文字，编辑预算使旧启动请求失效', async ({ page }) => {
   const errors = await register(page)

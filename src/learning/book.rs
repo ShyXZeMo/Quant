@@ -389,7 +389,33 @@ impl Lane {
     }
 }
 
+pub(crate) type HeldAtCutoff = [Option<(f64, f64)>; 2];
 impl Books {
+    pub(crate) fn at_cutoff(&self, cfg: &Management, at: f64) -> HeldAtCutoff {
+        [&self.gate, &self.managed].map(|lane| {
+            lane.active
+                .as_ref()
+                .filter(|p| p.start < at)
+                .map(|p| (p.start, p.side() * p.remaining(cfg)))
+        })
+    }
+    pub(crate) fn settle_cutoff(&mut self, snapshot: HeldAtCutoff, delta: f64) {
+        for (lane, held) in [&mut self.gate, &mut self.managed]
+            .into_iter()
+            .zip(snapshot)
+        {
+            if let Some((start, qty)) = held {
+                if let Some(p) = &mut lane.active
+                    && p.start == start
+                {
+                    p.paid += qty * delta;
+                    p.carry += delta;
+                } else {
+                    lane.settled -= qty * delta;
+                }
+            }
+        }
+    }
     pub fn holding(&self) -> Option<&Holding> {
         self.managed.active.as_ref()
     }

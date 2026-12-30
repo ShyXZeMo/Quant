@@ -52,7 +52,14 @@ impl Review {
                         && target.confirmation.is_none(),
                     "账户或策略已变化，或当前执行端不接受该环境"
                 );
-                connected::validate(&account, target, &run)?;
+                let (_, peers) = crate::workbench::isolation::Peers::plan(
+                    &mut c,
+                    &account,
+                    &run,
+                    target.position_change.is_some(),
+                )
+                .await?;
+                connected::validate(&account, target, &run, &peers)?;
                 let (plan, sim) = run.execution()?;
                 let mut api = connected::client(db, a, &account)?;
                 api.use_margin(&run.profile)?;
@@ -63,21 +70,28 @@ impl Review {
                     plan.strategy.hedge,
                     plan.strategy.leverage,
                     sim.capital,
+                    peers,
                 ));
             }
         }
         let changes = futures_util::future::try_join_all(rows.into_iter().map(
-            |(account, api, symbol, hedge, leverage, capital)| async move {
+            |(account, api, symbol, hedge, leverage, capital, peers)| async move {
                 let plan = async {
-                    let (id, fresh) = api.snapshot().await?;
+                    let (id, mut fresh) = api.snapshot().await?;
                     connected::save_snapshot(db, a, &account, &id, &fresh).await?;
-                    ensure!(
-                        fresh.positions.is_empty() && fresh.available >= capital,
-                        "余额不足或账户已有持仓，未更改设置"
-                    );
+                    peers.available(&fresh, capital)?;
                     let from = PositionMode::from_snapshot(&fresh.mode)?;
                     let to = PositionMode::required(hedge);
-                    api.verify_flat_orders().await?;
+                    ensure!(
+                        from == to || !peers.any(),
+                        "其他逐仓任务仍在运行，不能切换账户持仓模式"
+                    );
+                    peers.project(&mut fresh)?;
+                    ensure!(
+                        fresh.positions.is_empty(),
+                        "余额不足或账户已有持仓，未更改设置"
+                    );
+                    api.verify_flat_orders(&peers.symbols).await?;
                     if from != to {
                         api.verify_switch_scope(from).await?;
                     }

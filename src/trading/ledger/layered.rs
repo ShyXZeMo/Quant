@@ -59,6 +59,34 @@ impl Book {
         Ok(())
     }
 
+    pub fn use_funding(&mut self, feed: crate::market::funding::Feed) -> Result<()> {
+        self.ledger.funding.connect(&self.key, feed)
+    }
+
+    /// Run on the same single-writer clock as ordinary fills. No IO here.
+    pub fn financing(
+        &mut self,
+        d: &Decisions<'_>,
+        portfolio: &mut Portfolio,
+        bar: Bar,
+    ) -> Result<()> {
+        self.ledger.funding.layered(portfolio, Some(d), bar.ts)?;
+        self.ledger.funding.capture_layered(portfolio, bar);
+        Ok(())
+    }
+
+    pub fn before_report(&mut self, portfolio: &Portfolio, lot: f64, fills: &[ExternalFill]) {
+        self.ledger.funding.before_report(portfolio, lot, fills);
+    }
+    pub fn apply_funding(
+        &mut self,
+        d: &Decisions<'_>,
+        portfolio: &mut Portfolio,
+        through: i64,
+    ) -> Result<bool> {
+        self.ledger.funding.layered(portfolio, Some(d), through)?;
+        Ok(self.ledger.funding.dirty())
+    }
     pub async fn save(
         &mut self,
         d: &Decisions<'_>,

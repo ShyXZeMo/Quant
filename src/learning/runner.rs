@@ -265,7 +265,45 @@ pub struct Cursor {
     last_frame: Frame,
     next: usize,
 }
+/// Ephemeral model-side exposure. The broker has a different journal and
+/// may use an entirely different market. Never replay a past decision.
+pub(crate) struct FundingSnapshot {
+    slots: Vec<(usize, super::book::HeldAtCutoff)>,
+    tails: [Option<f64>; 2],
+}
 impl Cursor {
+    pub(crate) fn funding_snapshot(&self, p: &Pipeline, at: i64) -> Option<FundingSnapshot> {
+        let slots: Vec<_> = self
+            .slots
+            .iter()
+            .enumerate()
+            .filter_map(|(i, books)| {
+                let held = books.at_cutoff(&p.management, at as f64);
+                held.iter().any(Option::is_some).then_some((i, held))
+            })
+            .collect();
+        let tails = [&self.current, &self.short].map(|a| {
+            a.as_ref()
+                .filter(|p| p.has_tail() && p.start < at as f64)
+                .map(|p| p.start)
+        });
+        (!slots.is_empty() || tails.iter().any(Option::is_some))
+            .then_some(FundingSnapshot { slots, tails })
+    }
+    pub(crate) fn settle_snapshot(&mut self, s: FundingSnapshot, delta: f64) {
+        for (i, held) in s.slots {
+            self.slots[i].settle_cutoff(held, delta);
+        }
+        for (p, old) in [&mut self.current, &mut self.short]
+            .into_iter()
+            .zip(s.tails)
+        {
+            if let Some(p) = p {
+                p.adjust_tail_basis(old, delta);
+            }
+        }
+        self.funding += delta;
+    }
     /// Preserve only settled training evidence across a missing period.
     /// Rebuild indicators from independent candles. No open observation,
     /// unconfirmed order or partially observed label crosses the boundary.

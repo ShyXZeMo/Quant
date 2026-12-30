@@ -25,6 +25,8 @@ pub struct Task {
     pub account_id: String,
     pub symbol: String,
     pub remote: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) isolation: Option<sqlx::types::Json<super::isolation::Slot>>,
     pub direct: bool,
     #[sqlx(rename = "source_id")]
     pub job_id: String,
@@ -207,7 +209,7 @@ impl Task {
         // futures into the cancellation selector on every worker stack.
         let execution = Box::pin(plan.scope(self.execute(db)));
         if self.remote {
-            let _lease = super::connected::lock(db, &self.account_id)?;
+            let _lease = super::connected::lock(db, self)?;
             if !self.current(db).await? {
                 return Ok(());
             }
@@ -313,6 +315,9 @@ impl Task {
         }
         let source = Source::open(db, &a, &run.source)?;
         let mut stream = trader.into_stream(job, run.until).await?;
+        if matches!(source, Source::Public) {
+            stream.use_funding(super::funding::start(&stream.job().instrument))?;
+        }
         let step = i64::from(stream.job().data.interval_secs);
         let mut clock = Clock::new(&stream.job().instrument, &run, &stream.job().strategy)?;
         let mut notice = clock.notice(stream.last());
@@ -338,7 +343,12 @@ impl Task {
                 checked = tokio::time::Instant::now();
             }
             match event {
-                Event::Check => continue,
+                Event::Check => {
+                    if let Some(until) = clock.cash_horizon(cursor) {
+                        stream.flush_funding(until).await?;
+                    }
+                    continue;
+                }
                 Event::Price(bar, ms) => {
                     stream.trade(bar, ms).await?;
                     continue;

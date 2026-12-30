@@ -45,6 +45,32 @@ const QuantLaunch=(()=>{
     const code=marginCode(exchange);
     return code==="crossed"?"全仓":code==="isolated"?"逐仓":"沿用合约设置";
   }
+  // Render the same per-contract reservation policy used in the launch
+  // transaction. Never count an unknown or legacy position as a peer.
+  function reservations(a){
+    const symbol=record()?.symbol||get("symbol").value;
+    const tasks=model.tasks.filter(t=>t.account_id===a.id&&["starting","running","reconcile"].includes(t.state));
+    const peers=tasks.filter(t=>t.remote&&t.symbol!==symbol);
+    const amount=peers.reduce((sum,t)=>sum+(t.isolation?.budget||0),0);
+    let reason="";
+    if(tasks.some(t=>t.symbol===symbol))reason="该合约已有运行中或待对账任务";
+    else if(!local()&&peers.length){
+      if(marginCode(a.exchange)!=="isolated"||peers.some(t=>!t.isolation||!(t.isolation.budget>0)))
+        reason="不同合约同时运行须全部使用逐仓";
+      else if(peers.some(t=>t.isolation.mode!==detail.result.position_mode)||
+        QuantAccounts.isFresh(a)&&positionChange(a))
+        reason="并行任务须使用相同持仓模式";
+    }
+    const refreshable=!reason;
+    if(refreshable&&!local()&&peers.length&&QuantAccounts.isFresh(a)&&!Number.isFinite(a.snapshot.equity))
+      reason="请刷新核验账户权益";
+    return {peers,amount,reason,refreshable};
+  }
+  function foreignPosition(a,peers){
+    const wire=s=>a.exchange==="okx"?s.replace("_USDT","-USDT-SWAP"):a.exchange==="gate"?s:s.replace("_USDT","USDT");
+    return a.snapshot.positions.some(p=>p.margin==="crossed"||!peers.some(t=>
+      t.state!=="starting"&&t.isolation&&wire(t.symbol)===p.symbol));
+  }
   function strategyHint(p){
     if(p?.rules?.events)return "当前策略含历史事件因子，只支持本地固定回放。";
     const ctx=p?.execution_modules?.context;
@@ -72,7 +98,9 @@ const QuantLaunch=(()=>{
     if(!item.funds)return false;
     const {a,capital,check,funds}=item;
     const amount=capital.valueAsNumber;
-    const available=QuantAccounts.isFresh(a)?a.snapshot.available:null;
+    const {amount:reserved}=reservations(a);
+    const available=QuantAccounts.isFresh(a)?(reserved>0?
+      Math.min(a.snapshot.available,a.snapshot.equity-reserved):a.snapshot.available):null;
     const known=Number.isFinite(available);
     capital.max=String(known?Math.min(1e12,Math.max(0,available)):1e12);
     const over=check.checked&&known&&Number.isFinite(amount)&&amount>available;
@@ -80,7 +108,7 @@ const QuantLaunch=(()=>{
     funds.classList.toggle("conflict",over);
     funds.hidden=!known;
     const value=known?Math.max(0,available).toLocaleString("zh-CN",{maximumFractionDigits:12}):"";
-    funds.textContent=known?"可用 "+value+" USDT"+(available<Number(capital.min)?" · 余额不足":over?" · 预算超限":""):"";
+    funds.textContent=known?"可用 "+value+" USDT"+(reserved>0?" · 其他逐仓已分配 "+Number(reserved.toFixed(8))+" USDT":"")+(available<Number(capital.min)?" · 余额不足":over?" · 预算超限":""):"";
     return over;
   }
   function validate(){
@@ -195,15 +223,15 @@ const QuantLaunch=(()=>{
     const box=el("div",null,"batch-target has-limit");
     const check=el("input"),title=el("label",null,"check");
     const report=record(),r=detail.result;
-    const busy=model.tasks.some(t=>t.account_id===a.id&&(t.remote||t.symbol===report.symbol)&&["running","starting","reconcile"].includes(t.state));
+    const {peers,reason:busy,refreshable}=reservations(a);
     const fresh=QuantAccounts.isFresh(a);
-    const reason=busy?"已有运行中或待对账任务":
+    const reason=busy?busy:
       !local()&&report.source!=="public"?"需要公开行情回测":
       !local()&&!fresh?"":
       !local()&&!modeName(r.position_mode)?"请重新加载回测，持仓模式未确认":
       !local()&&a.snapshot.mode==="view"?"该账户配置仅支持查看":
       !local()&&!modeName(a.snapshot.mode)?"持仓模式未知，请刷新核验":
-      !local()&&a.snapshot.positions.length?"请先核对账户现有持仓":
+      !local()&&foreignPosition(a,peers)?"请先核对当前合约或未知持仓":
       !["public","sample"].includes(report.source)&&report.exchange!==a.exchange?"归档平台不匹配":"";
     check.type="checkbox";check.disabled=!!reason;check.checked=!reason&&(initial===a.id||resume());
     check.dataset.account=a.id;
@@ -256,7 +284,7 @@ const QuantLaunch=(()=>{
       for(const b of box.querySelectorAll(".batch-stepper button"))b.disabled=!check.checked;
     }
     check.onchange=()=>{enabled();validate();};enabled();
-    if(!local()&&!busy){
+    if(!local()&&refreshable){
       const button=el("button",null,"wallet-action batch-refresh");
       button.append(QuantVisual.icon("refresh"));button.title="刷新核验";button.setAttribute("aria-label","刷新核验");
       button.type="button";
@@ -343,7 +371,7 @@ const QuantLaunch=(()=>{
     follow.options[1].textContent=local()&&!direct()&&!resume()?"回放后跟随新行情":"从启动时刻跟随新行情";
     follow.disabled=!allowed;
     get("description").textContent=r&&!direct()&&!resume()?[r.symbol,QuantDesk.platform(r.exchange),r.start+" 至 "+r.end+" UTC",r.sample_seconds+" 秒"].join(" · "):"请先选择一份已完成的回测。";
-    get("risk").textContent=local()?"":(modeName(p?.position_mode)||"")+" · 需空仓且无挂单"+(real()?" · 实盘使用真实资金":" · 交易所模拟盘");
+    get("risk").textContent=local()?"":(modeName(p?.position_mode)||"")+" · 启动合约须空仓且无挂单，逐仓可并行不同合约"+(real()?" · 实盘使用真实资金":" · 交易所模拟盘");
     QuantBasis.describe(r,detail);
     if(blocked(lookupError||(!local()&&p?.exchange_block)))return;
     if(!local()&&!r&&!direct()&&QuantBasis.profile())get("description").textContent+=strategyHint(QuantBasis.profile());
@@ -468,10 +496,10 @@ const QuantLaunch=(()=>{
         positionInfo(item);
         item.note.textContent="";
       }
-      const a=item.a,s=a.snapshot;
+      const a=item.a,s=a.snapshot,{peers,reason:busy}=reservations(a);
       const reason=!QuantAccounts.isFresh(a)||!Number.isFinite(s.available)?"账户余额未更新，请刷新核验":!modeName(detail.result.position_mode)?"策略持仓模式未知，请重新核对":
         !modeName(s.mode)?"账户持仓模式未知或仅支持查看":
-        s.positions.length?"请先核对账户现有持仓":checkBalance(item)?"资金预算超出可用余额":"";
+        busy?busy:foreignPosition(a,peers)?"请先核对当前合约或未知持仓":checkBalance(item)?"资金预算超出可用余额":"";
       if(reason)throw Error(a.label+" · "+reason);
     }
   }
@@ -553,6 +581,8 @@ const QuantLaunch=(()=>{
         const setting=local()?"":" · "+marginName(item.a.exchange);
         line.append(el("span",QuantDesk.platform(item.a.exchange)+" · "+item.a.label+setting),
           el("b",(local()?"期初资金 ":"预算 ")+item.capital.value+" USDT · "+item.leverage.value+"×"+(item.cap.value?" · 名义上限 "+item.cap.value+" USDT":"")+(item.fixed?" · 每笔 "+item.fixed.value+" USDT":"")));
+        const {peers,amount}=reservations(item.a);
+        if(!local()&&peers.length)line.append(el("small","并行逐仓 · "+peers.map(t=>t.symbol).join("、")+" 已分配 "+Number(amount.toFixed(8))+" USDT"));
         const signal=item.accountInfo.parentElement.querySelector(".batch-signal-market");
         if(signal)line.append(el("small",signal.textContent));
         const sources=jobs.find(job=>job.account_id===item.a.id)?.market_sources||detail.result?.market_sources||detail.market_sources;

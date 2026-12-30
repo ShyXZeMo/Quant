@@ -338,6 +338,167 @@ async fn direct_remote_restart_needs_fresh_consent_and_a_new_task() -> Result<()
 }
 
 #[tokio::test]
+async fn isolated_launch_reserves_equity_and_owns_only_its_contract() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let db = Store::open(tmp.path()).await?;
+    let app = api::router(db.clone(), tmp.path().join("web"));
+    let (user, workspace) = account(&app, "parallel-demo").await;
+    let cat = read(&app, &user, "profiles").await;
+    let a = Access {
+        workspace,
+        role: "editor".into(),
+    };
+    let base = cat["factor_profiles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["id"] == "A3-1")
+        .unwrap();
+    for (revision, coin) in ["ETH", "BTC", "SOL"].into_iter().enumerate() {
+        let mut profile = base.clone();
+        profile["id"] = json!(format!("ISO-{coin}"));
+        profile["name"] = json!(format!("Isolated {coin}"));
+        profile["rules"]["contract"] = json!(format!("{coin}_USDT"));
+        profile["margin_mode"] = json!("isolated");
+        post(
+            &app,
+            &user,
+            "profiles/save",
+            json!({"revision":revision,"profile":profile}),
+            true,
+        )
+        .await;
+    }
+    let cat = read(&app, &user, "profiles").await;
+    // A credential-free demo account. Only the launch heartbeat is simulated.
+    sqlx::query("INSERT INTO desk_accounts(id,workspace,exchange,environment,label,verified_id,snapshot)
+        VALUES('demo',?,'gate','demo','demo','fixture',json_object('checked_at',unixepoch(),'available',1000,'equity',1000,'mode','dual','positions',json_array()))")
+        .bind(&a.workspace).execute(&db.app).await?;
+    sqlx::query("INSERT INTO desk_runner VALUES(1,unixepoch(),0)")
+        .execute(&db.app)
+        .await?;
+    let prepare = |symbol: &str, capital: u32, ok| {
+        let mut cfg = direct(&cat["revision"]);
+        cfg["source"] = json!("public");
+        cfg["symbol"] = json!(symbol);
+        cfg["strategy_id"] = json!(format!("ISO-{}", symbol.trim_end_matches("_USDT")));
+        post(
+            &app,
+            &user,
+            "runner/prepare",
+            json!({"direct":cfg,"targets":[
+                {"account_id":"demo","revision":1,"initial_usdt":capital}
+            ]}),
+            ok,
+        )
+    };
+    let start = |frozen: &Value| {
+        let id = frozen[0]["job_id"].as_str().unwrap();
+        assignments::launch(
+            &db,
+            &a,
+            vec![assignments::Start {
+                account_id: Some("demo".into()),
+                revision: Some(1),
+                follow: true,
+                job_id: id.to_owned(),
+                position_change: None,
+                confirmation: Some(format!("确认模拟盘下单:demo:{id}")),
+            }],
+        )
+    };
+    // Even a preview made when the account was empty must be rechecked at commit.
+    let stale = prepare("BTC_USDT", 601, true).await;
+    let eth = start(&prepare("ETH_USDT", 400, true).await)
+        .await?
+        .remove(0);
+    assert!(
+        start(&stale)
+            .await
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("合计预算")
+    );
+    sqlx::raw_sql("UPDATE desk_tasks SET state='running';
+        UPDATE desk_accounts SET snapshot=json_set(snapshot,'$.available',700,'$.positions',json_array(json_object('symbol','ETH_USDT','margin','isolated')));")
+        .execute(&db.app).await?;
+    assert!(
+        prepare("ETH_USDT", 100, false)
+            .await
+            .to_string()
+            .contains("已有")
+    );
+    assert!(
+        prepare("BTC_USDT", 601, false)
+            .await
+            .to_string()
+            .contains("合计预算")
+    );
+    let btc = start(&prepare("BTC_USDT", 600, true).await)
+        .await?
+        .remove(0);
+    assert_ne!(eth.id, btc.id);
+    let state = read(&app, &user, "runners").await;
+    let tasks = state["tasks"].as_array().unwrap();
+    assert_eq!(tasks.len(), 2);
+    for (symbol, amount) in [("ETH_USDT", 400.), ("BTC_USDT", 600.)] {
+        let t = tasks.iter().find(|t| t["symbol"] == symbol).unwrap();
+        assert_eq!(t["isolation"], json!({"mode":"dual","budget":amount}));
+    }
+    let stopped = assignments::stop(
+        &db,
+        &a,
+        assignments::Stop {
+            task_id: Some(eth.id),
+            generation: Some(eth.generation),
+            follow: true,
+            job_id: None,
+        },
+    )
+    .await?;
+    assert_eq!(stopped.state, "reconcile");
+    assert!(
+        prepare("SOL_USDT", 100, false)
+            .await
+            .to_string()
+            .contains("合计预算")
+    );
+    let state: String = sqlx::query_scalar("SELECT state FROM desk_tasks WHERE id=?")
+        .bind(&btc.id)
+        .fetch_one(&db.app)
+        .await?;
+    assert_eq!(state, "starting");
+
+    // Two requests may have passed review before either task was inserted.
+    // The reservation must be recomputed inside the launch transaction.
+    let reset = || {
+        sqlx::raw_sql("UPDATE desk_tasks SET state='stopped';
+        UPDATE desk_accounts SET snapshot=json_set(snapshot,'$.available',1000,'$.positions',json_array());
+        UPDATE desk_runner SET heartbeat=unixepoch();").execute(&db.app)
+    };
+    reset().await?;
+    let eth_400 = prepare("ETH_USDT", 400, true).await;
+    let btc_600 = prepare("BTC_USDT", 600, true).await;
+    let (e, b) = tokio::join!(start(&eth_400), start(&btc_600));
+    assert_eq!((e?.len(), b?.len()), (1, 1));
+    reset().await?;
+    let (e, b) = tokio::join!(start(&eth_400), start(&stale));
+    let rejected = match (e, b) {
+        (Ok(_), Err(e)) | (Err(e), Ok(_)) => e,
+        _ => panic!("exactly one conflicting allocation must commit"),
+    };
+    assert!(rejected.to_string().contains("合计预算"));
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM desk_tasks WHERE state='starting'")
+            .fetch_one(&db.app)
+            .await?,
+        1
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn upgrade_preserves_report_tasks_dispatch_receipts_and_uniqueness() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let db = Store::open(tmp.path()).await?;

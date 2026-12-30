@@ -109,6 +109,13 @@ pub(in crate::workbench) async fn execute(
     if !task.activate(db, Some("streaming")).await? {
         return Ok(());
     }
+    if let Some(runner) = &desk.runner {
+        desk.session
+            .use_funding(crate::workbench::funding::connected(
+                &desk.session.job().instrument,
+                runner,
+            )?)?;
+    }
     let mut checked = Instant::now();
     loop {
         if checked.elapsed() >= Duration::from_millis(400) {
@@ -230,7 +237,10 @@ impl Warm {
         runner: Option<Runner<'_>>,
         mode: PositionMode,
     ) -> Result<Desk<'_>> {
-        let session = Session::ordered(trader, self.job, self.step).await?;
+        let mut session = Session::ordered(trader, self.job, self.step).await?;
+        if runner.is_none() {
+            session.use_funding(crate::workbench::funding::start(&session.job().instrument))?;
+        }
         Ok(Desk {
             session,
             runner,
@@ -267,7 +277,12 @@ impl Desk<'_> {
                 .check_exposure(self.session.exposure_after(&self.receipts)?)?;
             if self.guards.0.iter().any(Option::is_some) {
                 self.guards
-                    .verify(&r.api, &self.session.job().instrument, self.mode)
+                    .verify(
+                        &r.api,
+                        &self.session.job().instrument,
+                        self.mode,
+                        &r.peers().await?.symbols,
+                    )
                     .await?;
             }
             self.checked = Instant::now();
@@ -369,14 +384,11 @@ impl Desk<'_> {
             bar
         };
         let job = self.session.job();
-        let mark = bar.mark();
-        let (linked, funding, interest) = tokio::try_join!(
+        let (linked, interest) = tokio::try_join!(
             cross::collect(&Source::Public, &self.signal, &job.strategy, start, end),
-            feed::settlement(&job.instrument, start, end, mark),
             crate::workbench::interest::next(job, &self.signal, start, end, None)
         )?;
         self.session.append_interest(interest)?;
-        bar.funding_bps = funding.map(|amount| amount / mark * 10000.);
         self.session.set_cross(linked);
         if self.runner.is_some()
             && (!self.receipts.is_empty() || self.checked.elapsed() >= Duration::from_secs(10))

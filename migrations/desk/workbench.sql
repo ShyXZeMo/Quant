@@ -102,7 +102,19 @@ CREATE TABLE IF NOT EXISTS desk_tasks(
 CREATE UNIQUE INDEX IF NOT EXISTS desk_paper_ledger ON desk_tasks(account_id,job_id) WHERE remote=0;
 CREATE UNIQUE INDEX IF NOT EXISTS desk_direct_ledger ON desk_tasks(account_id,direct_id) WHERE remote=0;
 CREATE INDEX IF NOT EXISTS desk_direct_task ON desk_tasks(direct_id,workspace);
-CREATE UNIQUE INDEX IF NOT EXISTS desk_remote_owner ON desk_tasks(account_id) WHERE remote=1 AND state IN ('starting','running','reconcile');
+-- Per-contract uniqueness is enforced below. Remote account compatibility
+-- is installed after upgrading existing desk_tasks rows (isolated.sql).
+-- Payment ownership outlives credential changes and strategy switches.
+-- Each task's journal records the actual amounts, including a two-sided net.
+CREATE TABLE IF NOT EXISTS desk_funding_owners(
+    exchange TEXT NOT NULL,
+    environment TEXT NOT NULL CHECK(environment IN ('demo','live')),
+    verified_id TEXT NOT NULL,
+    symbol TEXT NOT NULL,
+    cutoff INTEGER NOT NULL CHECK(cutoff>0 AND cutoff%3600=0),
+    task_id TEXT NOT NULL REFERENCES desk_tasks(id),
+    PRIMARY KEY(exchange,environment,verified_id,symbol,cutoff)
+) WITHOUT ROWID;
 -- Archive a stopped or failed incarnation without losing its ledger or hiding a later restart.
 CREATE TABLE IF NOT EXISTS desk_removed_tasks(
     task_id TEXT PRIMARY KEY REFERENCES desk_tasks(id) ON DELETE CASCADE,

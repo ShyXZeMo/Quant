@@ -101,6 +101,27 @@ async fn workbench(app: &SqlitePool) -> Result<()> {
             .execute(&mut *tx)
             .await?;
     }
+    // Legacy and unclassified exchange tasks retain the exclusive lease.
+    // Install the new guard before releasing the same migration transaction.
+    if !sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('desk_tasks') WHERE name='isolation')",
+    )
+    .fetch_one(&mut *tx)
+    .await?
+    {
+        sqlx::query(
+            "ALTER TABLE desk_tasks ADD COLUMN isolation TEXT
+            CHECK (isolation IS NULL OR (remote=1 AND json_valid(isolation)
+              AND coalesce(json_extract(isolation,'$.mode') IN ('single','dual'),0)
+              AND json_type(isolation,'$.budget') IN ('integer','real')
+              AND coalesce(json_extract(isolation,'$.budget') > 0,0)))",
+        )
+        .execute(&mut *tx)
+        .await?;
+    }
+    sqlx::raw_sql(include_str!("../../migrations/desk/isolated.sql"))
+        .execute(&mut *tx)
+        .await?;
     if import_reviews {
         let sql = format!(
             "INSERT INTO desk_reviewed_receipts {}",

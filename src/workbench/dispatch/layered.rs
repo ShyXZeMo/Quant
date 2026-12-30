@@ -30,7 +30,12 @@ impl Runner<'_> {
         guards.check_exposure(route.exposure_after(&[])?)?;
         if guards.0.iter().any(Option::is_some) {
             guards
-                .verify(&self.api, contract, route.terms().mode)
+                .verify(
+                    &self.api,
+                    contract,
+                    route.terms().mode,
+                    &self.peers().await?.symbols,
+                )
                 .await?;
         }
         Ok(())

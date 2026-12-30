@@ -123,7 +123,14 @@ impl Review {
                 account.environment != "live" || runner.owner_confirmation,
                 "当前执行端不接受实盘确认"
             );
-            connected::validate(&account, target, &run)?;
+            let (_, peers) = super::isolation::Peers::plan(
+                &mut tx,
+                &account,
+                &run,
+                target.position_change.is_some(),
+            )
+            .await?;
+            connected::validate(&account, target, &run, &peers)?;
             sqlx::query("INSERT INTO desk_live_reviews(review,workspace,account_id,revision,source_id) VALUES(?,?,?,?,?)")
                 .bind(&review.0).bind(&a.workspace).bind(account_id)
                 .bind(account.revision).bind(&target.job_id).execute(&mut *tx).await?;
@@ -235,7 +242,9 @@ impl ModePermit {
                  AND r.account_id=?5 AND t.account_id=r.account_id AND r.revision=?6
                  AND r.source_id=?7 AND t.source_id=r.source_id
                  AND r.generation=?8 AND t.generation=r.generation
-                 AND t.remote=1 AND t.state='starting')",
+                 AND t.remote=1 AND t.state='starting'
+                 AND NOT EXISTS(SELECT 1 FROM desk_tasks p WHERE p.account_id=t.account_id AND p.remote=1
+                     AND p.id<>t.id AND p.state IN ('starting','running','reconcile')))",
         )
         .bind(&task.id)
         .bind(from.name())

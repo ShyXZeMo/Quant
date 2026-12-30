@@ -249,6 +249,14 @@ pub(crate) fn allocation(
     Ok((fraction, goal))
 }
 impl Projection {
+    /// A tail which began after the cutoff cannot inherit an older fee.
+    pub(crate) fn adjust_tail_basis(&mut self, was_tail: Option<f64>, delta: f64) {
+        if was_tail != Some(self.start)
+            && let Some(tail) = &mut self.tail
+        {
+            tail.flow += delta;
+        }
+    }
     pub fn new(p: &Holding, lane: usize, m: &Management, cfg: &Manager) -> Result<Option<Self>> {
         let a = p.order;
         let (fraction, goal) = allocation(&cfg.sizing, cfg.price, &a)?;

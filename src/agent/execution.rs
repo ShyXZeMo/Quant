@@ -14,6 +14,7 @@ use crate::workbench::{
 };
 use anyhow::{Context as _, Result, ensure};
 
+use futures_util::{StreamExt, stream};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -54,7 +55,7 @@ pub(super) struct Stop {
 }
 
 fn task_view(t: &Task) -> Value {
-    json!({"task_id":t.id,"account_id":t.account_id,"source_id":t.job_id,"generation":t.generation,"state":t.state,"symbol":t.symbol,"follow":t.follow,"updated":t.touched})
+    json!({"task_id":t.id,"account_id":t.account_id,"source_id":t.job_id,"generation":t.generation,"state":t.state,"symbol":t.symbol,"follow":t.follow,"isolated":t.isolation.is_some(),"updated":t.touched})
 }
 
 pub(super) async fn status(ctx: &Context<'_>, _: Empty) -> Result<Value> {
@@ -64,11 +65,17 @@ pub(super) async fn status(ctx: &Context<'_>, _: Empty) -> Result<Value> {
         json!({"account_id":a.id,"label":a.label,"exchange":a.exchange,"environment":a.environment,
             "revision":a.revision,"checked_at":snapshot.map(|s|&s["checked_at"]),"mode":snapshot.map(|s|&s["mode"])})
     }).collect();
-    let runs:Vec<_>=paper::listing(ctx.db,ctx.access()).await?.into_iter().take(50).map(|entry|{
+    let rows = paper::listing(ctx.db, ctx.access()).await?;
+    let runs:Vec<_>=stream::iter(rows.into_iter().take(50)).map(|entry|async move{
         let t=entry.task;
+        let funding=if t.follow || t.remote {
+            ctx.db.funding_status(ctx.access(),&format!("desk-{}",t.id)).await
+                .unwrap_or_else(|_|json!({"unavailable":true}))
+        }else{Value::Null};
         json!({"task_id":t.id,"account_id":t.account_id,"generation":t.generation,"symbol":t.symbol,
-               "state":t.state,"source_id":t.job_id,"strategy_id":entry.strategy_id,"feed_state":t.feed_state,"updated":t.touched})
-    }).collect();
+               "state":t.state,"source_id":t.job_id,"strategy_id":entry.strategy_id,"feed_state":t.feed_state,"isolated":t.isolation.is_some(),
+               "updated":t.touched,"diagnostic":t.diagnostic(),"funding":funding})
+    }).buffered(4).collect().await;
     Ok(
         json!({"accounts":accounts,"tasks":runs,"runner_online":runner.online,"owner_confirmation":runner.owner_confirmation}),
     )

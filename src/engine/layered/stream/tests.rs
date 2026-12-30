@@ -1,4 +1,5 @@
 use super::*;
+mod funding;
 use crate::{
     engine::{Receipt, layered::Entry},
     strategy::layers::{Policy, Profile},
@@ -556,5 +557,127 @@ fn unrepresentable_short_profit_target_is_rejected_before_opening() -> Result<()
         assert!(serde_json::to_string(&step.signal)?.contains("无法设置净收益保护价"));
         assert_eq!(p.exposure(&d), (0., 0.));
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn delayed_funding_at_a_dual_close_survives_reduction_without_double_debit() -> Result<()> {
+    use crate::{
+        domain::Bar,
+        market::funding::{Feed, Outcome, Rate, Update, Waiting},
+        storage::Store,
+        trading::{Identity, LayeredBook},
+        workspace::Access,
+    };
+    let temp = tempfile::tempdir()?;
+    let db = Store::open(temp.path()).await?;
+    let cfg = hedge_profile();
+    let d = Decisions::new(&cfg)?;
+    let inst = cfg.context.instrument();
+    let key = Identity {
+        workspace: "demo".into(),
+        account: "late-fee".into(),
+        exchange: inst.exchange.clone(),
+        symbol: inst.symbol.clone(),
+        environment: "paper".into(),
+    };
+    let mut book = LayeredBook::open(&db, key.clone(), "scope".into()).await?;
+    let (feed, mut worker) = Feed::channel(&inst);
+    book.use_funding(feed)?;
+    let mut p = Portfolio::new(&d, fresh(&d))?;
+    let mut paper = Paper::default();
+    for (id, side) in [(1, 1), (2, -1)] {
+        p.edge(&d, T as f64, admit(side, id, T))?;
+    }
+    p.print(&d, &mut paper, observed(T + 1, 5.), 2)?;
+    p.print(&d, &mut paper, observed(T + 2, 1.), 2)?;
+    assert_eq!(p.positions(), [4, 2]);
+    let at = T + 3600;
+    let mut bar = Bar {
+        ts: at,
+        open: 100.,
+        high: 100.,
+        low: 100.,
+        close: 100.,
+        mark: Some(100.),
+        ..Default::default()
+    };
+    book.financing(&d, &mut p, bar)?;
+    assert_eq!(worker.requests.try_recv()?.at, at);
+    worker
+        .updates
+        .send(Update {
+            at,
+            seen: at + 10,
+            outcome: Outcome::Pending(Waiting::Publication),
+        })
+        .unwrap();
+    bar.ts += 60;
+    book.financing(&d, &mut p, bar)?;
+    book.save(&d, &p, Some(&paper), serde_json::json!({}), &[])
+        .await?;
+    let access = Access {
+        workspace: key.workspace.clone(),
+        role: "editor".into(),
+    };
+    let q = db
+        .desk_activity(&access, &key.account, None)
+        .await?
+        .unwrap();
+    assert_eq!(q["funding"]["pending"], 1);
+    assert_eq!(q["stats"]["funding"], 0.);
+    p.edge(&d, (at + 61) as f64, release(at + 61, 5))?;
+    p.print(&d, &mut paper, observed(at + 62, 2.), 3)?;
+    assert_eq!(p.positions(), [2, 2]);
+    let cash = p.point(&d, (at + 63) as f64).cash;
+    for _ in 0..2 {
+        worker
+            .updates
+            .send(Update {
+                at,
+                seen: at + 100,
+                outcome: Outcome::Published(Rate {
+                    posted: at,
+                    value: 0.01,
+                    mark: None,
+                }),
+            })
+            .unwrap();
+    }
+    bar.ts = at + 120;
+    bar.mark = Some(150.);
+    book.financing(&d, &mut p, bar)?;
+    assert_eq!(p.positions(), [2, 2]);
+    assert_eq!(p.leg(0).balance.funds, 4.);
+    assert_eq!(p.leg(1).balance.funds, -2.);
+    assert_eq!(p.stats().funding, 2.);
+    assert!((p.point(&d, bar.ts as f64).cash - cash + 2.).abs() < 1e-8);
+    book.save(&d, &p, Some(&paper), serde_json::json!({}), &[])
+        .await?;
+    let q = db
+        .desk_activity(&access, &key.account, None)
+        .await?
+        .unwrap();
+    assert_eq!(q["funding"]["pending"], 0);
+    assert_eq!(q["funding"]["last"]["mark"], 100.);
+    assert_eq!(q["funding"]["last"]["amount"], 2.);
+    Ok(())
+}
+
+#[test]
+fn delayed_funding_for_old_basket_keeps_new_basket_pnl_intact() -> Result<()> {
+    let cfg = policy();
+    let d = Decisions::new(&cfg)?;
+    let mut p = Portfolio::new(&d, fresh(&d))?;
+    let mut paper = Paper::default();
+    p.edge(&d, T as f64, admit(1, 20, T))?;
+    confirm(&d, &mut p.primary, &mut paper, T + 1, 100.);
+    let basis = p.primary.active.as_ref().unwrap().equity;
+    let cash = p.primary.balance.cash;
+    p.credit_funding(Some(&d), 0, 10, 2., T + 10)?;
+    assert_eq!(p.primary.active.as_ref().unwrap().equity, basis - 2.);
+    assert_eq!(p.primary.balance.cash, cash - 2.);
+    assert_eq!(p.primary.balance.funds, 0.);
+    assert_eq!(p.stats().funding, 2.);
     Ok(())
 }

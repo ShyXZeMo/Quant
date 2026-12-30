@@ -57,6 +57,7 @@ pub(super) fn position_mode(account: &Value) -> &'static str {
 pub(super) async fn read<F: Future<Output = Result<Value>> + Send>(
     mut get: impl FnMut(&'static str, &'static str) -> F,
     checked_at: i64,
+    observed: &std::sync::OnceLock<u64>,
 ) -> Result<(String, Snapshot)> {
     let account = get(ACCOUNT, "").await?;
     ensure!(account["currency"] == "USDT", "Gate 未返回 USDT 结算账户");
@@ -117,6 +118,10 @@ pub(super) async fn read<F: Future<Output = Result<Value>> + Send>(
         user.observe(&get(DETAIL, "").await?)?;
     }
     let uid = user.0.context("Gate 未返回有效账户标识，无法核验身份")?;
+    ensure!(
+        *observed.get_or_init(|| uid) == uid,
+        "Gate 交易所账户身份已变化"
+    );
     Ok((
         identity(Venue::Gate, &Value::from(uid))?,
         Snapshot {

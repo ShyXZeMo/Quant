@@ -3,6 +3,7 @@ pub mod archive;
 pub mod collector;
 mod events;
 mod frames;
+pub(crate) mod funding;
 pub mod policy;
 mod references;
 mod signals;

@@ -211,8 +211,8 @@ pub(crate) async fn get_bounded(client: &Client, url: &str, mib: usize) -> Resul
             request = request.header("timeUnit", "microsecond");
         }
     }
-    let response = request.send().await?;
-    throttle::observe(&host, &response)?;
+    let mut response = request.send().await?;
+    throttle::observe_rest(&host, &mut response).await?;
     let mut response = response.error_for_status()?;
     ensure!(response.status().is_success(), "拒绝公开行情重定向");
     let mut bytes = Vec::new();

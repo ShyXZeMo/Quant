@@ -86,6 +86,53 @@ fn pause(host: &str, status: StatusCode, retry: Option<u64>) -> Result<(), Throt
     Err(limit.clone())
 }
 
+// USD-M can include its deadline in the -1003 response body even without
+// Retry-After. Extract only the bounded numeric time. The message contains
+// the caller's IP and must never be copied into an error or a ledger.
+fn binance_seconds(bytes: &[u8], now_ms: u64) -> Option<u64> {
+    let v: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    if v["code"].as_i64() != Some(-1003) {
+        return None;
+    }
+    let tail = v["msg"].as_str()?.split_once("banned until ")?.1;
+    let end = tail.split(|c: char| !c.is_ascii_digit()).next()?;
+    if end.len() != 13 {
+        return None;
+    }
+    let wait = end.parse::<u64>().ok()?.checked_sub(now_ms)?;
+    Some(wait.div_ceil(1000))
+}
+pub(super) async fn observe_rest(
+    host: &str,
+    response: &mut reqwest::Response,
+) -> Result<(), Throttled> {
+    if host != "fapi.binance.com" || response.status() != StatusCode::IM_A_TEAPOT {
+        return observe(host, response);
+    }
+    let now = SystemTime::now();
+    let retry = response
+        .headers()
+        .get(RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| retry_seconds(s, now));
+    let mut raw = vec![];
+    while let Ok(Some(bytes)) = response.chunk().await {
+        if raw.len() + bytes.len() > 4096 {
+            raw.clear();
+            break;
+        }
+        raw.extend_from_slice(&bytes);
+    }
+    let ms = now
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    pause(
+        host,
+        response.status(),
+        retry.max(binance_seconds(&raw, ms)),
+    )
+}
 pub(super) fn observe(host: &str, response: &reqwest::Response) -> Result<(), Throttled> {
     let retry = response
         .headers()
@@ -98,6 +145,22 @@ pub(super) fn observe(host: &str, response: &reqwest::Response) -> Result<(), Th
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn funding_reads_respect_server_ban_deadline_and_reject_unrelated_text() {
+        let msg=br#"{"code":-1003,"msg":"IP(redacted) banned until 1798606311556. Please use the websocket."}"#;
+        assert_eq!(binance_seconds(msg, 1798606310000), Some(2));
+        assert_eq!(binance_seconds(msg, 1798606312000), None);
+        assert_eq!(
+            binance_seconds(br#"{"code":-1003,"msg":"banned until 9"}"#, 0),
+            None
+        );
+        assert_eq!(
+            binance_seconds(br#"{"code":-1,"msg":"banned until 1798606311556."}"#, 0),
+            None
+        );
+        assert_eq!(binance_seconds(b"unrelated", 0), None);
+    }
 
     #[test]
     fn respects_retry_after_in_both_http_formats() {

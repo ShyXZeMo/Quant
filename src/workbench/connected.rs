@@ -3,6 +3,7 @@
 use super::{
     accounts::{Account, Target},
     assignments::Start,
+    isolation::Peers,
     paper::Task,
     replay::Research,
 };
@@ -94,9 +95,14 @@ pub(crate) fn confirmation(live: bool, account_id: &str, job_id: &str) -> String
     format!("{phrase}:{account_id}:{job_id}")
 }
 
-pub(super) fn authorize(account: &Account, target: &Start, run: &Research) -> Result<()> {
+pub(super) fn authorize(
+    account: &Account,
+    target: &Start,
+    run: &Research,
+    peers: &Peers,
+) -> Result<()> {
     let live = account.environment == "live";
-    validate(account, target, run)?;
+    validate(account, target, run, peers)?;
     ensure!(
         target.confirmation.as_deref()
             == Some(confirmation(live, &account.id, &target.job_id).as_str()),
@@ -118,7 +124,12 @@ pub(super) fn check_budget(account: &Account, capital: f64) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn validate(account: &Account, target: &Start, run: &Research) -> Result<()> {
+pub(super) fn validate(
+    account: &Account,
+    target: &Start,
+    run: &Research,
+    peers: &Peers,
+) -> Result<()> {
     ensure!(
         target.follow && run.source == "public",
         "交易所账户只允许跟随新发布的公开行情"
@@ -146,7 +157,10 @@ pub(super) fn validate(account: &Account, target: &Start, run: &Research) -> Res
     if let Some(reason) = run.exchange_block(&plan.strategy) {
         anyhow::bail!("{reason}");
     }
-    check_flat(account)
+    if target.position_change.is_some() {
+        check_flat(account)?;
+    }
+    peers.cached(account, sim.capital)
 }
 
 pub(super) fn check_flat(account: &Account) -> Result<()> {
@@ -184,6 +198,16 @@ pub(super) async fn runner<'a>(
 ) -> Result<super::dispatch::Runner<'a>> {
     let mut api = client(db, a, &account)?;
     api.use_margin(&run.profile)?;
+    if let Some(slot) = task.isolation.as_deref() {
+        let (job, sim) = run.execution()?;
+        ensure!(
+            task.symbol == run.symbol
+                && task.account_id == account.id
+                && task.workspace == a.workspace
+                && Some(*slot) == super::isolation::Slot::of(run, job.strategy.hedge, sim.capital)?,
+            "逐仓额度或模式与任务快照不一致"
+        );
+    }
     if account.environment == "live" {
         let permit = super::consent::Permit::for_task(db, task, &account).await?;
         // Re-check frozen launches made before the current contract limits.
@@ -195,21 +219,40 @@ pub(super) async fn runner<'a>(
         task,
         access: a,
         account,
-        api,
+        api: std::sync::Arc::new(api),
     })
 }
 
-pub(super) fn lock(db: &Store, id: &str) -> Result<std::fs::File> {
+/// Keep the account lock compatible with older runners. Isolated tasks
+/// hold a shared account lease plus an exclusive contract lease through
+/// their final exchange receipt. A legacy/crossed lease stays exclusive.
+pub(super) fn lock(db: &Store, task: &Task) -> Result<(std::fs::File, Option<std::fs::File>)> {
+    let id = &task.account_id;
     ensure!(uuid::Uuid::parse_str(id).is_ok(), "账户标识无效");
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .read(true)
-        .write(true)
-        .truncate(false)
-        .open(db.root.join(format!(".account-{id}.lock")))?;
-    fs2::FileExt::try_lock_exclusive(&file)
-        .map_err(|_| anyhow::anyhow!("账户仍在处理回执，请稍后核对"))?;
-    Ok(file)
+    let take = |name: String, shared: bool| -> Result<std::fs::File> {
+        let f = std::fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(db.root.join(name))?;
+        if shared {
+            fs2::FileExt::try_lock_shared(&f)
+        } else {
+            fs2::FileExt::try_lock_exclusive(&f)
+        }
+        .map_err(|_| anyhow::anyhow!("账户或该合约仍在处理回执，请稍后核对"))?;
+        Ok(f)
+    };
+    let shared = task.remote && task.isolation.is_some();
+    let account = take(format!(".account-{id}.lock"), shared)?;
+    let contract = if shared {
+        let key = crate::domain::fingerprint(&task.symbol)?;
+        Some(take(format!(".account-{id}-{key}.lock"), false)?)
+    } else {
+        None
+    };
+    Ok((account, contract))
 }
 
 #[derive(serde::Deserialize)]
@@ -227,15 +270,17 @@ pub async fn reconcile(db: &Store, a: &Access, q: Review) -> Result<Task> {
     );
     let task:Task=sqlx::query_as("SELECT * FROM desk_tasks WHERE workspace=? AND id=? AND generation=? AND remote=1 AND state='reconcile'")
       .bind(&a.workspace).bind(&q.task_id).bind(q.generation).fetch_optional(&db.app).await?.context("没有对应的待对账任务")?;
-    let _lock = lock(db, &task.account_id)?;
+    let _lock = lock(db, &task)?;
     let account = Account::find(&mut *db.app.acquire().await?, a, &task.account_id).await?;
     let api = client(db, a, &account)?;
     let (id, snapshot) = api.snapshot().await?;
+    let peers = Peers::for_task(db, &account, &task).await?;
     ensure!(
-        Some(&id) == account.verified_id.as_ref() && snapshot.positions.is_empty(),
-        "交易所账户或持仓未核对通过"
+        Some(&id) == account.verified_id.as_ref(),
+        "交易所账户未核对通过"
     );
-    api.verify_flat_orders().await?;
+    peers.flat(&serde_json::to_value(&snapshot)?)?;
+    api.verify_flat_orders(&peers.symbols).await?;
     save_snapshot(db, a, &account, &id, &snapshot).await?;
     let _guard = db.write_guard()?;
     record_review(db, a, &q, account.revision, &id, snapshot.checked_at).await
@@ -252,12 +297,18 @@ async fn record_review(
     checked: i64,
 ) -> Result<Task> {
     let mut tx = db.app.begin_with("BEGIN IMMEDIATE").await?;
+    // Recheck the *full* account snapshot under the same transaction. A
+    // concurrently retired peer must never excuse an unknown open position.
+    let task:Task=sqlx::query_as("SELECT * FROM desk_tasks WHERE workspace=? AND id=? AND generation=? AND state='reconcile' AND remote=1")
+        .bind(&a.workspace).bind(&q.task_id).bind(q.generation).fetch_one(&mut *tx).await?;
+    let account = Account::find(&mut tx, a, &task.account_id).await?;
+    let peers = Peers::in_transaction(&mut tx, &account, &task).await?;
+    peers.flat(&account.snapshot.as_ref().context("请先刷新交易账户")?.0)?;
     let stopped: Task = sqlx::query_as("UPDATE desk_tasks SET state='stopped',feed_state=NULL,generation=generation+1,touched=unixepoch(),error='已人工核对，原始回执保留'
         WHERE workspace=? AND id=? AND generation=? AND state='reconcile' AND remote=1
           AND EXISTS(SELECT 1 FROM desk_accounts a WHERE a.workspace=desk_tasks.workspace
             AND a.id=desk_tasks.account_id AND a.revision=? AND a.retired=0 AND a.verified_id=?
             AND json_type(a.snapshot,'$.positions')='array'
-            AND json_array_length(a.snapshot,'$.positions')=0
             AND json_extract(a.snapshot,'$.checked_at')=?)
         RETURNING *")
         .bind(&a.workspace).bind(&q.task_id).bind(q.generation).bind(revision).bind(identity).bind(checked)
@@ -315,6 +366,95 @@ mod tests {
                 confirmation: "已核对交易所:t".into(),
             },
         ))
+    }
+
+    #[tokio::test]
+    async fn isolated_review_and_locks_never_release_the_sibling() -> Result<()> {
+        let (_root, db, a, q) = pending_fixture().await?;
+        sqlx::raw_sql("UPDATE desk_tasks SET isolation=json_object('mode','dual','budget',400);
+            INSERT INTO desk_tasks(id,direct_id,workspace,account_id,symbol,state,follow,remote,isolation)
+            VALUES('btc','d','owner','a','BTC_USDT','running',1,1,json_object('mode','dual','budget',500));")
+            .execute(&db.app).await?;
+        let mut task: Task = sqlx::query_as("SELECT * FROM desk_tasks WHERE id='t'")
+            .fetch_one(&db.app)
+            .await?;
+        task.account_id = uuid::Uuid::new_v4().simple().to_string();
+        let eth = lock(&db, &task)?;
+        assert!(lock(&db, &task).is_err());
+        task.symbol = "BTC_USDT".into();
+        let btc = lock(&db, &task)?;
+        task.isolation = None;
+        assert!(lock(&db, &task).is_err());
+        drop(eth);
+        assert!(lock(&db, &task).is_err());
+        drop(btc);
+        let exclusive = lock(&db, &task)?;
+        assert!(lock(&db, &task).is_err());
+        drop(exclusive);
+
+        for (symbol, mode) in [
+            ("ETH_USDT", "isolated"),
+            ("SOL_USDT", "isolated"),
+            ("BTC_USDT", "crossed"),
+            ("BTC_USDT", "isolated"),
+        ] {
+            sqlx::query("UPDATE desk_accounts SET snapshot=json_set(snapshot,'$.positions',json_array(json_object('symbol',?,'margin',?))) WHERE id='a'")
+                .bind(symbol).bind(mode).execute(&db.app).await?;
+            let result = record_review(&db, &a, &q, 1, "verified", 200).await;
+            if symbol == "BTC_USDT" && mode == "isolated" {
+                assert_eq!(result?.state, "stopped");
+            } else {
+                assert!(result.is_err());
+            }
+        }
+        assert_eq!(
+            sqlx::query_scalar::<_, String>("SELECT state FROM desk_tasks WHERE id='btc'")
+                .fetch_one(&db.app)
+                .await?,
+            "running"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn isolated_schema_retains_legacy_exclusivity_and_rejects_mixed_modes() -> Result<()> {
+        let (root, db, _, _) = pending_fixture().await?;
+        sqlx::raw_sql("DROP TRIGGER desk_slot_insert; DROP TRIGGER desk_slot_update;
+            ALTER TABLE desk_tasks DROP COLUMN isolation;
+            CREATE UNIQUE INDEX desk_remote_owner ON desk_tasks(account_id) WHERE remote=1 AND state IN ('starting','running','reconcile');")
+            .execute(&db.app).await?;
+        db.app.close().await;
+        let db = Store::open(root.path()).await?;
+        let insert="INSERT INTO desk_tasks(id,direct_id,workspace,account_id,symbol,state,follow,remote,isolation)
+            VALUES('btc','d','owner','a',?,'running',1,1,json_object('mode',?,'budget',300))";
+        let add = |symbol: &'static str, mode: &'static str| {
+            sqlx::query(insert).bind(symbol).bind(mode).execute(&db.app)
+        };
+        assert!(add("BTC_USDT", "dual").await.is_err());
+        sqlx::query(
+            "UPDATE desk_tasks SET isolation=json_object('mode','dual','budget',400) WHERE id='t'",
+        )
+        .execute(&db.app)
+        .await?;
+        assert!(add("BTC_USDT", "single").await.is_err());
+        assert!(add("ETH_USDT", "dual").await.is_err());
+        add("BTC_USDT", "dual").await?;
+        for value in [
+            "NULL",
+            "json_object('mode','single','budget',500)",
+            "json_object('mode','dual','budget',0)",
+        ] {
+            let sql = format!("UPDATE desk_tasks SET isolation={value} WHERE id='t'");
+            assert!(sqlx::query(&sql).execute(&db.app).await.is_err());
+        }
+        let db = Store::open(root.path()).await?;
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM desk_tasks WHERE remote=1")
+                .fetch_one(&db.app)
+                .await?,
+            2
+        );
+        Ok(())
     }
 
     #[tokio::test]
@@ -554,7 +694,7 @@ mod tests {
                 ));
                 target.position_change = None;
                 assert_eq!(
-                    authorize(&account, &target, &run).is_ok(),
+                    authorize(&account, &target, &run, &Peers::default()).is_ok(),
                     allowed,
                     "{id} {mode} {age} {flat}"
                 );
@@ -563,7 +703,7 @@ mod tests {
                     to: PositionMode::Dual,
                 });
                 assert_eq!(
-                    authorize(&account, &target, &run).is_ok(),
+                    authorize(&account, &target, &run, &Peers::default()).is_ok(),
                     mode == "single" && age == 0 && flat,
                     "{id} {mode} {age} {flat}"
                 );

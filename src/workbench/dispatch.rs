@@ -33,19 +33,23 @@ pub(super) struct Runner<'a> {
     pub task: &'a Task,
     pub access: &'a Access,
     pub account: Account,
-    pub api: Client,
+    pub api: std::sync::Arc<Client>,
 }
 fn now() -> i64 {
     Utc::now().timestamp()
 }
 impl Runner<'_> {
+    async fn peers(&self) -> Result<super::isolation::Peers> {
+        super::isolation::Peers::for_task(self.db, &self.account, self.task).await
+    }
     async fn snapshot(&self) -> Result<Snapshot> {
-        let (id, snapshot) = self.api.snapshot().await?;
+        let (id, mut snapshot) = self.api.snapshot().await?;
         ensure!(
             Some(&id) == self.account.verified_id.as_ref(),
             "交易所账户身份已变化"
         );
         save_snapshot(self.db, self.access, &self.account, &id, &snapshot).await?;
+        self.peers().await?.project(&mut snapshot)?;
         Ok(snapshot)
     }
 
@@ -118,12 +122,24 @@ impl Runner<'_> {
             order.buy(),
         );
         let opening = order.action.increase();
+        let mut entry_guard = None;
         if opening {
             self.api
                 .verify_leverage(&instrument.symbol, job.leverage, mode)
                 .await?;
-            self.api.verify_no_ordinary_orders().await?;
-            guards.verify(&self.api, instrument, mode).await?;
+            self.api
+                .verify_no_ordinary_orders(&self.peers().await?.symbols)
+                .await?;
+            guards
+                .verify(&self.api, instrument, mode, &self.peers().await?.symbols)
+                .await?;
+            if self.task.isolation.is_some() {
+                entry_guard = Some(
+                    super::isolation::opening(&self.account.id)
+                        .lock_owned()
+                        .await,
+                );
+            }
             let funds = self.snapshot().await?;
             verify_inventory(s, pending, &funds)?;
             let notional = limit * order.remaining() as f64 * instrument.units();
@@ -149,6 +165,7 @@ impl Runner<'_> {
                 break;
             }
         }
+        drop(entry_guard);
         ensure!(!fills.is_empty(), "委托已受理，尚未取得成交，请核对交易所");
         let complete = fills.iter().map(|f| f.receipt.lots).sum::<i64>() == order.remaining();
         let offset = pending.len();
@@ -193,12 +210,22 @@ impl Runner<'_> {
         verify_inventory(s, pending, &snapshot)?;
         if lots == 0 {
             guards
-                .retire(&self.api, instrument, mode, order.side)
+                .retire(
+                    &self.api,
+                    instrument,
+                    mode,
+                    order.side,
+                    &self.peers().await?.symbols,
+                )
                 .await
                 .context("请核对已平仓方向的保护单")?;
-            self.api.verify_no_ordinary_orders().await?;
+            self.api
+                .verify_no_ordinary_orders(&self.peers().await?.symbols)
+                .await?;
         } else {
-            guards.verify(&self.api, instrument, mode).await?;
+            guards
+                .verify(&self.api, instrument, mode, &self.peers().await?.symbols)
+                .await?;
         }
         guards.check_exposure(expected)?;
         ensure!(complete, "委托部分成交，请对账");
@@ -255,6 +282,7 @@ impl Runner<'_> {
         if !self.task.activate(self.db, notice).await? {
             return Ok(());
         }
+        session.use_funding(super::funding::connected(&contract, self)?)?;
         let mut receipts = vec![];
         let mut guards = Guards::default();
         let mut checked = tokio::time::Instant::now();
@@ -275,7 +303,12 @@ impl Runner<'_> {
                 checked = tokio::time::Instant::now();
             }
             let (mut orders, mark, closing) = match event {
-                Event::Check => continue,
+                Event::Check => {
+                    if let Some(until) = clock.cash_horizon(cursor) {
+                        session.flush_funding(until).await?;
+                    }
+                    continue;
+                }
                 Event::Price(bar, ms) => {
                     let orders = session
                         .trade(bar, ms, std::mem::take(&mut receipts))
@@ -292,7 +325,9 @@ impl Runner<'_> {
                     verify_inventory(&session, &[], &snapshot)?;
                     guards.check_exposure(session.exposure_after(&[])?)?;
                     if guards.0.iter().any(Option::is_some) {
-                        guards.verify(&self.api, &contract, mode).await?;
+                        guards
+                            .verify(&self.api, &contract, mode, &self.peers().await?.symbols)
+                            .await?;
                     }
                     (orders, bar.close, false)
                 }
@@ -327,7 +362,9 @@ impl Runner<'_> {
                     verify_inventory(&session, &receipts, &snapshot)?;
                     guards.check_exposure(session.exposure_after(&receipts)?)?;
                     if guards.0.iter().any(Option::is_some) {
-                        guards.verify(&self.api, &contract, mode).await?;
+                        guards
+                            .verify(&self.api, &contract, mode, &self.peers().await?.symbols)
+                            .await?;
                     }
                     ensure!(now() - bar.ts < step, "收盘数据已过期，停止自动执行");
                     bar.visible_at = Some(now().max(bar.ts));

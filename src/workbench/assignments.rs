@@ -222,6 +222,9 @@ pub async fn prepare(db: &Store, a: &Access, input: Prepare) -> Result<Vec<Prepa
         let (compiled, simulation) = variant.execution()?;
         if account.environment != "paper" {
             super::connected::check_budget(&account, simulation.capital)?;
+            let (_, peers) =
+                super::isolation::Peers::plan(&mut c, &account, &variant, false).await?;
+            peers.cached(&account, simulation.capital)?;
         }
         variants.push((account, variant, compiled.strategy, simulation));
     }
@@ -371,13 +374,22 @@ pub(crate) async fn launch_reviewed(
                 "历史事件因子没有持续更新来源，只能在覆盖区间固定回放"
             );
         }
+        let mut isolation = None;
         if account.environment != "paper" {
+            let (slot, peers) = super::isolation::Peers::plan(
+                &mut tx,
+                &account,
+                &r,
+                target.position_change.is_some(),
+            )
+            .await?;
+            isolation = slot.map(sqlx::types::Json);
             // A one-use review binds the session, workspace, account revision and
             // exact jobs. A text field adds no authority to a reviewed live start.
             if account.environment == "live" && review.is_some() && target.confirmation.is_none() {
-                super::connected::validate(&account, &target, &r)?;
+                super::connected::validate(&account, &target, &r, &peers)?;
             } else {
-                super::connected::authorize(&account, &target, &r)?;
+                super::connected::authorize(&account, &target, &r, &peers)?;
             }
             let runner = super::supervisor::availability(&mut tx).await?;
             ensure!(runner.online, "独立执行端离线，未启动交易所任务");
@@ -386,7 +398,7 @@ pub(crate) async fn launch_reviewed(
                 "当前执行端不接受实盘确认"
             );
         }
-        let occupied:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM desk_tasks WHERE account_id=? AND (symbol=? OR remote=1) AND state IN ('starting','running','reconcile'))")
+        let occupied:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM desk_tasks WHERE account_id=? AND symbol=? AND state IN ('starting','running','reconcile'))")
             .bind(&account.id).bind(&r.symbol).fetch_one(&mut *tx).await?;
         ensure!(
             !occupied,
@@ -395,7 +407,7 @@ pub(crate) async fn launch_reviewed(
             r.symbol
         );
         let column = if direct { "direct_id" } else { "job_id" };
-        let query = format!("INSERT INTO desk_tasks(id,{column},workspace,account_id,symbol,state,follow,remote) VALUES(?,?,?,?,?,'starting',?,?)
+        let query = format!("INSERT INTO desk_tasks(id,{column},workspace,account_id,symbol,state,follow,remote,isolation) VALUES(?,?,?,?,?,'starting',?,?,?)
           ON CONFLICT(account_id,{column}) WHERE remote=0 DO UPDATE SET state='starting',generation=generation+1,follow=excluded.follow,touched=unixepoch(),error=NULL,feed_state=NULL
           WHERE workspace=excluded.workspace AND state IN ('stopped','finished','failed') AND (follow=excluded.follow OR excluded.follow=1)
           RETURNING *");
@@ -407,6 +419,7 @@ pub(crate) async fn launch_reviewed(
             .bind(&r.symbol)
             .bind(target.follow)
             .bind(account.environment != "paper")
+            .bind(isolation)
             .fetch_optional(&mut *tx)
             .await?
             .context("当前任务已有跟随进度，不能退回固定回放")?;

@@ -17,7 +17,7 @@ impl Heartbeat {
     pub fn new(feed: &Feed) -> Self {
         Self::for_venue(feed.venue)
     }
-    fn for_venue(venue: Venue) -> Self {
+    pub(crate) fn for_venue(venue: Venue) -> Self {
         let text = matches!(venue, Venue::Bitget | Venue::Okx);
         let every = Duration::from_secs(if venue == Venue::Bitget { 30 } else { 15 });
         Self {

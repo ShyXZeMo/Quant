@@ -55,6 +55,7 @@ SHARED = (
     "docs/deployment.md",
     "docs/market-sources.md",
     "docs/operations.md",
+    "docs/runtime-reliability.md",
     "docs/strategy.md",
     "docs/qxs.md",
     "docs/verification.md",

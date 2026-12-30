@@ -173,8 +173,26 @@ impl Session<'_> {
             else {
                 break;
             };
+            self.book.before_report(&self.flow, self.d.lot, &external);
             receipts = external;
             steps = self.flow.accept(&self.d, report)?;
+        }
+        Ok(())
+    }
+    async fn financing(&mut self, live: &Clock<'_>, ms: i64) -> Result<()> {
+        if self
+            .book
+            .apply_funding(&self.d, &mut self.flow, ms / 1000)?
+        {
+            self.book
+                .save(
+                    &self.d,
+                    &self.flow,
+                    self.broker.local(),
+                    live.evidence(),
+                    &[],
+                )
+                .await?;
         }
         Ok(())
     }
@@ -195,6 +213,7 @@ impl Session<'_> {
             if row.ms <= self.flow.primary.start * 1000 {
                 continue;
             }
+            self.financing(live, row.ms).await?;
             let at = row.ms as f64 / 1e3;
             let edges = if signal || shared {
                 live.mark(at, row.price)?
@@ -231,6 +250,7 @@ impl Session<'_> {
         signal: bool,
         shared: bool,
     ) -> Result<()> {
+        self.financing(live, p.ms).await?;
         let at = p.ms as f64 / 1000.;
         let before = if first && shared {
             self.boundary_sequence
@@ -326,19 +346,11 @@ impl Session<'_> {
         let Close {
             mut bar,
             mut first,
-            mut funding,
             mut edges,
         } = live.close(observed).await?;
         if !shared {
             bar = execution.bar;
             first = execution.first;
-            funding = feed::settlement(
-                &self.contract,
-                end - step,
-                end,
-                bar.mark.context("执行平台标记价格缺失")?,
-            )
-            .await?;
         }
         if let Some(at) = self.flow.missing_close(&self.d, bar.ts, bar.close) {
             let price = markets::historical_close(&self.contract, at).await?;
@@ -377,14 +389,15 @@ impl Session<'_> {
             self.flow.primary.last_close + step == bar.ts,
             "执行平台采样没有连续收盘"
         );
+        self.book.financing(&self.d, &mut self.flow, bar)?;
         let mut steps = if bar.volume == 0. && first == end {
-            self.flow.idle(&self.d, end, bar.mark(), funding, edges)?
+            self.flow.idle(&self.d, end, bar.mark(), None, edges)?
         } else {
             self.flow.sample(
                 &self.d,
                 [end, bar.close, first, bar.open],
                 bar.mark.context("缺少收盘标记价格")?,
-                funding.map(|v| (end, v)),
+                None,
                 edges,
             )?
         };
@@ -528,6 +541,10 @@ pub(super) async fn execute(
     if !task.activate(db, Some("streaming")).await? {
         return Ok(());
     }
+    book.use_funding(match &broker {
+        Broker::Connected { runner, .. } => super::funding::connected(&contract, runner)?,
+        Broker::Paper(_) => super::funding::start(&contract),
+    })?;
     let mut live = live.clock()?;
     book.save(&d, &flow, broker.local(), live.evidence(), &[])
         .await?;
@@ -707,7 +724,8 @@ pub(super) async fn verify_public_stream(mut live: Live, count: i64) -> Result<(
         exchange: m.venue.clone(),
         symbol: m.contract.clone(),
     };
-    let book = LayeredBook::open(&db, key, "clock".into()).await?;
+    let mut book = LayeredBook::open(&db, key, "clock".into()).await?;
+    book.use_funding(super::funding::start(&contract))?;
     let mut s = Session {
         flow,
         d,

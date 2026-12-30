@@ -16,7 +16,47 @@ const QuantRun=(()=>{
   const symbol=()=>m.job?.symbol||own()?.symbol||profile()?.projection?.context?.contract||profile()?.rules?.contract||state.profiles?.paper_symbol||state.symbol;
   const context=preferred=>({...m,account:m.accounts.find(a=>a.id===m.task?.account_id),active:active(m.task),record:own(),profile:profile(),symbol:symbol(),profiles:catalogProfiles(preferred),chartProfiles:catalogProfiles(preferred,true)});
   const error=(message="")=>txt("terminal-account-error",message);
+  // SSE carries only a commit notification. Balances and receipts always
+  // come from the normal workspace-authorized read, also used after outages.
+  let watchKey="",watchController=null,nextWatch=0;
+  function stopFunding(){
+    watchKey="";nextWatch=0;
+    watchController?.abort();watchController=null;
+  }
+  function watchFunding(){
+    const needed=m.taskId&&m.activity?.funding&&(active(m.task)||m.activity.funding.pending>0);
+    if(!needed||!isRunView()||!state.user||leavingWorkspace||document.hidden||m.disabled){
+      stopFunding();return;
+    }
+    const key=QuantDesk.workspace()+"/"+m.taskId;
+    if(key!==watchKey){stopFunding();watchKey=key;}
+    if(watchController||Date.now()<nextWatch)return;
+    const controller=watchController=new AbortController(),id=m.taskId;
+    const current=()=>watchController===controller&&!controller.signal.aborted&&m.taskId===id&&key===QuantDesk.workspace()+"/"+id;
+    void (async()=>{
+      try{
+        const response=await QuantDesk.request("/api/runner/funding?"+new URLSearchParams({task_id:id}),{signal:controller.signal});
+        if(!current()||!response.ok||!response.headers.get("content-type")?.includes("text/event-stream"))return;
+        const reader=response.body.getReader(),decoder=new TextDecoder();
+        let tail="";
+        while(current()){
+          const chunk=await reader.read();
+          if(!current()||chunk.done)break;
+          tail+=decoder.decode(chunk.value,{stream:true});
+          if(tail.length>16384)break;
+          const rows=tail.split("\n");tail=rows.pop();
+          if(rows.some(line=>/^data:\s*refresh\s*$/.test(line)))void refresh();
+        }
+      }catch{
+        // The existing status read still works with a separate runner or a buffering proxy.
+      }finally{
+        controller.abort();
+        if(watchController===controller){watchController=null;nextWatch=Date.now()+3000;}
+      }
+    })();
+  }
   function reset(id,profileId,taskId=null){
+    stopFunding();
     m.taskId=taskId;
     if(taskId)sessionStorage.setItem(selectedTask(),taskId);else sessionStorage.removeItem(selectedTask());
     m.selection++;
@@ -55,8 +95,9 @@ const QuantRun=(()=>{
   }
   function schedule(){
     clearTimeout(timer);
-    if(!document.hidden&&(m.tasks.some(active)||m.runnerOnline===false&&!m.disabled)){
-      const ms=m.task?.state==="starting"?1800:5000;
+    watchFunding();
+    if(!document.hidden&&(m.tasks.some(active)||m.runnerOnline===false&&!m.disabled||m.activity?.funding?.pending>0&&!m.disabled)){
+      const ms=m.task?.state==="starting"?1800:m.tasks.some(active)?5000:15000;
       timer=setTimeout(refresh,ms);
     }
   }
@@ -145,7 +186,9 @@ const QuantRun=(()=>{
     if(!m.job)return;
     const stop=active(m.task),job_id=m.id,t=m.task;
     const review=t?.state==="reconcile";
-    if(review&&!confirm("请先在交易所核对委托、成交和仓位。确认交易所已无持仓和挂单，并结束此任务？"))return;
+    if(review&&!confirm(t.isolation?
+      "请在交易所核对 "+t.symbol+" 的委托、成交和仓位。确认该合约无持仓、挂单和保护委托，并只结束此任务？其他逐仓任务继续运行。":
+      "请先在交易所核对委托、成交和仓位。确认交易所已无持仓和挂单，并结束此任务？"))return;
     if(stop&&t.remote&&!confirm("停止发送新委托并转入待对账。已有仓位和保护单不会自动平仓或撤销，确认停止？"))return;
     if(!stop&&!review&&(m.job.direct||t?.remote||!t&&m.accounts.length||t&&!m.accounts.some(a=>a.id===t.account_id))){
       QuantLaunch.open(t?.account_id||QuantAccounts.current(),job_id);return;
@@ -181,6 +224,10 @@ const QuantRun=(()=>{
     finally{m.busy=false;render();schedule();}
   }
   function init(){
+    window.addEventListener("qx:leaving-session",stopFunding);
+    window.addEventListener("pagehide",stopFunding);
+    document.addEventListener("visibilitychange",watchFunding);
+    window.addEventListener("hashchange",watchFunding);
     const saved=sessionStorage.getItem(selectedKey());
     if(/^(direct-)?[a-f0-9]{32}$/.test(saved||""))m.id=saved;
     const selected=sessionStorage.getItem(selectedTask());

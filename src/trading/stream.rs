@@ -19,6 +19,23 @@ pub(crate) struct PaperStream {
     plan: Plan,
 }
 impl Trader {
+    /// A cash-only checkpoint must not create a candle, fill, order or
+    /// evaluation. No work or disk writes when there is no new receipt.
+    pub(super) async fn flush_funding(
+        &mut self,
+        image: &mut Persisted,
+        unit: f64,
+        through: i64,
+    ) -> Result<()> {
+        self.ledger
+            .funding
+            .account(&mut image.state.account, unit, through)?;
+        if self.ledger.funding.dirty() {
+            let _guard = self.store.execution_guard().await?;
+            self.ledger.stream(image, &self.view(image), &[]).await?;
+        }
+        Ok(())
+    }
     /// Journal every action. Quiet pulses only need a periodic checkpoint
     /// for the operator, not 432,000 ledger rows per day.
     pub(super) async fn record_trade(
@@ -33,7 +50,7 @@ impl Trader {
             && step.orders.is_empty()
             && step.cancelled.is_empty()
             && fills.is_empty();
-        if quiet && previous.is_some_and(|t| t / 1000 == bar.ts) {
+        if quiet && previous.is_some_and(|t| t / 1000 == bar.ts) && !self.ledger.funding.dirty() {
             return Ok(());
         }
         let _guard = self.store.execution_guard().await?;
@@ -134,6 +151,14 @@ impl Trader {
     }
 }
 impl PaperStream {
+    pub(crate) async fn flush_funding(&mut self, through: i64) -> Result<()> {
+        self.trader
+            .flush_funding(&mut self.image, self.job.instrument.units(), through)
+            .await
+    }
+    pub(crate) fn use_funding(&mut self, feed: crate::market::funding::Feed) -> Result<()> {
+        self.trader.ledger.funding.connect(&self.trader.key, feed)
+    }
     pub fn last(&self) -> i64 {
         self.image.state.last.expect("verified history").ts
     }
@@ -154,6 +179,11 @@ impl PaperStream {
     }
 
     pub async fn trade(&mut self, bar: Bar, ms: i64) -> Result<()> {
+        self.trader.ledger.funding.account(
+            &mut self.image.state.account,
+            self.job.instrument.units(),
+            ms / 1000,
+        )?;
         let old = self.image.state.evaluated_ms;
         // Never fill at the open of a sample that preceded the signal.
         let fills = crate::exchange::simulate_at(
@@ -181,6 +211,11 @@ impl PaperStream {
     pub async fn append(&mut self, rows: &[Bar]) -> Result<()> {
         let mut decisions = Vec::with_capacity(256);
         for (i, &bar) in rows.iter().enumerate() {
+            let unit = self.job.instrument.units();
+            self.trader
+                .ledger
+                .funding
+                .account(&mut self.image.state.account, unit, bar.ts)?;
             self.image.state.explain = i + 1 == rows.len();
             let step = if self.image.state.evaluated_ms.is_some() {
                 let fills = crate::exchange::simulate_at(
@@ -196,6 +231,10 @@ impl PaperStream {
             } else {
                 replay_step(&mut self.image.state, &self.job, &self.plan, bar)?
             };
+            self.trader
+                .ledger
+                .funding
+                .capture_account(&self.image.state.account, unit, bar);
             let external = step
                 .fills
                 .iter()

@@ -113,6 +113,60 @@ impl Portfolio {
         Ok(())
     }
 
+    /// Only the basket present at the settlement boundary owns the carry.
+    /// A later basket was opened against the old cash balance, so move its
+    /// reference equity with the cash adjustment and leave its P&L intact.
+    pub(crate) fn credit_funding(
+        &mut self,
+        d: Option<&Decisions<'_>>,
+        leg: usize,
+        reference: i64,
+        cost: f64,
+        visible: i64,
+    ) -> Result<()> {
+        let f = self
+            .legs_mut()
+            .nth(leg)
+            .context("资金费持仓方向与账户不一致")?;
+        f.balance.cash -= cost;
+        f.stats.funding += cost;
+        ensure!(
+            f.balance.cash.is_finite() && f.stats.funding.is_finite(),
+            "资金费入账金额越界"
+        );
+        if let Some(a) = &mut f.active {
+            if a.reference.entry.id == reference && a.bought > 0 {
+                f.balance.funds += cost;
+                // Closed sessions have no decision clock. Adjust the ledger
+                // without changing their final exit instructions or targets.
+                if let Some(d) = d {
+                    let held = a.net(d, f.balance.funds, 0.);
+                    if let Some(limit) = &mut a.limit {
+                        limit.refresh(d, held, visible as f64, Some(visible as f64))?;
+                    }
+                }
+            } else {
+                a.equity -= cost;
+            }
+        }
+        Ok(())
+    }
+
+    /// Some exchanges return only a net contract debit across both sides.
+    /// Preserve cash without inventing a per-side take-profit adjustment.
+    pub(crate) fn shared_funding(&mut self, cost: f64) -> Result<()> {
+        let f = &mut self.primary;
+        f.balance.cash -= cost;
+        f.stats.funding += cost;
+        if let Some(b) = &mut f.active {
+            b.equity -= cost;
+        }
+        ensure!(
+            f.balance.cash.is_finite() && f.stats.funding.is_finite(),
+            "资金费入账金额越界"
+        );
+        Ok(())
+    }
     pub fn resume(&mut self, fresh: &mut Self) -> Result<()> {
         ensure!(
             self.short.is_some() == fresh.short.is_some(),

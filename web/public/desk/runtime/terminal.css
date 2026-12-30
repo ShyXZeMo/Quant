@@ -202,6 +202,9 @@ body.run-workspace {display:flex;flex-direction:column;align-items:stretch;heigh
 .rail-task-retry {display:block;padding:6px;font-size:12px;line-height:1.5;color:var(--amber);text-align:left}
 .rail-task-links .terminal-empty {font-size:12px;padding:5px 6px 0;margin:0}
 .terminal-note:empty {display:none}
+#terminal-advice,#terminal-financing {margin:3px 0 1px;font-size:12px;line-height:1.45}
+#terminal-financing {color:var(--muted)}
+#terminal-advice {color:var(--ink)}
 .rail-account .terminal-card-name {display:block;white-space:normal;overflow-wrap:anywhere;line-height:1.5}
 .terminal-facts {clear:both;padding-top:5px}
 .terminal-facts>div {display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 5px;padding-block:4px;border-top:1px solid var(--border)}

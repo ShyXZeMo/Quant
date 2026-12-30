@@ -22,6 +22,7 @@ struct VenueState {
     posts: i64,
     lots: i64,
     partial: bool,
+    sibling: bool,
     clock: i64,
 }
 impl VenueState {
@@ -37,15 +38,28 @@ impl VenueState {
             ("GET", "accounts") => {
                 json!({"user":101,"currency":"USDT","unrealised_pnl":"0","total":"1000","available":"900","margin_mode":0,"in_dual_mode":false})
             }
-            ("GET", "positions") if self.lots == 0 => json!([]),
             ("GET", "positions") => {
-                json!([{"contract":"ETH_USDT","mode":"single","size":self.lots,"entry_price":"100","unrealised_pnl":"0"}])
+                let mut rows = vec![];
+                if self.sibling {
+                    rows.push(json!({"contract":"BTC_USDT","mode":"single","size":2,"entry_price":"40000","pos_margin_mode":"isolated","unrealised_pnl":"0"}));
+                }
+                if self.lots != 0 {
+                    rows.push(json!({"contract":"ETH_USDT","mode":"single","size":self.lots,"entry_price":"100","unrealised_pnl":"0"}));
+                }
+                Value::Array(rows)
             }
             ("GET", "positions/ETH_USDT") => {
                 json!({"contract":"ETH_USDT","mode":"single","lever":"3","pos_margin_mode":"isolated"})
             }
+            ("GET", "orders") if self.sibling => json!([{"contract":"BTC_USDT","id":999}]),
             ("GET", "orders") => json!([]),
-            ("GET", "price_orders") => json!(self.guard.iter().collect::<Vec<_>>()),
+            ("GET", "price_orders") => {
+                let mut rows = self.guard.iter().cloned().collect::<Vec<_>>();
+                if self.sibling {
+                    rows.push(json!({"id":900,"initial":{"contract":"BTC_USDT"}}));
+                }
+                Value::Array(rows)
+            }
             ("GET", "my_trades") => json!([self.last]),
             ("POST", "orders") => {
                 let b = body();
@@ -88,13 +102,14 @@ impl VenueState {
     }
 }
 
-async fn run(partial: bool) -> Result<()> {
+async fn run(partial: bool, sibling: bool) -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let db = Store::open(tmp.path()).await?;
     let clock = chrono::Utc::now().timestamp() - 2;
     let state = Arc::new(Mutex::new(VenueState {
         clock,
         partial,
+        sibling,
         ..Default::default()
     }));
     let mut api = Client::new(
@@ -126,11 +141,17 @@ async fn run(partial: bool) -> Result<()> {
     sqlx::raw_sql("INSERT INTO desk_direct(id,workspace,account_id,revision,metadata,summary) VALUES('direct','desk','test',1,'{}','{}');
         INSERT INTO desk_tasks(id,direct_id,workspace,account_id,symbol,state,follow,remote)
         VALUES('t','direct','desk','test','ETH_USDT','running',1,1);").execute(&db.app).await?;
+    if sibling {
+        sqlx::raw_sql("UPDATE desk_tasks SET isolation=json_object('mode','single','budget',500);
+            INSERT INTO desk_tasks(id,direct_id,workspace,account_id,symbol,state,follow,remote,isolation)
+            VALUES('peer','direct','desk','test','BTC_USDT','running',1,1,json_object('mode','single','budget',300));")
+            .execute(&db.app).await?;
+    }
     let task = sqlx::query_as("SELECT * FROM desk_tasks WHERE id='t'")
         .fetch_one(&db.app)
         .await?;
     let runner = Runner {
-        api,
+        api: std::sync::Arc::new(api),
         account,
         task: &task,
         db: &db,
@@ -228,6 +249,13 @@ async fn run(partial: bool) -> Result<()> {
             .fetch_one(&db.app)
             .await?;
     assert_eq!(recorded, 2);
+    if sibling {
+        // The strategy sees flat ETH, but the full wallet must still show BTC.
+        let symbol:String = sqlx::query_scalar("SELECT json_extract(snapshot,'$.positions[0].symbol') FROM desk_accounts WHERE id='test'")
+            .fetch_one(&db.app).await?;
+        assert_eq!(symbol, "BTC_USDT");
+        assert_eq!(runner.peers().await?.symbols, ["BTC_USDT"]);
+    }
     let venue = state.lock().unwrap();
     assert_eq!(venue.posts, 2);
     assert!(venue.guard.is_none());
@@ -236,9 +264,14 @@ async fn run(partial: bool) -> Result<()> {
 
 #[tokio::test]
 async fn same_second_receipt_and_prior_stop_are_verified_before_limit_exit() -> Result<()> {
-    run(false).await
+    run(false, false).await
 }
 #[tokio::test]
 async fn partial_ioc_is_protected_and_never_reissued() -> Result<()> {
-    run(true).await
+    run(true, false).await
+}
+
+#[tokio::test]
+async fn isolated_eth_can_enter_protect_and_exit_while_btc_has_open_orders() -> Result<()> {
+    run(false, true).await
 }

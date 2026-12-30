@@ -11,6 +11,7 @@ impl Runner<'_> {
             snapshot.positions.is_empty() && snapshot.available >= capital,
             "账户资金不足或已有持仓，已停止启动"
         );
+        self.peers().await?.available(&snapshot, capital)?;
         PositionMode::from_snapshot(&snapshot.mode)
     }
 
@@ -26,6 +27,19 @@ impl Runner<'_> {
             "任务已停止，取消核对"
         );
         let from = self.flat_mode(capital).await?;
+        if let Some(slot) = self.task.isolation.as_deref() {
+            ensure!(
+                self.task.symbol == symbol
+                    && slot.mode == to
+                    && slot.budget == capital
+                    && self.api.margin == crate::exchange::private::MarginMode::Isolated,
+                "逐仓任务预算、合约或持仓模式与授权不符"
+            );
+        }
+        ensure!(
+            from == to || !self.peers().await?.any(),
+            "其他逐仓任务仍在运行，不能切换账户持仓模式"
+        );
         let proposal = self
             .api
             .adjustment(&self.account.id, symbol, from, to, leverage)
@@ -40,7 +54,9 @@ impl Runner<'_> {
                 self.flat_mode(capital).await? == to,
                 "持仓模式已变化，请重新核对"
             );
-            self.api.verify_flat_orders().await?;
+            self.api
+                .verify_flat_orders(&self.peers().await?.symbols)
+                .await?;
             ensure!(
                 self.task.current(self.db).await?,
                 "任务已停止，取消账户设置"
@@ -82,7 +98,9 @@ impl Runner<'_> {
             self.flat_mode(capital).await? == to,
             "持仓模式已变化，请重新核对"
         );
-        self.api.verify_flat_orders().await?;
+        self.api
+            .verify_flat_orders(&self.peers().await?.symbols)
+            .await?;
         self.api.verify_leverage(symbol, leverage, to).await?;
         ensure!(
             self.task.preparing(self.db, "verified").await?,
@@ -96,7 +114,7 @@ impl Runner<'_> {
             self.flat_mode(capital).await? == from,
             "持仓模式已变化，请重新核对"
         );
-        self.api.verify_flat_orders().await?;
+        self.api.verify_flat_orders(&[]).await?;
         if from != to {
             self.api.verify_switch_scope(from).await?;
             ensure!(
@@ -128,7 +146,7 @@ impl Runner<'_> {
                 sleep(Duration::from_millis(delay)).await;
             }
             if self.flat_mode(capital).await? == to {
-                self.api.verify_flat_orders().await?;
+                self.api.verify_flat_orders(&[]).await?;
                 return self.api.verify_switch_scope(to).await;
             }
         }

@@ -44,7 +44,9 @@ struct Channel {
     prints: broadcast::Sender<Option<TradeUpdate>>,
     marks: broadcast::Sender<MarkEvent>,
 }
-type Channels = HashMap<String, Weak<Channel>>;
+// A spawned socket cannot survive the runtime that owns it. Keep fan-out
+// inside that lifetime so shutting down one worker never closes another.
+type Channels = HashMap<(tokio::runtime::Id, String), Weak<Channel>>;
 static CHANNELS: LazyLock<Mutex<Channels>> = LazyLock::new(Default::default);
 
 pub(super) fn cadence(run: &Research, strategy: &Strategy) -> Option<u32> {
@@ -189,7 +191,10 @@ pub(super) use window::{Stream, Window};
 
 fn channel(inst: &Instrument, step: u32, precision: bool) -> Result<(Receiver, Arc<Channel>)> {
     let feed = Feed::new(inst, 60)?;
-    let key = fingerprint(&(inst, precision))?;
+    let key = (
+        tokio::runtime::Handle::current().id(),
+        fingerprint(&(inst, precision))?,
+    );
     let mut channels = CHANNELS.lock().unwrap();
     channels.retain(|_, tx| tx.strong_count() > 0);
     if let Some(tx) = channels
@@ -481,6 +486,15 @@ impl Clock {
         self.armed_ms = Utc::now().timestamp_millis();
         self.last = self.armed_ms;
     }
+    /// With no intrabar stream there is no pending price observation before
+    /// the next close. The wall clock may advance cash, never market time.
+    pub fn cash_horizon(&self, cursor: i64) -> Option<i64> {
+        self.feed.is_none().then(|| {
+            Utc::now()
+                .timestamp()
+                .min(cursor + i64::from(self.step) - 1)
+        })
+    }
     pub async fn next(&mut self, cursor: i64) -> Result<Event> {
         let end_ms = (cursor + i64::from(self.step)) * 1000;
         let now = Utc::now().timestamp_millis();
@@ -525,6 +539,39 @@ impl Clock {
 mod tests {
     use super::*;
     const START: i64 = 1_800_000_000;
+    #[test]
+    fn independent_workers_keep_their_own_trade_and_chart_streams() -> Result<()> {
+        // Entering a current-thread runtime without polling it spawns no network I/O.
+        let a = tokio::runtime::Builder::new_current_thread().build()?;
+        let b = tokio::runtime::Builder::new_current_thread().build()?;
+        let inst = Instrument {
+            exchange: "gate".into(),
+            symbol: "ETH_USDT".into(),
+            contract_size: 1.,
+            tick_size: 0.01,
+            lot_size: 0.001,
+        };
+        let (first, chart_a) = {
+            let _guard = a.enter();
+            let rx = channel(&inst, 60, true)?.0;
+            assert!(rx.same_channel(&channel(&inst, 300, true)?.0));
+            (rx, super::super::live::subscribe(inst.clone(), 60, false)?)
+        };
+        let (second, chart_b) = {
+            let _guard = b.enter();
+            (
+                channel(&inst, 300, true)?.0,
+                super::super::live::subscribe(inst, 60, false)?,
+            )
+        };
+        assert!(!first.same_channel(&second));
+        assert!(!chart_a.same_channel(&chart_b));
+        drop(a);
+        assert!(second.has_changed().is_ok() && chart_b.has_changed().is_ok());
+        drop(b);
+        assert!(second.has_changed().is_err() && chart_b.has_changed().is_err());
+        Ok(())
+    }
     fn print(id: u64, offset: i64, price: f64) -> Print {
         Print {
             id,
