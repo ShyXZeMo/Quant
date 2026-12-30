@@ -11,7 +11,7 @@ use crate::{
     },
     strategy::Strategy,
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
 use std::{
@@ -55,6 +55,9 @@ pub(super) fn cadence(run: &Research, strategy: &Strategy) -> Option<u32> {
 
 #[derive(Clone)]
 pub(super) struct Snapshot {
+    // A watch channel may coalesce None and the first fresh frame. This
+    // identity survives even when two sessions verify the same prefix.
+    connection: u64,
     since: i64,
     pub ms: i64,
     received_ms: i64,
@@ -88,8 +91,10 @@ struct Accumulator {
 }
 impl Accumulator {
     fn new(since: i64) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Self {
             latest: Snapshot {
+                connection: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
                 since,
                 ms: 0,
                 received_ms: 0,
@@ -214,26 +219,38 @@ fn channel(inst: &Instrument, step: u32, precision: bool) -> Result<(Receiver, A
     let tx = hub.clone();
     channels.insert(key, Arc::downgrade(&tx));
     let gate = inst.exchange == "gate";
+    let (venue, symbol) = (inst.exchange.clone(), inst.symbol.clone());
 
     tokio::spawn(async move {
-        let mut delay = 1;
+        let mut failures = 0u32;
         loop {
             let began = Instant::now();
-            let _exit = tokio::select! {
+            let exit = tokio::select! {
                 _ = tx.latest.closed() => break,
-                result = socket(&feed, &tx.latest, &tx.prints, gate, step, precision.then_some(&tx.marks)) => result,
+                result=socket(&feed,&tx.latest,&tx.prints,gate,step,precision.then_some(&tx.marks)) => result,
             };
-            #[cfg(test)]
-            if precision && let Err(error) = _exit {
-                eprintln!("public socket reconnect: {error}");
-            }
-            tx.latest.send_replace(None);
+            let last = tx.latest.send_replace(None).map(|v| v.ms);
             let _ = tx.prints.send(None);
             if began.elapsed() >= Duration::from_secs(25) {
-                delay = 1;
+                failures = 0;
             }
-            tokio::select! {_=tx.latest.closed()=>break,_=time::sleep(Duration::from_secs(delay))=>{}}
-            delay = (2 * delay).min(20);
+            let wait = super::recovery::socket_delay(failures);
+            let reason = match exit {
+                Ok(()) => "peer_closed",
+                Err(e) if e.is::<time::error::Elapsed>() => "connect_timeout",
+                Err(e) if e.is::<tokio_tungstenite::tungstenite::Error>() => "socket_io",
+                Err(e) if e.to_string().contains("超时") => "heartbeat_timeout",
+                Err(_) => "invalid_frame",
+            };
+            eprintln!(
+                "market_socket venue={venue} symbol={symbol} precision={precision} at_ms={} last_ms={last:?} connected_ms={} reason={reason} attempt={} retry_ms={}",
+                Utc::now().timestamp_millis(),
+                began.elapsed().as_millis(),
+                failures + 1,
+                wait.as_millis()
+            );
+            failures = failures.saturating_add(1);
+            tokio::select! {_=tx.latest.closed()=>break,_=time::sleep(wait)=>{}}
         }
     });
     Ok((rx, hub))
@@ -348,11 +365,16 @@ async fn trade_socket(
     // seconds. Keep a reconnect margin inside the independent 15 s
     // mark freshness check. Trades alone do not refresh this timer.
     let idle = Duration::from_secs(if gate && marks.is_some() { 10 } else { 40 });
+    // An active ticker or pong cannot vouch for the trade subscription.
+    // Quiet contracts may reconnect, but still require an overlap.
+    let trade_idle = Duration::from_secs(if marks.is_some() { 15 } else { 40 });
+    let mut trade_deadline = Instant::now() + trade_idle;
     let mut deadline = Instant::now() + idle;
     loop {
         let wake = pending.publish_due(Utc::now().timestamp_millis(), tx);
         let incoming = tokio::select! {
             _=time::sleep_until(deadline)=>anyhow::bail!("逐笔行情心跳超时"),
+            _=time::sleep_until(trade_deadline)=>anyhow::bail!("逐笔成交更新超时"),
             _=time::sleep_until(heartbeat.next)=>{ws.send(heartbeat.ping()?).await?;continue;},
             _=time::sleep_until(wake.unwrap_or(deadline)), if wake.is_some()=>continue,
             msg=ws.next()=>msg
@@ -411,6 +433,7 @@ async fn trade_socket(
                                 continue;
                             }
                             changed = true;
+                            trade_deadline = Instant::now() + trade_idle;
                         }
                         TradeUpdate::Internal { ms, .. } => {
                             if marks.is_none() || !(now - 15000..=now + MAX_AGE_MS).contains(&ms) {
@@ -438,6 +461,10 @@ pub(super) enum Event {
     Price(Bar, i64),
 }
 pub(super) struct Clock {
+    instrument: Option<Instrument>,
+    disconnected: bool,
+    stale: Option<i64>,
+    connection: Option<u64>,
     feed: Option<Receiver>,
     next: Instant,
     spacing: Duration,
@@ -455,6 +482,10 @@ impl Clock {
             .transpose()?;
         let armed_ms = Utc::now().timestamp_millis();
         Ok(Self {
+            instrument: feed.as_ref().map(|_| inst.clone()),
+            disconnected: false,
+            stale: None,
+            connection: None,
             feed,
             next: Instant::now(),
             spacing: Duration::from_millis(ms.unwrap_or(200).into()),
@@ -478,6 +509,22 @@ impl Clock {
                 Some("idle")
             }
             _ => Some("streaming"),
+        }
+    }
+    pub fn take_interruption(&mut self, cursor: i64) -> Option<(&'static str, i64)> {
+        // Also check on a close that wins the race with a reconnect.
+        if let Some(feed) = &self.feed {
+            let current = feed.borrow().as_ref().map(|s| s.connection);
+            if self.connection.is_some() && self.connection != current {
+                self.disconnected = true;
+            }
+            self.connection = current;
+        }
+        let stale = self.stale.take();
+        if std::mem::take(&mut self.disconnected) {
+            Some(("行情订阅断开，等待完整采样", cursor * 1000))
+        } else {
+            stale.map(|ms| ("盘中行情已过时，等待新成交", ms))
         }
     }
     // A frame received while waiting for an exchange acknowledgement
@@ -510,16 +557,40 @@ impl Clock {
             if Instant::now() < limit
                 && let Ok(result) = time::timeout_at(limit, feed.changed()).await
             {
-                result?;
+                if result.is_err() {
+                    self.disconnected = true;
+                    self.feed = Some(subscribe(
+                        self.instrument.as_ref().context("订阅未绑定合约")?,
+                        self.step,
+                    )?);
+                    self.discard_pending();
+                    return Ok(Event::Check);
+                }
                 let snapshot = feed.borrow_and_update().clone();
+                if let Some(t) = snapshot.as_ref() {
+                    self.disconnected |= self
+                        .connection
+                        .replace(t.connection)
+                        .is_some_and(|old| old != t.connection);
+                } else {
+                    self.connection = None;
+                    self.disconnected = true;
+                }
                 if let Some(t) = snapshot
                     && t.received_ms > self.armed_ms
-                    && let Some(bar) =
-                        t.eligible(self.step, cursor, self.last, Utc::now().timestamp_millis())
                 {
-                    self.next = Instant::now() + self.spacing;
-                    self.last = t.ms;
-                    return Ok(Event::Price(bar, t.ms));
+                    let now = Utc::now().timestamp_millis();
+                    if t.ms > self.last
+                        && t.ms >= cursor * 1000
+                        && t.ms < end_ms
+                        && now - t.ms > MAX_AGE_MS
+                    {
+                        self.stale = Some(t.ms);
+                    } else if let Some(bar) = t.eligible(self.step, cursor, self.last, now) {
+                        self.next = Instant::now() + self.spacing;
+                        self.last = t.ms;
+                        return Ok(Event::Price(bar, t.ms));
+                    }
                 }
                 // A missing prefix must not create an unbounded wake-up loop.
                 self.next = Instant::now() + self.spacing;
@@ -671,11 +742,121 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ordinary_clock_detects_a_coalesced_disconnect_with_identical_prefix() -> Result<()> {
+        let now = Utc::now().timestamp_millis();
+        let start = now / 1000 - 2;
+        let (tx, rx) = watch::channel(None);
+        let mut c = Clock {
+            instrument: None,
+            disconnected: false,
+            stale: None,
+            connection: None,
+            feed: Some(rx),
+            next: Instant::now(),
+            spacing: Duration::ZERO,
+            last: 0,
+            armed_ms: 0,
+            step: 60,
+        };
+        let mut a = Accumulator::new(start * 1000);
+        a.push(
+            Print {
+                id: 1,
+                ms: now - 150,
+                price: 10.,
+                volume: 1.,
+            },
+            now,
+        )?;
+        tx.send_replace(Some(Arc::new(a.latest)));
+        assert!(matches!(c.next(start).await?, Event::Price(..)));
+        assert!(c.take_interruption(start).is_none());
+        tx.send_replace(None);
+        let mut b = Accumulator::new(start * 1000);
+        b.push(
+            Print {
+                id: 2,
+                ms: now - 100,
+                price: 10.,
+                volume: 1.,
+            },
+            now,
+        )?;
+        tx.send_replace(Some(Arc::new(b.latest.clone())));
+        assert!(matches!(c.next(start).await?, Event::Price(..)));
+        assert!(c.take_interruption(start).is_some());
+        b.push(
+            Print {
+                id: 3,
+                ms: now,
+                price: 11.,
+                volume: 1.,
+            },
+            now,
+        )?;
+        tx.send_replace(Some(Arc::new(b.latest)));
+        assert!(matches!(c.next(start).await?, Event::Price(..)));
+        assert!(c.take_interruption(start).is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stale_frame_on_still_open_subscription_invalidates_pending_confirmations() -> Result<()>
+    {
+        let now = Utc::now().timestamp_millis();
+        let cursor = now / 1000 - 10;
+        let (tx, rx) = watch::channel(None);
+        let mut c = Clock {
+            instrument: None,
+            disconnected: false,
+            stale: None,
+            connection: None,
+            feed: Some(rx),
+            next: Instant::now(),
+            spacing: Duration::ZERO,
+            last: 0,
+            armed_ms: 0,
+            step: 60,
+        };
+        let mut a = Accumulator::new(cursor * 1000);
+        let time = now - 4500;
+        a.push(
+            Print {
+                id: 1,
+                ms: time,
+                price: 10.,
+                volume: 1.,
+            },
+            now,
+        )?;
+        tx.send_replace(Some(Arc::new(a.latest.clone())));
+        assert!(matches!(c.next(cursor).await?, Event::Check));
+        assert_eq!(c.take_interruption(cursor).map(|v| v.1), Some(time));
+        assert!(c.take_interruption(cursor).is_none());
+        a.push(
+            Print {
+                id: 2,
+                ms: now,
+                price: 11.,
+                volume: 1.,
+            },
+            now,
+        )?;
+        tx.send_replace(Some(Arc::new(a.latest)));
+        assert!(matches!(c.next(cursor).await?,Event::Price(_,t) if t==now));
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn pending_print_received_before_ack_is_not_a_post_fill_signal() -> Result<()> {
         let now = Utc::now().timestamp_millis();
         let cursor = now / 1000 - 1;
         let (tx, rx) = watch::channel(None);
         let mut clock = Clock {
+            instrument: None,
+            disconnected: false,
+            stale: None,
+            connection: None,
             feed: Some(rx),
             next: Instant::now(),
             spacing: Duration::from_millis(20),
@@ -743,6 +924,10 @@ mod tests {
             let mut prices = Accumulator::new(cursor * 1000);
             let (tx, rx) = watch::channel(None);
             let mut clock = Clock {
+                instrument: None,
+                disconnected: false,
+                stale: None,
+                connection: None,
                 feed: Some(rx),
                 next: Instant::now(),
                 spacing: Duration::from_millis(delay),

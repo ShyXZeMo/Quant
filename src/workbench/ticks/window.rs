@@ -45,6 +45,11 @@ impl Stream {
             tokio::time::sleep(Duration::from_millis(lag as u64)).await;
         }
         self.raw.marks_through(boundary - 1)?;
+        if !self.raw.mark_ready(boundary) || last.is_none() {
+            return Err(
+                crate::workbench::quotes::Unpublished("启动边界逐笔成交或标记价".into()).into(),
+            );
+        }
         let mark = self.raw.seal_marks(boundary)?.price;
         let price = last.context("启动边界前无成交")?.price;
         self.previous = Some(price);
@@ -102,14 +107,25 @@ impl Stream {
     /// A verified successor on a continuous stream can prove a short
     /// interval had no trades. Carry the last quote with zero volume for
     /// time accounting, without inventing an opening or a fill.
+    #[cfg(test)]
     pub fn finish(&mut self, end: i64, step: i64) -> Result<Window> {
+        self.finish_verified(end, step, false, false)
+    }
+    pub fn finish_verified(
+        &mut self,
+        end: i64,
+        step: i64,
+        recovering: bool,
+        held: bool,
+    ) -> Result<Window> {
+        ensure!(!held || recovering, "缺少新标记价格时禁止恢复交易");
         if self.first.is_some() {
-            return self.close(end);
+            return self.close_inner(end, held);
         }
         ensure!(
-            self.next
-                .is_some_and(|p| (end * 1000..(end + step.max(15)) * 1000).contains(&p.ms))
-                && self.bar.is_none(),
+            self.next.is_some_and(
+                |p| p.ms >= end * 1000 && (recovering || p.ms < (end + step.max(15)) * 1000)
+            ) && self.bar.is_none(),
             "采样无后续成交证明"
         );
         let previous = self.previous.context("采样缺少前收")?;
@@ -120,7 +136,7 @@ impl Stream {
             high: previous,
             low: previous,
             liquidity_lots: Some(0),
-            mark: Some(self.raw.seal_marks(end * 1000)?.price),
+            mark: Some(self.valuation(end, held)?),
             ..Default::default()
         };
         Ok(Window {
@@ -129,14 +145,26 @@ impl Stream {
             previous,
         })
     }
+    fn valuation(&mut self, end: i64, held: bool) -> Result<f64> {
+        Ok(if held {
+            self.raw.hold_mark(end * 1000)?
+        } else {
+            self.raw.seal_marks(end * 1000)?
+        }
+        .price)
+    }
+    #[cfg(test)]
     pub fn close(&mut self, end: i64) -> Result<Window> {
+        self.close_inner(end, false)
+    }
+    fn close_inner(&mut self, end: i64, held: bool) -> Result<Window> {
         let first = self.first.take().context("采样期间没有收到真实首笔成交")?;
         let mut bar = self.bar.take().context("逐笔窗口未覆盖当前周期")?;
         ensure!(
             bar.ts == end && self.next.is_some_and(|p| p.ms >= end * 1000),
             "本期缺少下一笔成交的时间证明"
         );
-        bar.mark = Some(self.raw.seal_marks(end * 1000)?.price);
+        bar.mark = Some(self.valuation(end, held)?);
         let previous = self
             .previous
             .replace(bar.close)

@@ -45,22 +45,7 @@ pub(super) fn contract(symbol: &str, venue: &str, volume: f64) -> Result<Instrum
     inst.validate()?;
     Ok(inst)
 }
-fn complete(rows: &[Bar], step: i64, start: i64, end: i64) -> Result<()> {
-    ensure!(
-        end >= start && start % step == 0 && end % step == 0,
-        "公开行情边界无效"
-    );
-    ensure!(
-        rows.len() as i64 == (end - start) / step
-            && rows
-                .iter()
-                .enumerate()
-                .all(|(i, b)| b.ts == start + (i as i64 + 1) * step),
-        "{} 秒行情未完整收盘，保留上次校准",
-        step
-    );
-    Ok(())
-}
+use crate::workbench::quotes::continuous as complete;
 pub(super) async fn range(inst: &Instrument, step: u32, start: i64, end: i64) -> Result<Vec<Bar>> {
     if start == end {
         return Ok(Vec::new());
@@ -81,7 +66,7 @@ pub(super) async fn range(inst: &Instrument, step: u32, start: i64, end: i64) ->
         quotes::recent(inst, step, start, end).await
     }
     .with_context(source)?;
-    complete(&rows, i64::from(step), start, end).with_context(source)?;
+    complete(&rows, step, start, end).with_context(source)?;
     Ok(rows)
 }
 pub(super) async fn chart_range(
@@ -92,7 +77,7 @@ pub(super) async fn chart_range(
     end: i64,
 ) -> Result<Vec<Bar>> {
     if let Some(rows) = cache.chart_daily(inst, step, start, end).await {
-        complete(&rows, i64::from(step), start, end)?;
+        complete(&rows, step, start, end)?;
         return Ok(rows);
     }
     range(inst, step, start, end).await
@@ -113,7 +98,7 @@ pub(in crate::workbench) async fn marks(
         rows.extend(feed.decode_marks(&body, cursor, to)?);
         cursor = to;
     }
-    complete(&rows, i64::from(interval), start, end)?;
+    complete(&rows, interval, start, end)?;
     Ok(rows)
 }
 pub(super) async fn spot(main: &Instrument, mut cursor: i64, to: i64) -> Result<Vec<Bar>> {
@@ -419,7 +404,59 @@ impl Candles<'_> {
             "预热超过公开行情覆盖范围"
         );
         let first = last(&m.five, start / 300 * 300 - preload * 300);
-        let five = self.range(&base, 300, first, until / 300 * 300).await?;
+        let last_close = until / 300 * 300;
+        let history = if let Self::Research(h) = self {
+            Some(h)
+        } else {
+            None
+        };
+        let input_cache = match self {
+            Self::Research(h) => Some(h.cache),
+            Self::Chart { cache, .. } => Some(cache),
+            Self::Native => None,
+        };
+        let five = if let Some(group) = &c.inputs
+            && group.changes_bars(base.exchange.parse()?)
+        {
+            let mut replacements = vec![];
+            let rows = Box::pin(crate::workbench::inputs::load(
+                group,
+                &base.symbol,
+                300,
+                first,
+                last_close,
+                input_cache.map(|cache| (cache, &mut replacements)),
+            ))
+            .await?;
+            if let Some(h) = history {
+                h.record(replacements)?;
+            }
+            rows
+        } else {
+            self.range(&base, 300, first, last_close).await?
+        };
+        if let Some(group) = &c.inputs
+            && c.plan.library.uses_open_interest()
+            && last_close > first
+        {
+            use crate::workbench::interest;
+            let cache = input_cache;
+            let rows = if let Some(previous) = m.interest.last() {
+                interest::advance(&base, group, *previous, start, last_close, cache).await?
+            } else {
+                interest::collect(
+                    &crate::workbench::tape::Source::Public,
+                    &base,
+                    &c.plan.library,
+                    group,
+                    first,
+                    last_close,
+                    cache,
+                )
+                .await?
+            };
+            crate::market::OpenInterest::append(&mut m.interest, rows)?;
+        }
         m.five.extend(
             five.into_iter()
                 .map(|b| [b.ts as f64, b.open, b.high, b.low, b.close, b.volume]),
@@ -438,6 +475,7 @@ fn compact<const N: usize>(rows: &mut Vec<[f64; N]>, cut: i64) {
     rows.drain(..left);
 }
 pub(super) fn retain(m: &mut Market, now: i64) {
+    crate::market::OpenInterest::trim(&mut m.interest);
     compact(&mut m.five, now - 18000);
     for data in [&mut m.main, &mut m.peer, &mut m.spot, &mut m.other] {
         compact(data, now - 18000);
@@ -484,7 +522,14 @@ pub(super) async fn settled(
         if delay != 0 {
             sleep(Duration::from_millis(delay)).await;
         }
-        let limit = deadline.min(Instant::now() + Duration::from_millis(3200));
+        // A custom plan may have several sequential priority candidates.
+        // Give the fallback the remaining budget instead of repeatedly
+        // cancelling its request after the slowest candidate times out.
+        let limit = if c.inputs.is_some() {
+            deadline
+        } else {
+            deadline.min(Instant::now() + Duration::from_millis(3200))
+        };
         let collect = async {
             if let Some(window) = observed {
                 let bar = window.bar;
@@ -536,7 +581,7 @@ pub(super) async fn settled(
                 return Err(err);
             }
             Ok(Err(err)) => last = Some(err),
-            Err(_) => last = Some(anyhow::anyhow!("收盘数据补读超时")),
+            Err(e) => last = Some(anyhow::Error::new(e).context("收盘数据补读超时")),
         }
     }
     Err(last.unwrap_or_else(|| anyhow::anyhow!("本次收盘数据补读已超时")))

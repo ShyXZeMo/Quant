@@ -1,6 +1,7 @@
 //! One synchronized, reproducible signal candle for every execution close.
 //! A venue common to price and volume is read once. All private market fields
 //! (mark, funding and executable liquidity) stay on the execution tape.
+pub(super) mod stream;
 use super::{history::cache::Cache, quotes, replay::check_range, tape::Source};
 use crate::market::archive::Replacement;
 use crate::{
@@ -13,6 +14,35 @@ use anyhow::{Context, Result, ensure};
 use std::collections::BTreeMap;
 type History<'a> = (&'a Cache, &'a mut Vec<Replacement>);
 
+fn accumulate(target: &mut Bar, row: &Bar, price: bool, volume: bool) {
+    if price {
+        target.open += row.open;
+        target.high += row.high;
+        target.low += row.low;
+        target.close += row.close;
+    }
+    // Exchange adapters normalize contract lots to base currency.
+    if volume {
+        target.volume += row.volume;
+    }
+}
+fn average(b: &mut Bar, n: usize) -> Result<()> {
+    ensure!(n != 0, "未选择信号价格");
+    let n = n as f64;
+    b.open /= n;
+    b.high /= n;
+    b.low /= n;
+    b.close /= n;
+    ensure!(
+        [b.open, b.high, b.low, b.close]
+            .into_iter()
+            .all(|p| p.is_finite() && p > 0.)
+            && b.volume.is_finite()
+            && b.volume >= 0.,
+        "独立信号价格或成交量无效"
+    );
+    Ok(())
+}
 fn merge(
     group: &Resolved,
     out: &mut Vec<Bar>,
@@ -39,16 +69,7 @@ fn merge(
             target.ts == row.ts && row.visible() == row.ts,
             "信号行情时间未对齐或尚不可见"
         );
-        if price {
-            target.open += row.open;
-            target.high += row.high;
-            target.low += row.low;
-            target.close += row.close;
-        }
-        // Exchange adapters normalize contract lots to base currency.
-        if volume {
-            target.volume += row.volume;
-        }
+        accumulate(target, &row, price, volume);
     }
     Ok(())
 }
@@ -57,12 +78,8 @@ fn finish(group: &Resolved, out: &mut [Bar], step: u32) -> Result<()> {
         !group.price.is_empty() && !group.volume.is_empty(),
         "信号行情没有选择来源"
     );
-    let n = group.price.len() as f64;
     for b in out {
-        b.open /= n;
-        b.high /= n;
-        b.low /= n;
-        b.close /= n;
+        average(b, group.price.len())?;
         b.validate(step)?;
     }
     Ok(())
@@ -130,6 +147,83 @@ fn allocations(
     Ok(windows)
 }
 
+/// A fallback is allowed only for availability, never for a corrupted
+/// price, wrong symbol, duplicate timestamp or a local journal error.
+pub(super) fn unavailable(e: &anyhow::Error) -> bool {
+    super::recovery::transient(e)
+        || quotes::missing(e)
+        || e.is::<super::history::research::HistoryGap>()
+        || e.downcast_ref::<reqwest::Error>()
+            .and_then(|r| r.status())
+            .is_some_and(|s| matches!(s.as_u16(), 403 | 404 | 451))
+}
+
+/// Bound only recent *optional* reads. A required aggregation member
+/// always uses the full upstream deadline and its own rate limit.
+pub(super) async fn candidate<T>(
+    optional: bool,
+    read: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    if optional {
+        Ok(tokio::time::timeout(std::time::Duration::from_secs(1), read).await??)
+    } else {
+        read.await
+    }
+}
+
+fn lower_bound(group: &Resolved, since: &BTreeMap<Venue, i64>, mut first: i64) -> Result<i64> {
+    for (sources, order) in [
+        (&group.price, &group.priority.price),
+        (&group.volume, &group.priority.volume),
+    ] {
+        let starts = sources.iter().filter_map(|v| since.get(v).copied());
+        let start = if order.is_empty() {
+            ensure!(
+                sources.iter().all(|v| since.contains_key(v)),
+                "聚合行情来源不完整"
+            );
+            starts.max()
+        } else {
+            starts.min()
+        };
+        first = first.max(start.context("行情没有覆盖所选来源")?);
+    }
+    Ok(first)
+}
+
+/// A priority channel starts at its earliest available member. An aggregate
+/// needs their intersection. The account's own listing remains mandatory.
+pub(super) async fn earliest(
+    group: &Resolved,
+    venue: Venue,
+    symbol: &str,
+    discover: bool,
+    first: i64,
+) -> Result<i64> {
+    let mut since = BTreeMap::new();
+    let mut down = MarketGroup::new();
+    for market in group.candles() {
+        let date = if market == venue {
+            Ok(Some(first))
+        } else {
+            super::contracts::listed_at(market, symbol, discover || market == Venue::Bitget).await
+        };
+        match date {
+            Ok(at) => {
+                since.insert(market, at.unwrap_or(first));
+            }
+            Err(e) if unavailable(&e) => {
+                down.insert(market);
+                if group.choose_bars(&down).is_none() {
+                    return Err(e);
+                }
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    lower_bound(group, &since, first)
+}
+
 pub(crate) async fn load(
     group: &Resolved,
     symbol: &str,
@@ -140,14 +234,13 @@ pub(crate) async fn load(
 ) -> Result<Vec<Bar>> {
     let width = i64::from(step);
     ensure!(
-        step.is_multiple_of(60)
-            && step >= 60
+        (step.is_multiple_of(60) && step >= 60 || research.is_some() && matches!(step, 10 | 30))
             && start >= 0
             && start <= end
             && end <= 253402300799
             && start % width == 0
             && end % width == 0,
-        "独立信号行情须使用完整分钟的收盘区间"
+        "独立行情须使用经过核实且边界对齐的周期"
     );
     if start == end {
         return Ok(vec![]);
@@ -156,52 +249,97 @@ pub(crate) async fn load(
         (end - start) / width <= 1_000_000,
         "独立信号行情超过 100 万根，请缩短区间或使用更大周期"
     );
-    let mut out = Vec::new();
-    let mut used = Vec::<Replacement>::new();
-    for venue in group.candles() {
-        let rows = Box::pin(async {
-            let inst = Source::Public.instrument(venue.id(), symbol).await?;
-            if let Some((cache, changes)) = research.as_mut() {
-                let peers = peers(group, venue);
-                let mut changes_for_venue = Vec::new();
-                let mut rows = Vec::new();
-                for (mut cursor, stop, omit) in allocations(&used, &peers, start, end)? {
-                    let cache = cache.excluding(&omit);
-                    while cursor < stop {
-                        let hi = super::history::next_month(cursor)?.min(stop);
-                        rows.extend(
-                            cache
-                                .bars(&inst, step, cursor, hi, &mut changes_for_venue)
-                                .await?
-                                .0,
-                        );
-                        cursor = hi;
+    let mut down = MarketGroup::new();
+    loop {
+        let chosen = group.choose_bars(&down).context("指定的信号行情均不可用")?;
+        let mut out = Vec::new();
+        let mut used = Vec::<Replacement>::new();
+        let mut failed = false;
+        for venue in chosen.candles() {
+            // The native close reader deliberately waits for publication.
+            // Do not let a late optional source consume the entire close deadline.
+            let optional = research.is_none() && end == start + width && {
+                let mut missing = down.clone();
+                missing.insert(venue);
+                group.choose_bars(&missing).is_some()
+            };
+            let read = Box::pin(async {
+                let inst = Source::Public.instrument(venue.id(), symbol).await?;
+                if let Some((cache, _)) = research.as_mut() {
+                    let mut peers = peers(&chosen, venue);
+                    // Try the user's own ordered alternatives before allowing a
+                    // generic historical donor to stand in for a source.
+                    if group.priority.price.contains(&venue)
+                        || group.priority.volume.contains(&venue)
+                    {
+                        peers.extend([Venue::Gate, Venue::Bitget, Venue::Okx, Venue::Binance]);
                     }
+                    let mut changes_for_venue = Vec::new();
+                    let mut rows = Vec::new();
+                    for (mut cursor, stop, omit) in allocations(&used, &peers, start, end)? {
+                        let cache = cache.excluding(&omit);
+                        while cursor < stop {
+                            let hi = super::history::next_month(cursor)?.min(stop);
+                            rows.extend(
+                                cache
+                                    .bars(&inst, step, cursor, hi, &mut changes_for_venue)
+                                    .await?
+                                    .0,
+                            );
+                            cursor = hi;
+                        }
+                    }
+                    used.extend(changes_for_venue);
+                    Ok(rows)
+                } else if end == start + width && matches!(step, 60 | 300) {
+                    Ok(vec![quotes::closed(&inst, step, start).await?])
+                } else {
+                    Source::Public
+                        .bars(
+                            &inst,
+                            if step.is_multiple_of(300) { 300 } else { 60 },
+                            step,
+                            start,
+                            end,
+                        )
+                        .await
                 }
-                used.extend(changes_for_venue.iter().cloned());
-                changes.extend(changes_for_venue);
-                Ok(rows)
-            } else if end == start + width && matches!(step, 60 | 300) {
-                Ok(vec![quotes::closed(&inst, step, start).await?])
-            } else {
-                Source::Public
-                    .bars(
-                        &inst,
-                        if step.is_multiple_of(300) { 300 } else { 60 },
-                        step,
-                        start,
-                        end,
-                    )
-                    .await
-            }
-        })
-        .await
-        .with_context(|| format!("读取 {} {symbol} 信号行情", venue.id()))?;
-        merge(group, &mut out, venue, rows, step, start, end)
-            .with_context(|| format!("校验 {} {symbol} 信号行情", venue.id()))?;
+            });
+            let rows = candidate(optional, read)
+                .await
+                .and_then(|rows| {
+                    quotes::continuous(&rows, step, start, end)?;
+                    Ok(rows)
+                })
+                .with_context(|| format!("读取 {} {symbol} 信号行情", venue.id()));
+            let rows = match rows {
+                Ok(rows) => rows,
+                Err(e) if unavailable(&e) => {
+                    down.insert(venue);
+                    if group.choose_bars(&down).is_none() {
+                        return Err(e);
+                    }
+                    eprintln!(
+                        "market_priority channel=bars symbol={symbol} unavailable={} from={start} until={end}",
+                        venue.id()
+                    );
+                    failed = true;
+                    break;
+                }
+                Err(e) => return Err(e),
+            };
+            merge(&chosen, &mut out, venue, rows, step, start, end)
+                .with_context(|| format!("校验 {} {symbol} 信号行情", venue.id()))?;
+        }
+        if failed {
+            continue;
+        }
+        finish(&chosen, &mut out, step)?;
+        if let Some((_, changes)) = research.as_mut() {
+            changes.extend(used);
+        }
+        return Ok(out);
     }
-    finish(group, &mut out, step)?;
-    Ok(out)
 }
 
 pub(super) async fn next(
@@ -231,8 +369,27 @@ mod tests {
     use super::*;
     use Venue::*;
     #[test]
+    fn shared_history_bounds_use_earliest_alternative_and_latest_required_member() -> Result<()> {
+        let mut g = Resolved {
+            price: [Gate, Okx].into(),
+            volume: [Binance, Bitget].into(),
+            ..Default::default()
+        };
+        g.priority.price = vec![Okx, Gate];
+        let mut since = BTreeMap::from([(Gate, 100), (Okx, 500), (Binance, 250), (Bitget, 200)]);
+        assert_eq!(lower_bound(&g, &since, 0)?, 250);
+        assert_eq!(lower_bound(&g, &since, 300)?, 300);
+        since.remove(&Gate);
+        assert_eq!(lower_bound(&g, &since, 0)?, 500);
+        since.remove(&Binance);
+        assert!(lower_bound(&g, &since, 0).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn overlapping_gaps_advance_priority_only_while_a_donor_is_busy() -> Result<()> {
         let group = Resolved {
+            priority: Default::default(),
             price: [Gate, Okx].into(),
             volume: [Binance].into(),
             open_interest: [Bitget].into(),
@@ -292,6 +449,7 @@ mod tests {
     #[test]
     fn independent_fields_never_copy_execution_metadata() -> Result<()> {
         let group = Resolved {
+            priority: Default::default(),
             price: [Okx, Binance].into(),
             volume: [Gate, Okx].into(),
             open_interest: [Bitget].into(),
@@ -315,6 +473,7 @@ mod tests {
     #[test]
     fn missing_delayed_or_unselected_legs_fail_closed() {
         let group = Resolved {
+            priority: Default::default(),
             price: [Gate].into(),
             volume: [Okx].into(),
             open_interest: [Binance].into(),

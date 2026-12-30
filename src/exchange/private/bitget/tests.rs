@@ -167,3 +167,35 @@ async fn isolated_updates_are_guarded_per_side_and_bad_readback_blocks_start() -
     t.verify(&fresh)?;
     Ok(())
 }
+
+#[tokio::test]
+async fn setting_reads_retry_transient_errors_but_never_repeat_writes_or_rejections() -> Result<()>
+{
+    use crate::exchange::private::ReadUnavailable;
+    let t = target(MarginMode::Crossed);
+    for outage in [true, false] {
+        let reads = Cell::new(0);
+        let writes = Cell::new(0);
+        let read = || {
+            let n = reads.get();
+            reads.set(n + 1);
+            ready(match (outage, n) {
+                (true, 0 | 2) => Err(ReadUnavailable(0).into()),
+                (true, 1) | (false, 0) => Ok(settings("isolated", json!(["10", "12"]))),
+                (true, 3) => Ok(settings("crossed", json!("150"))),
+                (false, 1) => Err(anyhow::anyhow!("permission denied")),
+                _ => panic!("unexpected retry"),
+            })
+        };
+        let result = t
+            .apply(read, |_| {
+                writes.set(writes.get() + 1);
+                ready(Ok(()))
+            })
+            .await;
+        assert_eq!(result.is_ok(), outage);
+        assert_eq!(writes.get(), 1);
+        assert_eq!(reads.get(), if outage { 4 } else { 2 });
+    }
+    Ok(())
+}

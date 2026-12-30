@@ -73,7 +73,12 @@ fn estimate(w: Window, now: i64) -> Result<Value> {
     let period = i64::from(plan.strategy.period_secs);
     ensure!(plan.strategy.symbol == w.symbol, "策略与预览合约不一致");
     let unsupported = || json!({"status":"unavailable","rows":[]});
-    if period % width != 0 {
+    // Browser candles carry a single chart's OHLCV and no contract OI.
+    // They cannot be used as a substitute for the selected exchange inputs.
+    if period % width != 0
+        || profile::data_sources(&w.profile)?.is_some_and(|s| s.custom_bars())
+        || plan.library.uses_open_interest()
+    {
         return Ok(unsupported());
     }
     let Ok(mut clock) = Sampler::new(&plan) else {
@@ -177,6 +182,19 @@ mod tests {
             bars: (0..count).map(sample).collect(),
             warmup: vec![],
         }
+    }
+    #[test]
+    fn single_chart_cannot_substitute_for_a_configured_signal_basket() -> Result<()> {
+        for mode in ["custom", "priority"] {
+            let mut w = input(33);
+            w.profile["data_sources"] = json!({
+                "price":{"mode":mode,"exchanges":["okx","gate"]}
+            });
+            let result = estimate(w, START + 33 * 300)?;
+            assert_eq!(result["status"], "unavailable");
+            assert_eq!(result["rows"], json!([]));
+        }
+        Ok(())
     }
     #[test]
     fn raw_markers_are_causal_and_cannot_be_confused_with_a_fill() -> Result<()> {

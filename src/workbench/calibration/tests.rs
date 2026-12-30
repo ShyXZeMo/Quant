@@ -161,6 +161,58 @@ fn generates_decisions_from_indicators_and_reuses_them_for_new_costs() {
 }
 
 #[test]
+fn derived_signals_use_independent_prices_and_oi_but_settle_on_the_account_tape()
+-> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    seed_market(root, "gate", 10);
+    let original = fs::read(root.join("bars.bin"))?;
+    let mut index: Value = serde_json::from_slice(&fs::read(root.join("market.json"))?)?;
+    let fast =
+        bytes((1..=(END - T) / 10).flat_map(|i| [(T + i * 10) as f64, 115., 115., 115., 115., 9.]));
+    let interest =
+        bytes((-380..=36).flat_map(|i| [(T + i * 300) as f64, 1000., (T + i * 300) as f64]));
+    for (name, data) in [("signal_bars.bin", fast), ("interest_300.bin", interest)] {
+        index["files"][name] = json!(dataset::hash(&data));
+        fs::write(root.join(name), data)?;
+    }
+    fs::write(root.join("market.json"), serde_json::to_vec(&index)?)?;
+    let mut draft = profile();
+    draft["projection"]["context"]["interval"] = json!(10);
+    draft["rules"]["timing"] = json!("intrabar");
+    draft["rules"]["indicator_library"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"oi_qty","name":"持仓量","expression":"OI_AT(0)","pane":"separate"}));
+    draft["rules"]["groups"]["long"]["rows"][0]["formula"] =
+        json!("cur.px > 110 && prev.oi_qty > 900");
+    let report = root.join("result");
+    let result = offline(&draft, root, &report, None, None)?;
+    verify(&report)?;
+    assert!(result.signals > 0 && result.fills > 1);
+    let mut total = 0;
+    for line in fs::read_to_string(report.join("execution.jsonl"))?.lines() {
+        let row: Value = serde_json::from_str(line)?;
+        for leg in row["trade"]["legs"].as_array().unwrap() {
+            let units = leg["change"].as_i64().unwrap().unsigned_abs() as f64 * 0.01;
+            let price = leg["value"].as_f64().unwrap() / units;
+            assert!(
+                (98.0..102.0).contains(&price),
+                "execution leaked signal price {price} {leg}"
+            );
+            total += 1;
+        }
+    }
+    assert_eq!(total, result.fills);
+    assert_eq!(fs::read(root.join("bars.bin"))?, original);
+    let c = compile(&draft)?;
+    let snapshot = Bundle::open(root, &c)?;
+    fs::write(root.join("signal_bars.bin"), [0; 48])?;
+    assert!(snapshot.read(&c).is_err());
+    Ok(())
+}
+
+#[test]
 fn workspace_allowlist_and_content_hash_are_both_required() {
     let d = tempfile::tempdir().unwrap();
     let dir = d.path();

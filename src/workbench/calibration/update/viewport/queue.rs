@@ -1,7 +1,7 @@
 //! Persist only bounded, validated viewport requests. A restart retries the
 //! last incomplete chunk. A newer request for the same window extends it.
 use super::{
-    Access, Catalog, Job, Lane, Path, Result, Source, Store, archive, decode, ensure, home, replay,
+    Access, Catalog, Job, Lane, Path, Result, Store, chart_source, decode, ensure, home, replay,
 };
 use crate::{domain::valid_id, exchange::venue::Venue, storage::write_json};
 use std::{fs, path::PathBuf, time::Duration};
@@ -11,8 +11,8 @@ use uuid::Uuid;
 static WAKE: Notify = Notify::const_new();
 const MAX: usize = 32;
 const FILE: &str = "windows.json";
-fn directory(root: &Path) -> PathBuf {
-    root.join("cache/chart-v1")
+pub(super) fn directory(root: &Path) -> PathBuf {
+    root.join("cache/chart-v2")
 }
 fn pending(folder: &Path) -> Result<Vec<Job>> {
     let path = folder.join(FILE);
@@ -33,7 +33,7 @@ fn pending(folder: &Path) -> Result<Vec<Job>> {
     );
     Ok(jobs)
 }
-fn save(path: &Path, data: &impl serde::Serialize) -> Result<()> {
+pub(super) fn save(path: &Path, data: &impl serde::Serialize) -> Result<()> {
     let tmp = path.with_extension(format!("{}.tmp", Uuid::new_v4()));
     let result = write_json(&tmp, data).and_then(|_| Ok(fs::rename(&tmp, path)?));
     if result.is_err() {
@@ -101,14 +101,12 @@ async fn process(db: &Store, workspace: String, background: bool) -> Result<bool
         role: "editor".into(),
     };
     let catalog = Catalog::load(db, &access, None).await?;
-    let signals = crate::workbench::calibrated::root(db, &access.workspace);
     let source = catalog
         .find(&job.id)
-        .and_then(|p| Source::local(&root, &signals, p).ok());
+        .and_then(|p| chart_source(&root, p, &job.venue).ok());
     let folder = job.folder(&root);
     let stale = folder.join("retry.json");
     let done = if let Some(src) = source
-        && archive::key(&src.program, &src.bundle)? == job.key
         && Job::plan(&src, &job.venue, job.start, job.end, now)?
             .iter()
             .any(|p| p == &job)
@@ -134,7 +132,7 @@ async fn process(db: &Store, workspace: String, background: bool) -> Result<bool
                         // Preserve Retry-After across restarts and avoid doing
                         // unrelated work just to hit the same paused endpoint.
                         limit.remaining().clamp(1, 604800) as i64
-                    } else if job.lane == Lane::Tail && now - job.end < 120 {
+                    } else if job.lane == Lane::Market && now - job.end < 120 {
                         5
                     } else {
                         120
@@ -184,7 +182,7 @@ async fn lane(db: &Store, background: bool) {
     }
 }
 pub(in super::super) async fn worker(db: &Store) {
-    tokio::join!(lane(db, false), lane(db, true));
+    tokio::join!(Box::pin(lane(db, false)), Box::pin(lane(db, true)));
 }
 
 #[cfg(test)]
@@ -198,7 +196,7 @@ mod tests {
             id: "ABC".into(),
             key: "0".repeat(64),
             venue: "gate".into(),
-            lane: Lane::Tail,
+            lane: Lane::Market,
             start: 300,
             end: 600,
         };

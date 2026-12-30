@@ -1,8 +1,8 @@
 //! Loss-sensitive direct execution. The public signal feed, candle builder,
 //! evaluator and broker share ordering, but have separate watermarks.
 use super::{
-    Access, Account, Guards, Job, Order, PositionMode, Research, Result, Runner, Session, Source,
-    Store, Task, Trader, ensure, order_batch, verify_inventory,
+    Access, Account, Batch, Guards, Job, Order, PositionMode, Protection, Recovery, Research,
+    Result, Runner, Session, Source, Store, Task, Trader, ensure, recovery,
 };
 use crate::{
     config::JOB_FORMAT,
@@ -33,7 +33,10 @@ pub(in crate::workbench) async fn execute(
     if !task.current(db).await? {
         return Ok(());
     }
-    let mut warm = Warm::prepare(&run, report).await?;
+    let mut recovery = Recovery::new(db, task, &run.exchange);
+    let mut warm = recovery
+        .prepare("逐笔策略预热", || Warm::prepare(&run, report.clone()))
+        .await?;
     let trader = Trader::open(
         db,
         &task.workspace,
@@ -71,16 +74,20 @@ pub(in crate::workbench) async fn execute(
     if !task.preparing(db, "aligning").await? {
         return Ok(());
     }
+    while recovery
+        .preparing("启动采样对齐", Box::pin(warm.align()))
+        .await?
+        .is_none()
     {
-        let mut future = std::pin::pin!(warm.align());
-        loop {
-            tokio::select! {
-                result=&mut future=>break result?,
-                _=sleep(Duration::from_millis(400))=>if !task.current(db).await? {return Ok(());}
-            }
-        }
+        warm.markets = recovery
+            .prepare("逐笔重订阅", || {
+                Markets::new(&warm.job.instrument, &warm.signal, warm.step)
+            })
+            .await?;
     }
+    recovery.resume(None, now()).await?;
     let mut desk = warm.arm(trader, runner, mode).await?;
+    desk.recovery = recovery;
     if let Some(runner) = &desk.runner {
         if !task.current(db).await? {
             return Ok(());
@@ -124,7 +131,10 @@ pub(in crate::workbench) async fn execute(
             }
             checked = Instant::now();
         }
-        if desk.next().await? && !task.feed(db, Some("streaming")).await? {
+        if desk.next().await?
+            && !desk.recovery.active()
+            && !task.feed(db, Some("streaming")).await?
+        {
             return Ok(());
         }
     }
@@ -224,7 +234,7 @@ impl Warm {
             ),
             crate::workbench::interest::next(&self.job, &self.signal, from, start, None)
         )?;
-        crate::workbench::replay::check_range(&bars, native, from, start)?;
+        quotes::continuous(&bars, native, from, start)?;
         self.job.data.bars.extend(bars);
         self.job.data.cross.extend(linked);
         self.job.data.open_interest.extend(interest);
@@ -235,7 +245,7 @@ impl Warm {
         self,
         trader: Trader,
         runner: Option<Runner<'_>>,
-        mode: PositionMode,
+        _mode: PositionMode,
     ) -> Result<Desk<'_>> {
         let mut session = Session::ordered(trader, self.job, self.step).await?;
         if runner.is_none() {
@@ -245,7 +255,7 @@ impl Warm {
             session,
             runner,
             guards: Guards::default(),
-            mode,
+            recovery: Recovery::default(),
             markets: self.markets,
             signal: self.signal,
             runtime: self.runtime,
@@ -260,7 +270,7 @@ struct Desk<'a> {
     session: Session,
     runner: Option<Runner<'a>>,
     guards: Guards,
-    mode: PositionMode,
+    recovery: Recovery,
     markets: Markets,
     signal: Instrument,
     runtime: Runtime,
@@ -269,44 +279,20 @@ struct Desk<'a> {
     checked: Instant,
 }
 impl Desk<'_> {
-    async fn verify(&mut self) -> Result<()> {
+    async fn submit(&mut self, orders: Vec<Order>, bar: Bar, ms: i64) -> Result<()> {
         if let Some(r) = &self.runner {
-            let snapshot = r.snapshot().await?;
-            verify_inventory(&self.session, &self.receipts, &snapshot)?;
-            self.guards
-                .check_exposure(self.session.exposure_after(&self.receipts)?)?;
-            if self.guards.0.iter().any(Option::is_some) {
-                self.guards
-                    .verify(
-                        &r.api,
-                        &self.session.job().instrument,
-                        self.mode,
-                        &r.peers().await?.symbols,
-                    )
-                    .await?;
-            }
-            self.checked = Instant::now();
-        }
-        Ok(())
-    }
-    async fn submit(&mut self, mut orders: Vec<Order>, bar: Bar, ms: i64) -> Result<()> {
-        if self.runner.is_none() || orders.is_empty() {
-            return Ok(());
-        }
-        self.verify().await?;
-        let r = self.runner.as_ref().unwrap();
-        if !r.task.current(r.db).await? {
-            return Ok(());
-        }
-        ensure!(now() - ms < 5000, "行情已过期，停止提交委托");
-        order_batch(self.mode, &mut orders)?;
-        for order in &orders {
-            r.submit(
-                &self.session,
-                order,
-                bar.close,
+            let batch = Batch {
+                orders,
+                price: bar.close,
+                observed: ms,
+                ttl: recovery::ENTRY_MS,
+            };
+            r.place(
+                &mut self.session,
                 &mut self.guards,
                 &mut self.receipts,
+                &mut self.recovery,
+                batch,
             )
             .await?;
         }
@@ -316,11 +302,14 @@ impl Desk<'_> {
         let start = self.session.last();
         let step = i64::from(self.session.job().data.interval_secs);
         let end = start + step;
-        self.markets.read().await?;
-        ensure!(
-            now() < (end + step.max(15)) * 1000,
-            "实时成交已过期，停止推进"
-        );
+        let check = self
+            .runner
+            .as_ref()
+            .map(|r| Protection::ordinary(r, &self.session, &self.guards, &self.receipts))
+            .transpose()?;
+        self.markets
+            .poll(&mut self.recovery, check.as_ref(), end)
+            .await?;
         let Some((p, signal)) = self.markets.next() else {
             return Ok(false);
         };
@@ -341,6 +330,9 @@ impl Desk<'_> {
         if let Some(s) = &mut self.markets.signal {
             s.raw.marks_through(p.ms)?;
         }
+        self.markets
+            .observed(&mut self.recovery, check.as_ref(), p.ms)
+            .await?;
         let shared = self.markets.signal.is_none();
         let tape = if signal {
             self.markets.signal.as_mut().unwrap()
@@ -370,37 +362,67 @@ impl Desk<'_> {
         } else {
             vec![]
         };
+        self.session
+            .risk_only(self.recovery.blocked(p.ms, recovery::ENTRY_MS));
         let orders = self.session.print(bar, sample, p.ms, fills).await?;
         self.submit(orders, bar, p.ms).await?;
         Ok(false)
     }
     async fn close(&mut self, start: i64, end: i64) -> Result<()> {
         self.markets.execution.raw.marks_through(end * 1000 - 1)?;
-        let mut bar = self.markets.execution.finish(end, end - start)?.bar;
-        let signal = if let Some(s) = &mut self.markets.signal {
+        if let Some(s) = &mut self.markets.signal {
             s.raw.marks_through(end * 1000 - 1)?;
-            s.finish(end, end - start)?.bar
-        } else {
-            bar
-        };
+        }
+        let check = self
+            .runner
+            .as_ref()
+            .map(|r| Protection::ordinary(r, &self.session, &self.guards, &self.receipts))
+            .transpose()?;
+        self.markets
+            .observed(&mut self.recovery, check.as_ref(), end * 1000 - 1)
+            .await?;
+        let (execution, observed, _) = self
+            .markets
+            .close_windows(&mut self.recovery, check.as_ref(), end, end - start)
+            .await?;
+        let mut bar = execution.bar;
+        let signal = observed.bar;
         let job = self.session.job();
-        let (linked, interest) = tokio::try_join!(
-            cross::collect(&Source::Public, &self.signal, &job.strategy, start, end),
-            crate::workbench::interest::next(job, &self.signal, start, end, None)
-        )?;
-        self.session.append_interest(interest)?;
-        self.session.set_cross(linked);
+        let (linked, interest) = self
+            .recovery
+            .read("信号和持仓量", end * 1000, check.as_ref(), || async {
+                tokio::try_join!(
+                    cross::collect(&Source::Public, &self.signal, &job.strategy, start, end),
+                    crate::workbench::interest::next(job, &self.signal, start, end, None)
+                )
+            })
+            .await?;
         if self.runner.is_some()
             && (!self.receipts.is_empty() || self.checked.elapsed() >= Duration::from_secs(10))
         {
-            self.verify().await?;
+            self.recovery
+                .audit(check.as_ref(), end * 1000, !self.recovery.active())
+                .await?;
+            self.checked = Instant::now();
         }
+        self.session.append_interest(interest)?;
+        self.session.set_cross(linked);
+        self.session
+            .risk_only(self.recovery.blocked(end * 1000, recovery::ENTRY_MS));
         bar.visible_at = Some(end.max(now() / 1000));
         let orders = self
             .session
             .advance_on(bar, signal, std::mem::take(&mut self.receipts))
             .await?;
-        self.submit(orders, bar, end * 1000).await
+        self.submit(orders, bar, end * 1000).await?;
+        let check = self
+            .runner
+            .as_ref()
+            .map(|r| Protection::ordinary(r, &self.session, &self.guards, &self.receipts))
+            .transpose()?;
+        self.markets
+            .caught_up(&mut self.recovery, check.as_ref(), end, end - start)
+            .await
     }
 }
 

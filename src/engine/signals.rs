@@ -14,6 +14,11 @@ pub(crate) struct Confirmation {
 }
 
 impl Confirmation {
+    pub(super) fn discard_pending(&mut self) {
+        self.last = None;
+        self.streak = 0;
+        // Keep the once-per-period trigger history across reconnects.
+    }
     pub fn decide(
         &mut self,
         plan: &Plan,

@@ -4,6 +4,17 @@ use super::{Feed, Venue, number, trades::Print};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
+/// Missing coverage is distinct from a conflicting, invalid or reordered
+/// print. Only publication gaps can be retried on the same endpoints.
+#[derive(Debug)]
+pub(crate) struct MissingPrint(&'static str);
+impl std::fmt::Display for MissingPrint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for MissingPrint {}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Mark {
     pub ms: i64,
@@ -312,6 +323,117 @@ impl Feed {
         Ok((1..=7000).contains(&offset).then_some(offset))
     }
 
+    /// Follow a dense gap through bounded REST pages. Each new page must
+    /// repeat the previous public edge verbatim. Offset / id arithmetic
+    /// selects pages only and is never proof of continuity.
+    pub(crate) async fn recover_pages<F: Future<Output = Result<Vec<u8>>>>(
+        &self,
+        anchor: Print,
+        required: Print,
+        mut request: impl FnMut(String) -> F,
+    ) -> Result<Vec<Print>> {
+        use tokio::time::{Duration, timeout};
+        let symbol = self.wire_symbol()?;
+        let forward = self.venue == Venue::Binance;
+        let (mut edge, target) = if forward {
+            (anchor, required)
+        } else {
+            (required, anchor)
+        };
+        let mut out = vec![];
+        let mut offset = 0;
+        for _ in 0..64 {
+            let upper = edge.id.checked_add(1).context("成交编号溢出")?;
+            let url = match self.venue {
+                Venue::Binance => self.recovery_url(edge, Some(required), true)?,
+                Venue::Gate => format!(
+                    "{}&offset={offset}",
+                    self.recovery_url(anchor, Some(required), true)?
+                ),
+                Venue::Okx => format!(
+                    "https://openapi.okx.com/api/v5/market/history-trades?instId={symbol}&after={upper}&limit=100"
+                ),
+                Venue::Bitget => format!(
+                    "https://api.bitget.com/api/v2/mix/market/fills-history?productType=USDT-FUTURES&symbol={symbol}&idLessThan={upper}&limit=1000"
+                ),
+            };
+            let bytes = timeout(Duration::from_secs(4), request(url)).await??;
+            let value: Value = serde_json::from_slice(&bytes)?;
+            let rows = trade_rows(self.venue, &value)?;
+            let mut seen = false;
+            let mut last = None;
+            let mut consumed = 0;
+            for (index, row) in rows.iter().enumerate() {
+                let seq = trade_id(self.venue, row)?;
+                if let Some(prev) = last {
+                    ensure!(
+                        if forward { seq > prev } else { seq < prev },
+                        "分页成交编号重复或倒序"
+                    );
+                }
+                last = Some(seq);
+                if !seen && seq != edge.id {
+                    continue;
+                }
+                let Some(p) = trade(self.venue, &symbol, self.contract, seq, row)? else {
+                    ensure!(seq != target.id && seq != edge.id, "补读端点为内部成交");
+                    continue;
+                };
+                if !seen {
+                    ensure!(p == edge, "分页补读重叠记录发生变化");
+                    seen = true;
+                    continue;
+                }
+                ensure!(
+                    if forward {
+                        p.ms >= edge.ms
+                    } else {
+                        p.ms <= edge.ms
+                    },
+                    "分页补读时间倒退"
+                );
+                if seq == target.id {
+                    ensure!(p == target, "补读与实时成交不一致");
+                    if forward {
+                        out.push(p);
+                    } else {
+                        out.reverse();
+                        out.push(required);
+                    }
+                    return Ok(out);
+                }
+                ensure!(
+                    if forward {
+                        seq < target.id
+                    } else {
+                        seq > target.id
+                    },
+                    "分页补读成交缺失"
+                );
+                out.push(p);
+                edge = p;
+                consumed = index;
+            }
+            if !seen
+                && self.venue == Venue::Gate
+                && out.is_empty()
+                && rows.len() == 1000
+                && last.is_some_and(|id| id > required.id)
+            {
+                // The request is bounded to full seconds. A very active
+                // second can have more than one page AFTER the right edge.
+                // Discard these newer trades and seek the exact edge.
+                offset += rows.len() - 1;
+                continue;
+            }
+            if !seen || consumed == 0 {
+                return Err(MissingPrint("成交分页未覆盖重叠端点").into());
+            }
+            offset += consumed;
+        }
+        anyhow::bail!("逐笔中断超出可核实的分页范围")
+    }
+
     pub(crate) fn recover(
         &self,
         bytes: &[u8],
@@ -361,8 +483,12 @@ impl Feed {
                 }
             }
         }
-        ensure!(last.is_some(), "公开成交未覆盖最后一次逐笔记录");
-        ensure!(matched, "最新成交仍未发布，无法核实中间成交");
+        if last.is_none() {
+            return Err(MissingPrint("公开成交未覆盖最后一次逐笔记录").into());
+        }
+        if !matched {
+            return Err(MissingPrint("最新成交仍未发布，无法核实中间成交").into());
+        }
         Ok(out)
     }
 }
@@ -471,6 +597,78 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn dense_recovery_checks_each_public_page_edge_and_excludes_future_records() -> Result<()>
+    {
+        for venue in ["binance", "okx", "bitget", "gate"] {
+            let f = feed(venue);
+            let p = |id| Print {
+                id,
+                ms: MS,
+                price: 1500.,
+                volume: if matches!(venue, "okx" | "gate") {
+                    0.02
+                } else {
+                    2.
+                },
+            };
+            let encode = |ids: &[u64]| {
+                let rows=ids.iter().map(|id|match venue{
+                    "gate"=>json!({"id":id,"price":"1500","contract":"ETH_USDT","create_time_ms":MS,"size":"2"}),
+                    "bitget"=>json!({"price":"1500","symbol":"ETHUSDT","ts":MS,"tradeId":id,"size":"2"}),
+                    "okx"=>json!({"px":"1500","instId":"ETH-USDT-SWAP","ts":MS,"tradeId":id,"sz":"2"}),
+                    _=>json!({"p":"1500","T":MS,"a":id,"q":"2"})
+                }).collect::<Vec<_>>();
+                match venue {
+                    "bitget" => json!({"code":"00000","data":rows}),
+                    "okx" => json!({"code":"0","data":rows}),
+                    _ => json!(rows),
+                }
+            };
+            let (first, second) = if venue == "binance" {
+                (encode(&[10, 13, 15]), encode(&[15, 22, 26, 30]))
+            } else {
+                (encode(&[30, 26, 22, 15]), encode(&[15, 13, 10, 8]))
+            };
+            let mut calls = vec![];
+            let pages = [first.clone(), second.clone()];
+            let rows = f
+                .recover_pages(p(10), p(26), |url| {
+                    let data = pages[calls.len()].to_string().into_bytes();
+                    calls.push(url);
+                    std::future::ready(Ok(data))
+                })
+                .await?;
+            assert_eq!(rows, [p(13), p(15), p(22), p(26)]);
+            let key = match venue {
+                "gate" => "offset=3",
+                "okx" => "after=16",
+                "bitget" => "idLessThan=16",
+                _ => "fromId=15",
+            };
+            assert!(calls[1].contains(key));
+            let mut changed = second;
+            let row = if matches!(venue, "okx" | "bitget") {
+                &mut changed["data"][0]
+            } else {
+                &mut changed[0]
+            };
+            row[match venue {
+                "okx" => "px",
+                "binance" => "p",
+                _ => "price",
+            }] = json!("1501");
+            let mut iter = [first, changed].into_iter();
+            let err = f
+                .recover_pages(p(10), p(26), |_| {
+                    std::future::ready(Ok(iter.next().unwrap().to_string().into_bytes()))
+                })
+                .await
+                .unwrap_err();
+            assert!(err.to_string().contains("重叠记录发生变化") && !err.is::<MissingPrint>());
+        }
+        Ok(())
+    }
     #[test]
     fn reconnect_verifies_timestamps_and_units_even_with_sparse_transaction_ids() -> Result<()> {
         for venue in ["okx", "binance", "bitget"] {

@@ -1,56 +1,78 @@
-//! The confirmed archive and the live cursor are inputs only. Output is
-//! confined to the chart directory apart from reusable public model fits.
-use super::super::{Signals, Stamp, State, directions::History, feed, persist, repair};
+//! Recompute chart directions from verified observations using the same
+//! strategy compiler as public history. No live or order state is imported.
+use super::super::{
+    Signals, State,
+    directions::{History, Observer},
+    feed, persist, repair,
+};
 use super::{
-    Access, DAY, Head, Job, Lane, Path, Replayed, Result, Source, Store, archive, decode, ensure,
-    home,
+    Access, Computed, DAY, Head, Job, Lane, Path, Replayed, Result, Source, Store, ensure,
+    fingerprint, queue,
 };
 use crate::{
-    jobs::Preparation,
-    learning::{PriceModel, price::Ensemble, runner::Cursor},
-    workbench::calibration::history_model,
+    learning::{
+        PriceModel,
+        runner::{Cursor, Sink},
+    },
+    workbench::calibration::{history_model, stream},
     workbench::{contracts, history::cache::Cache},
 };
 use anyhow::Context;
 
-async fn price(src: &Source, cache: &Cache, job: &Job, dir: &Path) -> Result<Ensemble> {
-    // Older chart checkpoints have a private fit. Continue them with the
-    // same weights, but never import from their directory into a report.
-    let path = dir.join("earlier.json");
-    if path.try_exists()? {
-        return history_model::read(&path, job.start);
+// Only original, matching OHLCV can be read locally. Every confirmation is
+// computed again with the current plan and cache identity. No signals.json,
+// live checkpoint, calibration ledger or backtest artifact is read or written.
+pub(super) fn calculate(src: &Source, job: &Job, dir: &Path) -> Result<bool> {
+    ensure!(
+        job.lane == Lane::Tape
+            && super::local_prices(src, &job.venue)?
+            && job.key == super::chart_key(src, &job.venue)?
+            && (job.start, job.end) == (src.bundle.index.start, src.bundle.index.until),
+        "图表行情和策略来源不匹配"
+    );
+    if Computed::read(dir, job)?.is_some() {
+        return Ok(true);
     }
-    history_model::get(
-        &src.cache,
-        cache,
-        &src.bundle.index,
-        &job.venue,
-        job.start,
-        None,
-    )
-    .await
+    let c = &src.program;
+    let market = src.bundle.read(c)?;
+    let m = &c.profile.execution_modules.context;
+    let pipeline = c
+        .recipe
+        .compile(&c.plan, m.lot_size, m.tick_size, i64::from(m.interval))?;
+    let mut cursor = Cursor::new(&pipeline)?;
+    let mut history = History::new(job.start);
+    let mut recent = Signals::default();
+    let mut out = Observer {
+        history: Some(&mut history),
+        recent: &mut recent,
+    };
+    stream::scan(
+        &src.bundle,
+        &pipeline,
+        &market.sources(),
+        &mut cursor,
+        &mut out,
+        &mut |_| Ok(()),
+    )?;
+    for active in cursor.references() {
+        out.changed(active)?;
+    }
+    ensure!(cursor.last == job.end, "图表计算未覆盖完整行情");
+    history.checked(job.start, job.end)?;
+    let data = Computed {
+        key: job.key.clone(),
+        digest: fingerprint(&(&job.key, &history))?,
+        history,
+    };
+    queue::save(&dir.join("computed.json"), &data)?;
+    Ok(true)
 }
 
 fn resume(src: &Source, job: &Job, dir: &Path, prev: Option<&Head>) -> Result<(State, bool)> {
-    if job.lane == Lane::Tail {
-        let main = src.cache.join(&job.key);
-        let stamp: Stamp = decode(&home::read(&main.join("status.json"), 65536)?)?;
-        ensure!(
-            stamp.source.start == src.bundle.index.start
-                && stamp.source.until == job.start
-                && stamp.source.inputs == src.program.profile.execution_modules.calibrated.inputs,
-            "预览版本与策略不一致"
-        );
-        let live = Head::read(&main, &job.key)?;
-        if prev.is_none_or(|old| live.as_ref().is_some_and(|h| h.at > old.at)) {
-            let mut state = State::load(&main, &stamp, live.as_ref())?;
-            state.history = History::new(state.cursor.last);
-            state.gaps.clear();
-            return Ok((state, false));
-        }
-    }
     if let Some(head) = prev {
-        return Ok((State::restore(dir, head, job.start)?, false));
+        let mut state = State::restore(dir, head, job.start)?;
+        state.history = Some(head.history.clone().context("图表计算未保存覆盖范围")?);
+        return Ok((state, false));
     }
     let m = &src.program.profile.execution_modules.context;
     let pipeline = src.program.recipe.compile(
@@ -65,7 +87,7 @@ fn resume(src: &Source, job: &Job, dir: &Path, prev: Option<&Head>) -> Result<(S
         State {
             cursor,
             market: Default::default(),
-            history: History::new(job.start),
+            history: Some(History::new(job.start)),
             recent: Signals::default(),
             gaps: vec![],
         },
@@ -74,6 +96,7 @@ fn resume(src: &Source, job: &Job, dir: &Path, prev: Option<&Head>) -> Result<(S
 }
 
 async fn bind_market(src: &mut Source, job: &Job) -> Result<()> {
+    let step = super::resolution(src, &job.venue);
     let data = &mut src.bundle.index;
     if data.venue != job.venue {
         let inst = contracts::instrument(job.venue.parse()?, &data.symbol).await?;
@@ -88,7 +111,7 @@ async fn bind_market(src: &mut Source, job: &Job) -> Result<()> {
         m.tick_size = inst.tick_size;
         m.lot_size = inst.units();
     }
-    data.interval = super::chart_step(&job.venue, data.interval);
+    data.interval = step;
     Ok(())
 }
 
@@ -100,20 +123,10 @@ pub(super) async fn step(
     dir: &Path,
     now: i64,
 ) -> Result<bool> {
-    if job.lane == Lane::Base {
-        // Only saved configurations are eligible. Never publish a draft,
-        // substitute another dataset or construct a backtest/task.
-        return tokio::task::spawn_blocking(move || {
-            archive::build(
-                &src.bundle,
-                &mut src.program,
-                &src.cache,
-                &src.signals,
-                &Preparation::default(),
-            )?;
-            Ok(true)
-        })
-        .await?;
+    if job.lane == Lane::Tape {
+        let dir = dir.to_owned();
+        let job = job.clone();
+        return tokio::task::spawn_blocking(move || calculate(&src, &job, &dir)).await?;
     }
     let old = Head::read(dir, &job.key)?;
     if old.as_ref().is_some_and(|h| h.at >= job.end) {
@@ -131,13 +144,22 @@ pub(super) async fn step(
     if start >= job.end {
         return Ok(true);
     }
-    let cache = Cache::open(db, a).await?;
+    let cache = Cache::open(db, a)
+        .await?
+        .with_backfill(src.program.backfill.clone());
     let earlier = job.lane == Lane::Earlier;
     if earlier && matches!(src.program.recipe.price, Some(PriceModel::Ensemble { .. })) {
-        state
-            .market
-            .ensembles
-            .push(price(&src, &cache, job, dir).await?);
+        state.market.ensembles.push(
+            history_model::get(
+                &src.cache,
+                &cache,
+                &src.bundle.index,
+                &job.venue,
+                job.start,
+                None,
+            )
+            .await?,
+        );
     }
     let width = src.bundle.index.interval;
     // The chart clock can consume a closed 10s interval before the next
@@ -191,6 +213,20 @@ pub(super) async fn step(
                 }],
             )
         };
+    if let Some(group) = &src.program.inputs
+        && group.changes_bars(job.venue.parse()?)
+    {
+        let span = evidence.last().context("预览行情精度未记录")?;
+        state.market.signal_bars = Box::pin(crate::workbench::inputs::load(
+            group,
+            &src.bundle.index.symbol,
+            span.seconds,
+            batch.start,
+            span.end,
+            Some((&cache, &mut vec![])),
+        ))
+        .await?;
+    }
     let job = job.clone();
     let dir = dir.to_owned();
     tokio::task::spawn_blocking(move || -> Result<_> {
@@ -206,16 +242,20 @@ pub(super) async fn step(
                     .compile(&p.plan, m.lot_size, m.tick_size, i64::from(last.seconds))?;
             state
                 .cursor
-                .prime(&pipeline, &state.market.five, start, &mut state.recent)?;
+                .prime(&pipeline, &state.market.sources(), start, &mut state.recent)?;
         }
         ensure!(batch.start == start, "预览数据未覆盖起点");
         state.replay(&src.program, batch, &evidence)?;
+        // Only this slice can consume the verified bars. The cursor carries
+        // all indicator history needed across chunks.
+        state.market.signal_bars.clear();
         ensure!(
             state.cursor.last == last.end && last.end <= job.end,
             "预览补算越过收盘边界"
         );
+        let history = state.history.as_mut().context("缺少图表计算进度")?;
         for run in evidence {
-            state.history.covered(run);
+            history.covered(run);
         }
         let head = persist(&dir, &job.key, &state, old.as_ref())?;
         Ok(head.at >= job.end)

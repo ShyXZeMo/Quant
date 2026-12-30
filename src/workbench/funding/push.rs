@@ -41,18 +41,20 @@ fn shared(inst: &Instrument) -> watch::Receiver<Option<Pulse>> {
     map.insert(key.clone(), Arc::downgrade(&sender));
     let inst = inst.clone();
     tokio::spawn(async move {
-        let mut seconds = 2;
+        let mut failures = 0u32;
         loop {
             let start = Instant::now();
             tokio::select! {
                 _=sender.closed()=>{},
                 _=connection(&inst,&sender)=>{
-                    if start.elapsed()>Duration::from_secs(60){seconds=2}
+                    if start.elapsed()>Duration::from_secs(60){failures=0}
+                    let wait=crate::workbench::recovery::socket_delay(failures);
+                    failures=failures.saturating_add(1);
+                    eprintln!("market_socket venue={} symbol={} channel=funding attempt={failures} retry_ms={}",inst.exchange,inst.symbol,wait.as_millis());
                     tokio::select!{
                         _=sender.closed()=>{},
-                        _=tokio::time::sleep(Duration::from_secs(seconds))=>{},
+                        _=tokio::time::sleep(wait)=>{},
                     }
-                    seconds=(seconds*2).min(120);
                 }
             }
             // Recheck under the registration lock in case the last listener

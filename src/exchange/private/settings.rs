@@ -12,6 +12,8 @@ use serde_json::Value;
 pub(super) struct Level {
     pub margin: MarginMode,
     pub leverage: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leverage_max: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -24,6 +26,17 @@ pub(crate) struct Adjustment {
     pub(crate) leverage: u16,
     pub(crate) margin: MarginMode,
     current: Vec<Level>,
+}
+
+impl Adjustment {
+    /// Only fields entered in the confirmed contract review. This is not a
+    /// fresh exchange snapshot and does not prove a change succeeded.
+    pub(crate) fn review_summary(&self) -> Value {
+        serde_json::json!({
+            "mode_before":self.from, "mode_target":self.to, "levels_before":self.current,
+            "target_margin":self.margin, "target_leverage": self.leverage,
+        })
+    }
 }
 
 fn gate_level(row: &Value) -> Result<Level> {
@@ -57,7 +70,21 @@ fn gate_level(row: &Value) -> Result<Level> {
         leverage > 0. || leverage == 0. && margin == MarginMode::Crossed,
         "Gate 杠杆设置无效"
     );
-    Ok(Level { margin, leverage })
+    let leverage_max = row
+        .get("leverage_max")
+        .filter(|v| !v.is_null() && *v != "")
+        .map(amount)
+        .transpose()
+        .context("Gate 当前风险档位杠杆上限无效")?;
+    ensure!(
+        leverage_max.is_none_or(|max| max.is_finite() && max > 0.),
+        "Gate 当前风险档位杠杆上限无效"
+    );
+    Ok(Level {
+        margin,
+        leverage,
+        leverage_max,
+    })
 }
 
 fn decode(
@@ -104,6 +131,7 @@ fn decode(
             vec![Level {
                 margin: MarginMode::parse(&row["marginType"])?,
                 leverage,
+                leverage_max: None,
             }]
         }
         Venue::Bitget => super::bitget::levels(name, margin, mode, data)?,
@@ -125,7 +153,11 @@ fn decode(
                 )?;
                 let leverage = amount(&row["lever"])?;
                 ensure!(leverage > 0., "OKX 杠杆设置无效");
-                levels.push(Level { margin, leverage });
+                levels.push(Level {
+                    margin,
+                    leverage,
+                    leverage_max: None,
+                });
                 if !separate {
                     break;
                 }
@@ -134,6 +166,20 @@ fn decode(
         }
     };
     Ok(values)
+}
+
+fn check_tier(name: &str, target: u16, levels: &[Level]) -> Result<()> {
+    if let Some(maximum) = levels
+        .iter()
+        .filter_map(|l| l.leverage_max)
+        .reduce(f64::min)
+    {
+        ensure!(
+            f64::from(target) <= maximum,
+            "Gate {name} 当前风险档位的杠杆上限为 {maximum} 倍，目标 {target} 倍超出范围。请重新核对合约设置"
+        );
+    }
+    Ok(())
 }
 
 pub(super) fn verify(
@@ -153,6 +199,7 @@ pub(super) fn verify(
         !levels.is_empty(),
         "{venue} 未返回 {name} USDT 永续配置，请在网页启动时核对"
     );
+    check_tier(name, leverage, levels)?;
     for level in levels {
         if let Some(expected) = margin {
             ensure!(
@@ -233,6 +280,7 @@ impl Client {
         leverage: u16,
     ) -> Result<Option<Adjustment>> {
         let current = self.contract_levels(symbol, from).await?;
+        check_tier(symbol, leverage, &current)?;
         if from == to
             && !current.is_empty()
             && current.iter().all(|l| {

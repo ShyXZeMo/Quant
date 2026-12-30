@@ -190,16 +190,6 @@ pub(super) fn open(
     Ok((read_prices(dir, &index, &mut tick)?, rows))
 }
 
-/// Project admissions only. Reading the signal layer on a chart must not
-/// replay the price tape or expose later exits, features, or position sizes.
-pub(crate) fn admissions(dir: &Path, cfg: &Policy) -> Result<Vec<(f64, Entry)>> {
-    let index = manifest(dir, &cfg.calibrated.archive)?;
-    Ok(read_instructions(dir, cfg, &index)?
-        .into_iter()
-        .map(|r| (r.stop_at, r.entry))
-        .collect())
-}
-
 fn read_instructions(dir: &Path, cfg: &Policy, index: &Index) -> Result<Vec<Instruction>> {
     let s = &cfg.calibrated;
     let m = &cfg.context;

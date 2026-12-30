@@ -18,7 +18,7 @@ use std::{
 };
 
 pub(crate) struct History<'a> {
-    cache: &'a Cache,
+    pub(in crate::workbench::calibration) cache: &'a Cache,
     main: &'a Instrument,
     replacements: Mutex<Vec<Replacement>>,
 }

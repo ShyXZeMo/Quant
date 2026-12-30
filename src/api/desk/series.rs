@@ -118,8 +118,7 @@ impl Input {
         } else {
             end
         };
-        self.open_interest =
-            interest::collect(source, &inst, lib, &group.open_interest, from, end, None).await?;
+        self.open_interest = interest::collect(source, &inst, lib, &group, from, end, None).await?;
         if custom {
             let w = i64::from(step);
             ensure!(

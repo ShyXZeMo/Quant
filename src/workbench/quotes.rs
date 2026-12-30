@@ -256,13 +256,49 @@ impl std::fmt::Display for Unpublished {
 }
 impl std::error::Error for Unpublished {}
 
+/// Distinguish a sparse but valid exchange reply from corrupt data before
+/// allowing a live retry or switching a priority channel to its next venue.
+pub(super) fn continuous(rows: &[Bar], step: u32, start: i64, end: i64) -> Result<()> {
+    let width = i64::from(step);
+    ensure!(
+        step > 0
+            && start >= 0
+            && start <= end
+            && end <= 253402300799
+            && start % width == 0
+            && end % width == 0,
+        "公开行情边界无效"
+    );
+    let mut last = start;
+    let mut missing = None;
+    for &row in rows {
+        row.validate(step)?;
+        ensure!(row.ts > last && row.ts <= end, "行情时间错位、重复或倒序");
+        if row.ts != last + width {
+            missing.get_or_insert(last + width);
+        }
+        last = row.ts;
+    }
+    if last < end {
+        missing.get_or_insert(last + width);
+    }
+    if let Some(t) = missing {
+        return Err(Unpublished(format!(
+            "{step} 秒行情未完整收盘，缺少 {}",
+            super::replay::readable(t)
+        ))
+        .into());
+    }
+    Ok(())
+}
+
 fn from_minutes(rows: Vec<Bar>, start: i64, end: i64) -> Result<Option<Bar>> {
     // A missing minute is not a flat candle. Do not fold a partial set,
     // conflicting data or an additional later close.
-    if rows.len() < 5 {
-        return Ok(None);
+    match continuous(&rows, 60, start, end) {
+        Err(e) if e.is::<Unpublished>() => return Ok(None),
+        result => result?,
     }
-    super::replay::check_range(&rows, 60, start, end)?;
     let folded = super::tape::aggregate(rows, 60, 300, start, end);
     super::replay::check_range(&folded, 300, start, end)?;
     Ok(folded.first().copied())
@@ -625,6 +661,43 @@ mod tests {
             assert!(rows.iter().all(|r| {
                 ((stamp - radius) * 1000..(stamp + radius) * 1000).contains(&r[0].as_i64().unwrap())
             }));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn missing_close_can_retry_or_switch_but_corrupt_times_and_prices_cannot() -> Result<()> {
+        let start = 1_800_000_000;
+        let end = start + 300;
+        let mut rows: Vec<_> = crate::workbench::tape::sample("ETH_USDT", start, end, 60).collect();
+        continuous(&rows, 60, start, end)?;
+        rows.remove(1);
+        let gap = continuous(&rows, 60, start, end).unwrap_err();
+        assert!(super::super::recovery::transient(&gap) && super::super::inputs::unavailable(&gap));
+        for invalid in [
+            Bar {
+                ts: rows[0].ts,
+                ..rows[1]
+            },
+            Bar {
+                ts: rows[1].ts + 1,
+                ..rows[1]
+            },
+            Bar {
+                close: f64::NAN,
+                ..rows[1]
+            },
+            Bar {
+                ts: end + 60,
+                ..rows[1]
+            },
+        ] {
+            rows[1] = invalid;
+            let err = continuous(&rows, 60, start, end).unwrap_err();
+            assert!(
+                !super::super::recovery::transient(&err)
+                    && !super::super::inputs::unavailable(&err)
+            );
         }
         Ok(())
     }

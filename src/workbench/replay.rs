@@ -287,11 +287,20 @@ impl Research {
                 .join(" + ");
         }
         self.selected()
-            .map(|r| crate::market::sources::Resolved::label(&r.open_interest))
+            .map(|r| {
+                crate::market::sources::Resolved::channel_label(
+                    &r.open_interest,
+                    &r.priority.open_interest,
+                )
+            })
             .unwrap_or_else(|_| self.signal_exchange().to_owned())
     }
+    pub(crate) fn public_inputs(&self) -> bool {
+        self.source == "public"
+            || (self.source.starts_with("derived-") && self.signal_source.is_some())
+    }
     pub(crate) fn source_summary(&self) -> Value {
-        if self.source != "public" || self.exchange.is_empty() {
+        if !self.public_inputs() || self.exchange.is_empty() {
             return Value::Null;
         }
         self.selected()
@@ -376,9 +385,8 @@ impl Research {
                     && !request.require_daily
                     && request.trade_archive.is_none()
                     && !request.workspace_snapshot
-                    && !super::calibration::selected(&profile)
                     && !super::calibrated::selected(&profile),
-                "独立行情需要普通策略和公开行情，固定归档不能更换数据源"
+                "独立行情需要公开行情，固定归档不能更换数据源"
             );
         }
         ensure!(
@@ -424,7 +432,7 @@ impl Research {
             };
             let mut run = Self {
                 market_sources: None,
-                data_sources: None,
+                data_sources,
                 aggregate_exchanges: Default::default(),
                 exchange: request
                     .signal_source
@@ -459,6 +467,11 @@ impl Research {
                 now,
             )
             .await?;
+            if run.public_inputs() {
+                run.market_sources = super::feeds::Plan::research(db, &run, false)
+                    .await?
+                    .binding();
+            }
             return Ok(run);
         }
         if super::calibrated::selected(&profile) {
@@ -622,23 +635,18 @@ impl Research {
                 }
             }
             if self.custom_bars() {
-                for market in self.selected()?.candles() {
-                    if market != venue
-                        && let Some(t) = super::contracts::listed_at(
-                            market,
-                            &self.symbol,
-                            discover || market == Venue::Bitget,
-                        )
-                        .await?
-                    {
-                        first = first.max(t);
-                    }
-                }
+                first = super::inputs::earliest(
+                    &self.selected()?,
+                    venue,
+                    &self.symbol,
+                    discover,
+                    first,
+                )
+                .await?;
             }
             if discover && let Some(delay) = plan.library.interest_delays().max() {
                 let (limiting, at) =
-                    super::interest::earliest(&self.selected()?.open_interest, &self.symbol, now)
-                        .await?;
+                    super::interest::earliest(&self.selected()?, &self.symbol, now).await?;
                 // first() rounds the warm-up start down to the strategy
                 // period. The reader then asks for the next 5m close minus
                 // the longest lag. Invert both clocks for calendar discovery.
@@ -850,7 +858,7 @@ impl Research {
             self.first(source, plan)?
         };
         let group = if plan.library.uses_open_interest() {
-            self.selected()?.open_interest
+            self.selected()?
         } else {
             Default::default()
         };
@@ -976,7 +984,7 @@ impl Research {
             None => quotes::bars(inst, 300, first, boundary).await,
         }
         .context("读取预热期 5 分钟行情失败")?;
-        check_range(&bars, 300, first, boundary).context("预热期行情不完整")?;
+        quotes::continuous(&bars, 300, first, boundary).context("预热期行情不完整")?;
         Ok((boundary, bars))
     }
     pub(crate) async fn research_basis(

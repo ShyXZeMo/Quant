@@ -9,6 +9,7 @@ use super::{
     connected::save_snapshot,
     paper::Task,
     quotes,
+    recovery::{self, Recovery},
     replay::Research,
     tape::Source,
     ticks::{Clock, Event},
@@ -17,7 +18,7 @@ use crate::{
     config::Job,
     domain::{Side, fingerprint},
     engine::Order,
-    exchange::private::{Client, Guard, Guards, PositionMode, Request, Snapshot},
+    exchange::private::{Client, Guard, Guards, PositionMode, Request, Snapshot, confirm_read},
     storage::Store,
     trading::{ExternalFill, Trader, connected::Session},
     workspace::Access,
@@ -35,10 +36,112 @@ pub(super) struct Runner<'a> {
     pub account: Account,
     pub api: std::sync::Arc<Client>,
 }
+/// A read-only snapshot of the exact risk four exchange adapters must
+/// maintain. It cannot submit, resize or retire a protection order.
+pub(super) struct Protection<'a> {
+    pub runner: &'a Runner<'a>,
+    pub guards: &'a Guards,
+    pub instrument: &'a crate::domain::Instrument,
+    pub mode: PositionMode,
+    pub expected: [i64; 2],
+}
+
+impl<'a> Protection<'a> {
+    fn ordinary(
+        runner: &'a Runner<'a>,
+        session: &'a Session,
+        guards: &'a Guards,
+        receipts: &[ExternalFill],
+    ) -> Result<Self> {
+        let job = session.job();
+        Ok(Self {
+            runner,
+            guards,
+            instrument: &job.instrument,
+            mode: PositionMode::required(job.strategy.hedge),
+            expected: session.exposure_after(receipts)?,
+        })
+    }
+    pub fn exposed(&self) -> bool {
+        self.expected != [0, 0]
+    }
+    pub async fn verify(&self) -> Result<()> {
+        let r = self.runner;
+        let snapshot = r.snapshot().await?;
+        inventory(self.instrument, self.mode, self.expected, &snapshot)?;
+        self.guards.check_exposure(self.expected)?;
+        if self.exposed() {
+            self.guards
+                .verify(
+                    &r.api,
+                    self.instrument,
+                    self.mode,
+                    &r.peers().await?.symbols,
+                )
+                .await?;
+        }
+        Ok(())
+    }
+}
+
 fn now() -> i64 {
     Utc::now().timestamp()
 }
+struct Batch {
+    orders: Vec<Order>,
+    price: f64,
+    observed: i64,
+    ttl: i64,
+}
+
 impl Runner<'_> {
+    async fn place(
+        &self,
+        session: &mut Session,
+        guards: &mut Guards,
+        receipts: &mut Vec<ExternalFill>,
+        recovery: &mut Recovery,
+        mut batch: Batch,
+    ) -> Result<()> {
+        if batch.orders.is_empty() {
+            return Ok(());
+        }
+        let check = Protection::ordinary(self, session, guards, receipts)?;
+        recovery.audit(Some(&check), batch.observed, true).await?;
+        order_batch(check.mode, &mut batch.orders)?;
+        for order in batch.orders {
+            if !self.task.current(self.db).await? {
+                return Ok(());
+            }
+            let result = if order.action.increase() && recovery.blocked(batch.observed, batch.ttl) {
+                Err(recovery::Expired.into())
+            } else {
+                self.submit(
+                    session,
+                    &order,
+                    batch.price,
+                    guards,
+                    receipts,
+                    batch.observed + batch.ttl,
+                )
+                .await
+            };
+            match result {
+                Ok(()) => {}
+                Err(e) if e.is::<recovery::Expired>() => {
+                    if e.is::<crate::exchange::private::ReadUnavailable>() {
+                        recovery
+                            .begin("开仓检查", "账户只读查询中断", batch.observed)
+                            .await;
+                    }
+                    session.skip_unsent(&order).await?;
+                    recovery.expired("普通委托", batch.observed).await;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
     async fn peers(&self) -> Result<super::isolation::Peers> {
         super::isolation::Peers::for_task(self.db, &self.account, self.task).await
     }
@@ -53,12 +156,13 @@ impl Runner<'_> {
         Ok(snapshot)
     }
 
-    async fn send(&self, sequence: i64, req: Request) -> Result<String> {
+    async fn send(&self, sequence: i64, req: Request, expires: Option<i64>) -> Result<String> {
         let task = self.task;
         let q = sqlx::query(
             "INSERT INTO desk_dispatch(task_id,sequence,client_id,state,request)
            SELECT id,?,?,'sending',? FROM desk_tasks WHERE id=? AND workspace=? AND
-             ((generation=? AND state='running') OR (? AND state='reconcile'))",
+             ((generation=? AND state='running') OR (? AND state='reconcile'))
+             AND (? IS NULL OR CAST(unixepoch('subsec')*1000 AS INTEGER) < ?)",
         )
         .bind(sequence)
         .bind(&req.tag)
@@ -66,17 +170,33 @@ impl Runner<'_> {
         .bind(&task.id)
         .bind(&task.workspace)
         .bind(task.generation)
-        .bind(req.protection);
+        .bind(req.protection)
+        .bind(expires)
+        .bind(expires);
         {
             let _guard = self.db.write_guard()?;
             ensure!(
                 !self.db.root.join("TRADING_DISABLED").try_exists()?,
                 "执行已禁用"
             );
-            ensure!(
-                q.execute(&self.db.app).await?.rows_affected() == 1,
-                "任务已经停止，未发送委托"
-            );
+            if q.execute(&self.db.app).await?.rows_affected() != 1 {
+                if let Some(until) = expires {
+                    recovery::check_entry(until, 0)?;
+                }
+                anyhow::bail!("任务已经停止，未发送委托");
+            }
+        }
+        // A storage stall can outlast the remaining TTL even after the
+        // guarded INSERT. Record a local rejection before any wire call.
+        if let Some(until) = expires
+            && recovery::now() >= until
+        {
+            let _guard = self.db.execution_guard().await?;
+            let updated=sqlx::query("UPDATE desk_dispatch SET state='rejected',response=? WHERE task_id=? AND sequence=? AND client_id=? AND state='sending' AND response IS NULL")
+                .bind(sqlx::types::Json(json!({"local":"expired","sent":false})))
+                .bind(&task.id).bind(sequence).bind(&req.tag).execute(&self.db.app).await?;
+            ensure!(updated.rows_affected() == 1, "本地超时记录不一致，请对账");
+            return Err(recovery::Expired.into());
         }
         let result = self.api.dispatch(&req).await;
         let _guard = self.db.execution_guard().await?;
@@ -103,6 +223,7 @@ impl Runner<'_> {
         mark: f64,
         guards: &mut Guards,
         pending: &mut Vec<ExternalFill>,
+        deadline_ms: i64,
     ) -> Result<()> {
         let job = s.terms();
         let instrument = job.instrument;
@@ -122,33 +243,46 @@ impl Runner<'_> {
             order.buy(),
         );
         let opening = order.action.increase();
+        let expires = opening.then_some(
+            deadline_ms.min((order.visible_at + i64::from(job.step).min(30) + 1) * 1000),
+        );
         let mut entry_guard = None;
         if opening {
-            self.api
-                .verify_leverage(&instrument.symbol, job.leverage, mode)
-                .await?;
-            self.api
-                .verify_no_ordinary_orders(&self.peers().await?.symbols)
-                .await?;
-            guards
-                .verify(&self.api, instrument, mode, &self.peers().await?.symbols)
-                .await?;
-            if self.task.isolation.is_some() {
-                entry_guard = Some(
-                    super::isolation::opening(&self.account.id)
-                        .lock_owned()
-                        .await,
-                );
+            recovery::check_entry(expires.unwrap(), 0)?;
+            let preflight = async {
+                self.api
+                    .verify_leverage(&instrument.symbol, job.leverage, mode)
+                    .await?;
+                self.api
+                    .verify_no_ordinary_orders(&self.peers().await?.symbols)
+                    .await?;
+                guards
+                    .verify(&self.api, instrument, mode, &self.peers().await?.symbols)
+                    .await?;
+                if self.task.isolation.is_some() {
+                    entry_guard = Some(
+                        super::isolation::opening(&self.account.id)
+                            .lock_owned()
+                            .await,
+                    );
+                }
+                let funds = self.snapshot().await?;
+                verify_inventory(s, pending, &funds)?;
+                let notional = limit * order.remaining() as f64 * instrument.units();
+                let required = notional * (1. / f64::from(job.leverage) + job.simulation.fee());
+                ensure!(required <= funds.available, "可用保证金或持仓模式变化");
+                Ok::<_, anyhow::Error>(())
             }
-            let funds = self.snapshot().await?;
-            verify_inventory(s, pending, &funds)?;
-            let notional = limit * order.remaining() as f64 * instrument.units();
-            let required = notional * (1. / f64::from(job.leverage) + job.simulation.fee());
-            ensure!(required <= funds.available, "可用保证金或持仓模式变化");
-            ensure!(
-                now() - order.visible_at <= i64::from(job.step).min(30),
-                "开仓信号已过期"
-            );
+            .await;
+            // Still before the first dispatch. A lost preflight must not
+            // turn a late entry into an order on the next market update.
+            if let Err(e) = preflight {
+                if e.is::<crate::exchange::private::ReadUnavailable>() {
+                    return Err(e.context(recovery::Expired));
+                }
+                return Err(e);
+            }
+            recovery::check_entry(expires.unwrap(), 0)?;
         }
         let request = match job.exit {
             Some(price) => {
@@ -156,11 +290,24 @@ impl Runner<'_> {
             }
             None => Request::order(instrument, mode, self.api.margin, order, &tag, limit)?,
         };
-        let id = self.send(sequence, request).await?;
+        let id = self.send(sequence, request, expires).await?;
         let mut fills = Vec::new();
         for delay in [120, 240, 480, 750, 1000] {
             sleep(Duration::from_millis(delay)).await;
-            fills = self.api.receipts(instrument, mode, order, &id).await?;
+            match self.api.receipts(instrument, mode, order, &id).await {
+                Ok(rows) => fills = rows,
+                Err(e)
+                    if e.downcast_ref::<crate::exchange::private::ReadUnavailable>()
+                        .is_some_and(|r| r.0 == 0) =>
+                {
+                    eprintln!(
+                        "exchange_confirmation task={} sequence={sequence} stage=receipts delay_ms={delay} result=read_unavailable",
+                        self.task.id
+                    );
+                    continue;
+                }
+                Err(e) => return Err(e),
+            }
             if !fills.is_empty() {
                 break;
             }
@@ -189,7 +336,7 @@ impl Runner<'_> {
                         lots,
                     )?;
                     let id = self
-                        .send(sequence + 1, req)
+                        .send(sequence + 1, req, None)
                         .await
                         .context("保护单未确认，请立即核对交易所仓位和止损")?;
                     *guard = Some(Guard { id, stop, lots });
@@ -197,7 +344,7 @@ impl Runner<'_> {
                 Some(g) => {
                     if mode == PositionMode::Dual && instrument.exchange == "okx" {
                         let req = Request::resize_okx(instrument, &g.id, &tag, lots, stop)?;
-                        self.send(sequence + 1, req)
+                        self.send(sequence + 1, req, None)
                             .await
                             .context("保护单修改未确认，请立即核对该侧止损")?;
                         g.stop = stop;
@@ -206,7 +353,7 @@ impl Runner<'_> {
                 }
             }
         }
-        let snapshot = self.snapshot().await?;
+        let snapshot = confirm_read("inventory", || self.snapshot()).await?;
         verify_inventory(s, pending, &snapshot)?;
         if lots == 0 {
             guards
@@ -219,13 +366,19 @@ impl Runner<'_> {
                 )
                 .await
                 .context("请核对已平仓方向的保护单")?;
-            self.api
-                .verify_no_ordinary_orders(&self.peers().await?.symbols)
-                .await?;
+            confirm_read("orders", || async {
+                self.api
+                    .verify_no_ordinary_orders(&self.peers().await?.symbols)
+                    .await
+            })
+            .await?;
         } else {
-            guards
-                .verify(&self.api, instrument, mode, &self.peers().await?.symbols)
-                .await?;
+            confirm_read("native_guard", || async {
+                guards
+                    .verify(&self.api, instrument, mode, &self.peers().await?.symbols)
+                    .await
+            })
+            .await?;
         }
         guards.check_exposure(expected)?;
         ensure!(complete, "委托部分成交，请对账");
@@ -246,8 +399,11 @@ impl Runner<'_> {
 
     pub async fn execute(&self, mut job: Job, mut run: Research) -> Result<()> {
         let plan = job.compile()?;
-        let contract = Source::Public
-            .instrument(&run.exchange, &run.symbol)
+        let mut recovery = Recovery::new(self.db, self.task, &run.exchange);
+        let contract = recovery
+            .prepare("合约规格", || {
+                Source::Public.instrument(&run.exchange, &run.symbol)
+            })
             .await?;
         ensure!(
             fingerprint(&contract)? == fingerprint(&job.instrument)?,
@@ -256,8 +412,22 @@ impl Runner<'_> {
         let mode = PositionMode::required(job.strategy.hedge);
         let step = i64::from(job.data.interval_secs);
         if !self.task.direct {
-            job.data =
-                super::direct::activation_data(&mut run, &Source::Public, &plan, &contract).await?;
+            job.data = loop {
+                if let Some(data) = recovery
+                    .preparing(
+                        "执行行情预热",
+                        Box::pin(super::direct::activation_data(
+                            &mut run,
+                            &Source::Public,
+                            &plan,
+                            &contract,
+                        )),
+                    )
+                    .await?
+                {
+                    break data;
+                }
+            };
         }
         let trader = Trader::open(
             self.db,
@@ -283,18 +453,22 @@ impl Runner<'_> {
             return Ok(());
         }
         session.use_funding(super::funding::connected(&contract, self)?)?;
+        recovery.resume(None, recovery::now()).await?;
         let mut receipts = vec![];
         let mut guards = Guards::default();
         let mut checked = tokio::time::Instant::now();
         loop {
             let cursor = session.last();
             let event = clock.next(cursor).await?;
+            if let Some((cause, at)) = clock.take_interruption(cursor) {
+                recovery.begin("盘中行情", cause, at).await;
+            }
             if checked.elapsed() >= Duration::from_millis(500) || matches!(event, Event::Close) {
                 if !self.task.current(self.db).await? {
                     return Ok(());
                 }
                 let current = clock.notice(cursor);
-                if current != notice {
+                if !recovery.active() && current != notice {
                     notice = current;
                     if !self.task.feed(self.db, notice).await? {
                         return Ok(());
@@ -302,14 +476,24 @@ impl Runner<'_> {
                 }
                 checked = tokio::time::Instant::now();
             }
-            let (mut orders, mark, closing) = match event {
+            let (batch, closing) = match event {
                 Event::Check => {
+                    if recovery.active() || notice == Some("connecting") {
+                        let check = Protection::ordinary(self, &session, &guards, &receipts)?;
+                        recovery.audit(Some(&check), cursor * 1000, false).await?;
+                    }
                     if let Some(until) = clock.cash_horizon(cursor) {
                         session.flush_funding(until).await?;
                     }
                     continue;
                 }
                 Event::Price(bar, ms) => {
+                    if recovery.active() && recovery::now().abs_diff(ms) < recovery::ENTRY_MS as u64
+                    {
+                        let check = Protection::ordinary(self, &session, &guards, &receipts)?;
+                        recovery.resume(Some(&check), ms).await?;
+                    }
+                    session.risk_only(recovery.blocked(ms, recovery::ENTRY_MS));
                     let orders = session
                         .trade(bar, ms, std::mem::take(&mut receipts))
                         .await?;
@@ -321,52 +505,56 @@ impl Runner<'_> {
                     if !self.task.current(self.db).await? {
                         return Ok(());
                     }
-                    let snapshot = self.snapshot().await?;
-                    verify_inventory(&session, &[], &snapshot)?;
-                    guards.check_exposure(session.exposure_after(&[])?)?;
-                    if guards.0.iter().any(Option::is_some) {
-                        guards
-                            .verify(&self.api, &contract, mode, &self.peers().await?.symbols)
-                            .await?;
-                    }
-                    (orders, bar.close, false)
+                    (
+                        Batch {
+                            orders,
+                            price: bar.close,
+                            observed: ms,
+                            ttl: recovery::ENTRY_MS,
+                        },
+                        false,
+                    )
                 }
                 Event::Close => {
-                    ensure!(now() - cursor < 2 * step + 3, "出现过期行情，停止自动执行");
-                    let (mut bar, rows, interest, signals) = tokio::try_join!(
-                        quotes::closed(&contract, step as u32, cursor),
-                        super::cross::collect(
-                            &Source::Public,
-                            &contract,
-                            &session.job().strategy,
-                            cursor,
-                            cursor + step
-                        ),
-                        super::interest::next(
-                            session.job(),
-                            &contract,
-                            cursor,
-                            cursor + step,
-                            None
-                        ),
-                        Box::pin(super::inputs::next(
-                            session.job(),
-                            cursor,
-                            cursor + step,
-                            None
-                        ))
-                    )?;
+                    let end = (cursor + step) * 1000;
+                    let ttl = step.min(30) * 1000;
+                    if recovery::now() >= end + ttl {
+                        recovery.begin("收盘行情", "正在补齐历史收盘", end).await;
+                    }
+                    let check = Protection::ordinary(self, &session, &guards, &receipts)?;
+                    let (mut bar, rows, interest, signals) = recovery
+                        .read("收盘及策略依赖", end, Some(&check), || async {
+                            tokio::try_join!(
+                                quotes::closed(&contract, step as u32, cursor),
+                                super::cross::collect(
+                                    &Source::Public,
+                                    &contract,
+                                    &session.job().strategy,
+                                    cursor,
+                                    cursor + step
+                                ),
+                                super::interest::next(
+                                    session.job(),
+                                    &contract,
+                                    cursor,
+                                    cursor + step,
+                                    None
+                                ),
+                                Box::pin(super::inputs::next(
+                                    session.job(),
+                                    cursor,
+                                    cursor + step,
+                                    None
+                                ))
+                            )
+                        })
+                        .await?;
+                    recovery
+                        .audit(Some(&check), end, !recovery.active())
+                        .await?;
                     session.append_interest(interest)?;
                     session.set_cross(rows);
-                    let snapshot = self.snapshot().await?;
-                    verify_inventory(&session, &receipts, &snapshot)?;
-                    guards.check_exposure(session.exposure_after(&receipts)?)?;
-                    if guards.0.iter().any(Option::is_some) {
-                        guards
-                            .verify(&self.api, &contract, mode, &self.peers().await?.symbols)
-                            .await?;
-                    }
-                    ensure!(now() - bar.ts < step, "收盘数据已过期，停止自动执行");
+                    session.risk_only(recovery.blocked(end, ttl));
                     bar.visible_at = Some(now().max(bar.ts));
                     if session
                         .job()
@@ -378,19 +566,37 @@ impl Runner<'_> {
                         session.set_signals(signals);
                     }
                     let orders = session.advance(bar, std::mem::take(&mut receipts)).await?;
-                    (orders, bar.close, true)
+                    recovery.replayed(1);
+                    (
+                        Batch {
+                            orders,
+                            price: bar.close,
+                            observed: end,
+                            ttl,
+                        },
+                        true,
+                    )
                 }
             };
-            order_batch(mode, &mut orders)?;
-            for order in &orders {
-                self.submit(&session, order, mark, &mut guards, &mut receipts)
-                    .await?;
-            }
-            if !orders.is_empty() {
+            let placed = !batch.orders.is_empty();
+            self.place(
+                &mut session,
+                &mut guards,
+                &mut receipts,
+                &mut recovery,
+                batch,
+            )
+            .await?;
+            if placed || recovery.active() {
                 clock.discard_pending();
             }
+            if closing && recovery.active() && now() < session.last() + step {
+                let check = Protection::ordinary(self, &session, &guards, &receipts)?;
+                recovery.resume(Some(&check), session.last() * 1000).await?;
+            }
             notice = clock.notice(session.last());
-            if (closing || !orders.is_empty()) && !self.task.feed(self.db, notice).await? {
+            if !recovery.active() && (closing || placed) && !self.task.feed(self.db, notice).await?
+            {
                 return Ok(());
             }
         }

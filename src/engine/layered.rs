@@ -77,6 +77,11 @@ pub(crate) struct Decisions<'a> {
     pub cfg: &'a Policy,
     pub rules: std::sync::Arc<Rules>,
     room: Option<stream::Room>,
+    pub risk_only: bool,
+    // Live-only. Do not infer the age of a signal from the later trade
+    // confirming it. An old pulse can leave the model's watch list later.
+    pub pulse_after_ms: Option<i64>,
+    pub admission_after_ms: Option<i64>,
     pub fee: f64,
     pub margin: f64,
     pub lot: f64,
@@ -116,6 +121,15 @@ fn lots(v: f64) -> i64 {
 }
 
 impl<'a> Decisions<'a> {
+    pub fn entry_blocked(&self, e: &Entry) -> bool {
+        self.risk_only
+            || self
+                .pulse_after_ms
+                .is_some_and(|at| e.id.saturating_mul(1000) <= at)
+            || self
+                .admission_after_ms
+                .is_some_and(|at| (e.at * 1000.).round() as i64 <= at)
+    }
     pub fn new(cfg: &'a Policy) -> Result<Self> {
         Self::build(cfg, true)
     }
@@ -128,6 +142,9 @@ impl<'a> Decisions<'a> {
             cfg,
             rules: cfg.compile_for(replay)?.into(),
             room: None,
+            risk_only: false,
+            pulse_after_ms: None,
+            admission_after_ms: None,
             lot: cfg.context.lot_size,
             fee: costs.fee_bps * 1e-4,
             margin: 1. / f64::from(cfg.context.leverage),

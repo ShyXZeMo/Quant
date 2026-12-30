@@ -101,6 +101,16 @@ async fn workbench(app: &SqlitePool) -> Result<()> {
             .execute(&mut *tx)
             .await?;
     }
+    if !sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('desk_tasks') WHERE name='recovery')",
+    )
+    .fetch_one(&mut *tx)
+    .await?
+    {
+        sqlx::query("ALTER TABLE desk_tasks ADD COLUMN recovery TEXT")
+            .execute(&mut *tx)
+            .await?;
+    }
     // Legacy and unclassified exchange tasks retain the exclusive lease.
     // Install the new guard before releasing the same migration transaction.
     if !sqlx::query_scalar::<_, bool>(

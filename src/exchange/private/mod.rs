@@ -8,6 +8,7 @@ pub(crate) use settings::Adjustment;
 mod funding;
 mod gate;
 pub(crate) use funding::Billing;
+pub(crate) use gate::{GateRejection, gate_rejection};
 mod guards;
 pub(crate) use guards::{Guard, Guards};
 mod mode;
@@ -19,6 +20,7 @@ mod receipts;
 mod tests;
 mod wire;
 pub(crate) use orders::Request;
+pub(crate) use wire::{ReadUnavailable, confirm_read};
 mod snapshot;
 pub use snapshot::Snapshot;
 

@@ -43,10 +43,10 @@ const STATE_LIMIT: u64 = 256 * 1024 * 1024;
 struct State {
     cursor: Cursor,
     market: Market,
-    // Kept with the small public-facing checkpoint header, not the
-    // learner. Reading a chart never deserializes a training state.
+    // Only the private chart worker collects decisions. A live learner
+    // advances its own cursor and retains just the most recent pulse.
     #[serde(skip)]
-    history: directions::History,
+    history: Option<directions::History>,
     recent: Signals,
     gaps: Vec<[i64; 2]>,
 }
@@ -71,7 +71,7 @@ struct Head {
     at: i64,
     gaps: Vec<[i64; 2]>,
     progress: Progress,
-    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     history: Option<directions::History>,
     recent: Signals,
 }
@@ -108,7 +108,7 @@ fn persist(dir: &Path, key: &str, state: &State, old: Option<&Head>) -> Result<H
         at: state.cursor.last,
         gaps: state.gaps.clone(),
         progress: state.cursor.progress.clone(),
-        history: Some(state.history.clone()),
+        history: state.history.clone(),
         recent: state.recent.clone(),
     };
     let blob = dir.join(format!("{}.gz", head.digest));
@@ -143,13 +143,7 @@ impl State {
             .take(STATE_LIMIT + 1)
             .read_to_end(&mut json)?;
         ensure!(json.len() as u64 <= STATE_LIMIT, "增量断点超出限制");
-        let mut state: State = decode(&json)?;
-        // Older versions retained only the most recent raw pulse.
-        // Never claim that missing history as verified coverage.
-        state.history = prev
-            .history
-            .clone()
-            .unwrap_or_else(|| directions::History::new(prev.at));
+        let state: State = decode(&json)?;
         ensure!(
             state.cursor.last == prev.at && prev.at >= start,
             "增量校准边界无效"
@@ -167,7 +161,7 @@ impl State {
         Ok(Self {
             cursor,
             market: Market::default(),
-            history: directions::History::new(base.source.until),
+            history: None,
             recent: Signals::default(),
             gaps: Vec::new(),
         })
@@ -250,14 +244,16 @@ impl State {
             self.gaps.push([cursor.last, batch.start]);
             if self.gaps.len() > 128 {
                 let [_, end] = self.gaps.remove(0);
-                self.history.trim(end);
+                if let Some(history) = &mut self.history {
+                    history.trim(end);
+                }
             }
             self.recent = Signals::default();
             cursor.resume_after_gap(&p)?;
-            cursor.prime(&p, source.candles, batch.start, &mut self.recent)?;
+            cursor.prime(&p, &source, batch.start, &mut self.recent)?;
         }
         let mut journal = directions::Observer {
-            history: &mut self.history,
+            history: self.history.as_mut(),
             recent: &mut self.recent,
         };
         let mut five = source
@@ -327,17 +323,15 @@ struct Source {
     bundle: Bundle,
     program: Compiled,
     cache: PathBuf,
-    signals: PathBuf,
 }
 impl Source {
-    fn local(root: &Path, signals: &Path, profile: &Value) -> Result<Self> {
+    fn local(root: &Path, profile: &Value) -> Result<Self> {
         let program = compile(profile)?;
         let bundle = Bundle::workspace(root, &program)?;
         Ok(Self {
             bundle,
             program,
             cache: root.join("cache"),
-            signals: signals.to_owned(),
         })
     }
     fn overview(&self) -> Result<Value> {
@@ -345,16 +339,7 @@ impl Source {
         let dir = self.cache.join(&key);
         let base: Stamp = decode(&home::read(&dir.join("status.json"), 65536)?)?;
         let mut result = if let Some(head) = Head::read(&dir, &key)? {
-            let mut view = head.view(&base);
-            let holes = head.missing(base.source.until)?;
-            if !holes.is_empty() {
-                let at = Head::read(&dir.join("history"), &key)
-                    .ok()
-                    .flatten()
-                    .map_or(base.source.until, |v| v.at);
-                view["history_repair"] = json!(repair::status(&dir, &holes, at));
-            }
-            view
+            head.view(&base)
         } else {
             json!({"as_of":base.source.until,"archive_until":base.source.until,"progress":base.progress,"appended":0,"gaps":[]})
         };
@@ -370,6 +355,7 @@ impl Source {
     }
     async fn run(
         mut self,
+        signals: PathBuf,
         now: i64,
         until: i64,
         observed: Option<feed::observed::Tape>,
@@ -382,7 +368,7 @@ impl Source {
                 &self.bundle,
                 &mut self.program,
                 &self.cache,
-                &self.signals,
+                &signals,
                 &Preparation::default(),
             )?;
             Ok((self, base))
@@ -433,12 +419,6 @@ impl Source {
             let _lock = lock;
             this.bundle
                 .models(&this.program, &mut state.market, batch.start)?;
-            if batch.start > state.cursor.last
-                && let Some(anchor) = head.as_ref()
-                && let Err(e) = repair::anchor(&dir, anchor)
-            {
-                eprintln!("保存历史补算断点失败 {e:#}");
-            }
             state.append(&this.program, batch)?;
             ensure!(state.cursor.last == until, "未覆盖目标校准日");
             let result = persist(&dir, &key, &state, head.as_ref())?.view(&base);
@@ -466,9 +446,13 @@ pub async fn synchronize(profile: &Value, input: &Path) -> Result<Value> {
         program,
         bundle,
         cache: cache.join("state"),
-        signals: cache.join("signals"),
     }
-    .run(chrono::Utc::now().timestamp(), until, observed)
+    .run(
+        cache.join("signals"),
+        chrono::Utc::now().timestamp(),
+        until,
+        observed,
+    )
     .await
 }
 
@@ -489,7 +473,7 @@ pub(crate) fn status(db: &Store, ws: &str, c: &Catalog) -> Value {
         let Some(id) = p["id"].as_str() else {
             continue;
         };
-        let source = Source::local(&dir, &super::super::calibrated::root(db, ws), p);
+        let source = Source::local(&dir, p);
         let (mut view, capability) = match source {
             Err(_) => {
                 let key = p["projection"]["dataset"].as_str().unwrap_or_default();
@@ -558,7 +542,7 @@ async fn cycle(db: &Store, feeds: &mut feed::observed::Recorders) -> Result<()> 
         };
         let mut checked = std::collections::HashSet::new();
         for p in profiles(&c).filter(|p| p["projection"]["auto_update"] == true) {
-            let Ok(src) = Source::local(&dir, &signals, p) else {
+            let Ok(src) = Source::local(&dir, p) else {
                 continue;
             };
             if !src.program.auto_update
@@ -579,7 +563,7 @@ async fn cycle(db: &Store, feeds: &mut feed::observed::Recorders) -> Result<()> 
             {
                 continue;
             }
-            if let Err(e) = src.run(now, until, observed).await {
+            if let Err(e) = src.run(signals.clone(), now, until, observed).await {
                 eprintln!("校准更新暂缓 {e:#}");
             }
         }
@@ -588,11 +572,12 @@ async fn cycle(db: &Store, feeds: &mut feed::observed::Recorders) -> Result<()> 
 }
 
 pub(crate) async fn worker(db: Store) {
+    // Keep each long-lived state machine separate. A join of inline
+    // history and live readers can exceed a debug worker's available stack.
     tokio::join!(
-        refresh_worker(&db),
-        repair::worker(&db),
-        viewport::worker(&db),
-        super::provision::worker(&db)
+        Box::pin(refresh_worker(&db)),
+        Box::pin(viewport::worker(&db)),
+        Box::pin(super::provision::worker(&db))
     );
 }
 

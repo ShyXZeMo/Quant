@@ -87,6 +87,7 @@ pub(crate) fn program(r: &Research) -> Result<Compiled> {
         m.tick_size,
         i64::from(r.sample_seconds),
     )?;
+    c.select_inputs(r)?;
     calibrated::overrides(&mut c.profile, &r.research_settings)?;
     c.profile.validate()?;
     Ok(c)
@@ -111,14 +112,14 @@ pub(crate) struct Close {
 impl Live {
     /// Lock only while reading the immutable checkpoint files. Neither a
     /// model refresh nor a second account can replace this task's cursor.
-    fn load(mut source: Source, key: &str) -> Result<Self> {
+    fn load(mut source: Source, key: &str, signals: &Path) -> Result<Self> {
         ensure!(
             archive::key(&source.program, &source.bundle)? == key,
             "数据源或模型版本已变化，请重新选择策略"
         );
         capable(&source.bundle, &source.program)?;
         let dir = source.cache.join(key);
-        let base = base(&dir, &mut source)?;
+        let base = base(&dir, &mut source, signals)?;
         let lock = std::fs::OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -150,10 +151,10 @@ impl Live {
                 Source {
                     program,
                     bundle,
-                    signals,
                     cache: root.join("cache"),
                 },
                 &key,
+                &signals,
             )?;
             live.retime(step)?;
             Ok(live)
@@ -189,6 +190,12 @@ impl Live {
         mode: crate::workbench::replay::SignalSource,
     ) -> Result<crate::strategy::layers::Policy> {
         ensure!(!self.changes.ready, "不能在运行中替换行情");
+        // The shared model checkpoint has the original venue's indicator
+        // history. A private selection must prime a new rolling window.
+        if self.source.program.inputs.is_some() {
+            self.reset = true;
+            self.state.market = Default::default();
+        }
         let policy = &mut self.source.program.profile.execution_modules;
         for market in [signal, execution] {
             market.validate()?;
@@ -305,7 +312,7 @@ impl Live {
             st.recent = Default::default();
             st.cursor.resume_after_gap(&p)?;
             st.cursor
-                .prime(&p, &st.market.five, until, &mut st.recent)?;
+                .prime(&p, &st.market.sources(), until, &mut st.recent)?;
             st.cursor.refresh(&p, &st.market.sources(), until)?;
             self.changes = Changes::seed(&st.cursor, c.recipe.price.is_some(), st.recent.clone());
             return Ok(());
@@ -413,6 +420,9 @@ pub(crate) struct Clock<'a> {
     first: Option<(f64, f64)>,
 }
 impl Clock<'_> {
+    pub fn signal_bar(&mut self, bar: Option<Bar>) {
+        self.state.market.preview = bar;
+    }
     pub fn last(&self) -> i64 {
         self.state.cursor.last
     }
@@ -484,7 +494,13 @@ impl Clock<'_> {
     pub fn opened(&self) -> bool {
         self.first.is_some()
     }
-    pub(in crate::workbench) async fn close(&mut self, observed: Window) -> Result<Close> {
+    pub(in crate::workbench) async fn close(
+        &mut self,
+        observed: Window,
+        held: bool,
+        rec: &mut crate::workbench::recovery::Recovery,
+        check: Option<&crate::workbench::dispatch::Protection<'_>>,
+    ) -> Result<Close> {
         let start = self.last();
         let c = &self.source.program;
         let cfg = &c.profile.execution_modules.context;
@@ -501,15 +517,26 @@ impl Clock<'_> {
             prices.advance(&mut self.state.market, end).await;
         }
         let native = feed::native(&self.market.venue, self.market.interval);
-        let batch = feed::settled(
-            self.market,
-            c,
-            &mut self.state.market,
-            start,
-            end,
-            Some(observed),
-        )
-        .await?;
+        let batch = loop {
+            if let Some(batch) = rec
+                .attempt(
+                    "收盘和辅助行情",
+                    end * 1000,
+                    check,
+                    Box::pin(feed::settled(
+                        self.market,
+                        c,
+                        &mut self.state.market,
+                        start,
+                        end,
+                        Some(observed),
+                    )),
+                )
+                .await?
+            {
+                break batch;
+            }
+        };
         ensure!(
             batch.start == start && batch.bars.len() == 1,
             "实时采样不允许跳过行情缺口"
@@ -532,9 +559,11 @@ impl Clock<'_> {
         );
         let src = self.state.market.sources();
         let cursor = &mut self.state.cursor;
-        self.financing.observe(cursor, &self.pipeline, end, mark);
         let sink = &mut *self.changes;
-        cursor.mark(&self.pipeline, end as f64, mark, sink)?;
+        if !held {
+            self.financing.observe(cursor, &self.pipeline, end, mark);
+            cursor.mark(&self.pipeline, end as f64, mark, sink)?;
+        }
         bar.mark = Some(mark);
         let candle = if end % 300 == 0 {
             Some(*src.candles.last().context("主周期尚未收盘")?)
@@ -557,7 +586,7 @@ impl Clock<'_> {
 
 /// Reading a ready calibration never loads a completed signal list or
 /// re-publishes historical reports. First use builds the shared checkpoint.
-fn base(dir: &Path, source: &mut Source) -> Result<Stamp> {
+fn base(dir: &Path, source: &mut Source, signals: &Path) -> Result<Stamp> {
     if dir.try_exists()? {
         let stamp: Stamp = decode(&home::read(&dir.join("status.json"), 65536)?)?;
         ensure!(
@@ -573,7 +602,7 @@ fn base(dir: &Path, source: &mut Source) -> Result<Stamp> {
         &source.bundle,
         &mut source.program,
         &source.cache,
-        &source.signals,
+        signals,
         &Preparation::default(),
     )
 }

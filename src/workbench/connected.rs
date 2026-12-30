@@ -182,10 +182,8 @@ pub(super) async fn run(
     job: Job,
     run: Research,
 ) -> Result<()> {
-    runner(db, task, a, account, &run, job.strategy.leverage)
-        .await?
-        .execute(job, run)
-        .await
+    let broker = runner(db, task, a, account, &run, job.strategy.leverage).await?;
+    Box::pin(broker.execute(job, run)).await
 }
 
 pub(super) async fn runner<'a>(

@@ -130,17 +130,17 @@ v3 升级备份恢复后，已完成记录的列表和详情会返回 `summary_o
 
 ### 校准策略的历史多空
 
-调用 `POST /api/desk/terminal/signals` 时传入包含 `projection` 的策略快照、`exchange`、`symbol`、`start`、`end`，请求头使用 `X-Quant-Tape: public`。每次查询最多 31 天，范围含起点、不含终点。服务端按工作区和策略参数定位已校验的归档。读取不会启动校准、回测或交易。行情源、合约或归档不匹配时返回 422。达到并发上限时返回 `status=busy`，稍后重试。
+调用 `POST /api/desk/terminal/signals` 时传入包含 `projection` 的策略快照、`exchange`、`symbol`、`start`、`end`，请求头使用 `X-Quant-Tape: public`。每次查询最多 31 天，范围含起点、不含终点。按本次选择的成交市场、价量及持仓量来源重新计算。达到并发上限时返回 `status=busy`，稍后重试。
 
-- `status=ready`、`projection=true` 时，`rows` 仅含当前区间的确认时间 `ts`、原始信号时间 `pulse`、方向 `side`（1 多、-1 空）及确认价 `price`。标记按 `ts` 落到 K 线上，不能提前到 `pulse` 使用。它们不代表实际订单或成交。
-- `coverage` 是已保存记录覆盖的 UTC 秒区间数组。首段对应可查历史 K 线的 `archive`，其余区间由增量校准产生。空白区间没有可核实的记录。返回的 `latest_ts` 用于在整份归档内定位最近的信号，可能不在当前请求范围内。仅用于图表导航。
-- 切换工作区、交易所、合约、策略版本或 `signal_version` 时丢弃旧页。已保存任务的回测依据仍通过 `/job/signals` 读取。
+- 查询统一走图表计算队列。`visible=[from,until]` 限定当前可见范围，省略时采用完整请求区间。只有有写权限且请求与已保存版本一致时可以请求新的计算。图表不触发交易或账户回测。
+- `status=ready`、`projection=true`、`chart_version=2` 时，`rows` 给出从合约与来源匹配的原始行情重新计算的结果。图表只接受同交易所的当前版本响应，旧响应不展示。`ts` 为确认时间，`pulse` 为原始信号时间，`side` 为方向（1 多、-1 空），`price` 为确认价。只可按 `ts` 显示。`coverage` 是已完成范围，`latest_ts` 用于最近信号导航。图表不再读取旧指令、旧信号或自动校准任务的进度。
+- `chart.rows`、`chart.coverage` 和 `chart.estimated` 表示按交易所公开历史行情进行的估算。`chart.pending` 表示后台正在计算。来源顺序或历史补齐设置改变后缓存分开。切换工作区、交易所、合约、策略版本或 `signal_version` 时丢弃旧页。成交和任务回测依据仍通过相应账本和 `/job/signals` 读取。
 
 ### 行情与执行设置
 
 若采集时公开接口仍缺少最后一根已收盘的持仓量，`open_interest_coverage.pending_at` 给出该时刻的 UTC 秒。它不计入内部缺口，完成补采后新增的观测不会追改旧信号。
 
-公开回测的成交市场由 `exchange` 指定。直接运行默认 `signal_source="account"`，按执行账户解析。普通策略可在顶层保存 `data_sources`，研究、区间查询、直接运行、信号图和指标预览也接受相同的对象。省略该对象继承策略配置，传入 `{}` 对本次请求恢复默认规则。
+公开回测的成交市场由 `exchange` 指定。直接运行默认 `signal_source="account"`，按执行账户解析。普通策略和精细分仓策略可在顶层保存 `data_sources`，研究、区间查询、直接运行、信号图和指标预览也接受相同的对象。省略该对象继承策略配置，传入 `{}` 对本次请求恢复默认规则。
 
 ```json
 {
@@ -155,7 +155,9 @@ v3 升级备份恢复后，已完成记录的列表和详情会返回 `summary_o
 
 例中按 OKX 与 Bitget 的均价判断信号，成交量来自 Gate，持仓量仅取币安，成交与风控使用 Gate。`custom.exchanges` 必须是非空的完整集合，支持 `gate`、`binance`、`okx`、`bitget`。各行自动去重。`account` 跟随成交市场，`volume` 和 `open_interest` 还可用 `follow_price` 或省略以跟随信号价格。仅在编译后的指标依赖持仓量时取数。
 
-自定义 K 线输入要求 60 或 300 秒完整收盘、K 线撮合，运行时 `signal_source` 设为 `account`。持仓量单独选源时也可使用其他原有时钟。`resolved_sources` 返回解析后的选择集合，预览尚未绑定账户时可为空。精简备份排除独立行情归档。离线任务可在 `data.signal_bars` 传入与成交行情完全同步的收盘数组，或传 `{"archive":"内容摘要"}` 引用同一私有行情目录中的归档。
+每个频道都可独立使用 `{"mode":"priority","exchanges":["okx","gate"]}`。数组按选择顺序读取，必须非空且不可重复。价格或成交量每个请求区间选首个有效来源，持仓量逐个 5 分钟时点优先取值。没有可用来源时不将缺失值记为零。解析结果中的 `priority` 保留各行的原始顺序。聚合模式只接受完整组合。
+
+精细分仓策略可在实时运行中选用 10 秒采样和逐笔评估。历史公开行情的实际采样和覆盖以报告的 `playback` 为准。独立信号序列写入本次派生行情并校验摘要，原有训练快照与冻结指令不变。普通策略自定义 K 线输入要求 60 或 300 秒完整收盘、K 线撮合，运行时 `signal_source` 设为 `account`。持仓量单独选源时也可使用其他原有时钟。`resolved_sources` 返回解析后的选择集合，预览尚未绑定账户时可为空。精简备份排除独立行情归档。离线任务可在 `data.signal_bars` 传入与成交行情完全同步的收盘数组，或传 `{"archive":"内容摘要"}` 引用同一私有行情目录中的归档。
 
 策略顶层的 `backfill_exchanges` 与 `data_sources` 相互独立。省略时自动补齐，`[]` 关闭，`["okx","binance"]` 表示按优先级依次补齐未覆盖的历史 K 线。元素必须是唯一的交易所代码。该顺序参与任务标识和缓存隔离。补齐不改变合约、实时执行、持仓量、标记价、资金费或逐笔成交。`result.replacements[].target` 是原市场，`exchange` 是补齐来源。旧记录可以没有 `target`。
 

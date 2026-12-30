@@ -408,7 +408,7 @@ pub(crate) async fn launch_reviewed(
         );
         let column = if direct { "direct_id" } else { "job_id" };
         let query = format!("INSERT INTO desk_tasks(id,{column},workspace,account_id,symbol,state,follow,remote,isolation) VALUES(?,?,?,?,?,'starting',?,?,?)
-          ON CONFLICT(account_id,{column}) WHERE remote=0 DO UPDATE SET state='starting',generation=generation+1,follow=excluded.follow,touched=unixepoch(),error=NULL,feed_state=NULL
+          ON CONFLICT(account_id,{column}) WHERE remote=0 DO UPDATE SET state='starting',generation=generation+1,follow=excluded.follow,touched=unixepoch(),error=NULL,feed_state=NULL,recovery=NULL
           WHERE workspace=excluded.workspace AND state IN ('stopped','finished','failed') AND (follow=excluded.follow OR excluded.follow=1)
           RETURNING *");
         let task: Task = sqlx::query_as(&query)

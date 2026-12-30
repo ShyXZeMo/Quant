@@ -1,6 +1,12 @@
 //! Closed windows from verified exchange prints. No synthesized opens,
 //! lookahead, cross-exchange repair or private exchange requests.
 use super::{Context, Duration, Instrument, Print, Result, ensure, ticks::Stream, timeout};
+use crate::workbench::{
+    calibration::feed,
+    dispatch::Protection,
+    recovery::{self, Recovery},
+    ticks::Window,
+};
 use crate::{exchange::venue::Venue, workbench::quotes};
 use serde_json::Value;
 
@@ -52,6 +58,169 @@ impl Markets {
         }
         Ok(())
     }
+    fn streams(&self) -> impl Iterator<Item = &Stream> {
+        std::iter::once(&self.execution).chain(&self.signal)
+    }
+
+    /// Consume each print once. A transport marker, a delayed watermark and
+    /// an incomplete overlap all enter the same risk-only interval.
+    pub async fn poll(
+        &mut self,
+        rec: &mut Recovery,
+        check: Option<&Protection<'_>>,
+        end: i64,
+    ) -> Result<()> {
+        let cutoff = end * 1000;
+        while rec
+            .attempt("逐笔成交", cutoff, check, self.read())
+            .await?
+            .is_none()
+        {}
+        for s in std::iter::once(&mut self.execution).chain(&mut self.signal) {
+            if let Some((from, n)) = s.raw.take_repair() {
+                rec.repaired(&s.raw.market().exchange, from, n).await;
+            }
+        }
+        let now = recovery::now();
+        if let Some((reason, inst, last)) = self.streams().find_map(|s| {
+            s.raw
+                .interrupted()
+                .map(|reason| (reason, s.raw.market(), s.raw.last_ms().unwrap_or(cutoff)))
+        }) {
+            rec.begin(&format!("{} 逐笔成交", inst.exchange), reason, last)
+                .await;
+        } else if now >= cutoff + recovery::ENTRY_MS {
+            rec.begin("实时采样", "采样延迟，正在追赶", cutoff).await;
+        } else if let Some((p, _)) = self.next()
+            && now - p.ms >= recovery::ENTRY_MS
+        {
+            rec.begin("逐笔成交", "收到积压行情", p.ms).await;
+        }
+        if rec.active() {
+            rec.audit(check, cutoff, false).await?;
+        }
+        Ok(())
+    }
+
+    /// A fast feed can recover mid-window. Require a live successor on
+    /// every stream and a mark visible at this print, not a future mark.
+    pub async fn observed(
+        &mut self,
+        rec: &mut Recovery,
+        check: Option<&Protection<'_>>,
+        ms: i64,
+    ) -> Result<()> {
+        let mut gap = false;
+        for s in std::iter::once(&mut self.execution).chain(&mut self.signal) {
+            gap |= s.raw.take_mark_loss();
+        }
+        let current = self.streams().all(|s| s.raw.mark_ready(ms + 1));
+        if gap || !current {
+            rec.begin(
+                "标记价格",
+                if gap {
+                    "标记价推送积压"
+                } else {
+                    "标记价未及时更新"
+                },
+                ms,
+            )
+            .await;
+        }
+        if rec.active() {
+            if !gap && current && self.linked(ms) {
+                rec.resume(check, ms).await?
+            } else {
+                rec.audit(check, ms, false).await?;
+            }
+        }
+        Ok(())
+    }
+    fn linked(&self, ms: i64) -> bool {
+        let now = recovery::now();
+        now.abs_diff(ms) < recovery::ENTRY_MS as u64
+            && self.streams().all(|s| {
+                s.raw.caught_up()
+                    && s.next.is_some_and(|p| {
+                        p.ms >= ms && now.abs_diff(p.ms) < recovery::ENTRY_MS as u64
+                    })
+            })
+    }
+    /// The same venue's confirmed mark candle is an exact closing
+    /// observation. Never price a past window with the new socket's mark.
+    async fn valuation(
+        stream: &mut Stream,
+        rec: &mut Recovery,
+        check: Option<&Protection<'_>>,
+        end: i64,
+        step: i64,
+    ) -> Result<bool> {
+        if stream.raw.mark_ready(end * 1000) {
+            return Ok(false);
+        }
+        let i = stream.raw.market();
+        let stage = format!("{} 标记价格", i.exchange);
+        rec.begin(&stage, "标记价推送缺失", end * 1000).await;
+        let native = [step, 10, 60]
+            .into_iter()
+            .find(|s| end % s == 0 && feed::native(&i.exchange, *s as u32));
+        let Some(width) = native else {
+            // No exchange publishes an exact mark for this sub-minute
+            // boundary. Retain the valuation with its original observation
+            // time and keep the entry gate closed until a fresh mark.
+            rec.mark_gap(&stage, end * 1000).await;
+            return Ok(true);
+        };
+        let rows = rec
+            .read(&stage, end * 1000, check, || {
+                feed::marks(i, width as u32, end - width, end)
+            })
+            .await?;
+        ensure!(rows.len() == 1 && rows[0].ts == end, "标记价补读未覆盖收盘");
+        stream.raw.install_close(end * 1000, rows[0].close)?;
+        Ok(false)
+    }
+
+    pub async fn close_windows(
+        &mut self,
+        rec: &mut Recovery,
+        check: Option<&Protection<'_>>,
+        end: i64,
+        step: i64,
+    ) -> Result<(Window, Window, bool)> {
+        let held = Self::valuation(&mut self.execution, rec, check, end, step).await?;
+        let other = if let Some(s) = &mut self.signal {
+            Self::valuation(s, rec, check, end, step).await?
+        } else {
+            held
+        };
+        let execution = self
+            .execution
+            .finish_verified(end, step, rec.active(), held)?;
+        let signal = match &mut self.signal {
+            Some(s) => s.finish_verified(end, step, rec.active(), other)?,
+            None => execution,
+        };
+        rec.replayed(1);
+        Ok((execution, signal, other))
+    }
+    pub async fn caught_up(
+        &self,
+        rec: &mut Recovery,
+        check: Option<&Protection<'_>>,
+        end: i64,
+        step: i64,
+    ) -> Result<()> {
+        if rec.active()
+            && recovery::now() < (end + step) * 1000
+            && self.linked(end * 1000)
+            && self.streams().all(|s| s.raw.mark_ready(end * 1000))
+        {
+            rec.resume(check, end * 1000).await?;
+        }
+        Ok(())
+    }
+
     pub fn awaiting_link(&self) -> bool {
         std::iter::once(&self.execution)
             .chain(&self.signal)

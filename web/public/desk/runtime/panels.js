@@ -4,7 +4,7 @@ const QuantTerminal = (()=>{
   const E=QuantEvidence;
   const {facts,num,clock,dir}=E;
   const preparation={warming:"准备行情",aligning:"对齐行情",checking:"核对设置",adjusting:"修改设置",verifying:"复核设置",verified:"复核通过"};
-  const runLabel=t=>({reconcile:"待对账",starting:preparation[t?.feed_state]||(t?.direct||t?.remote?"启动中":"回放中"),running:t?.remote?"运行中":t?.follow?"跟随中":"回放中",finished:"已核对",stopped:"已暂停",failed:"运行异常"})[t?.state]||"待启动";
+  const runLabel=t=>({reconcile:"待对账",starting:preparation[t?.feed_state]||(t?.direct||t?.remote?"启动中":"回放中"),running:t?.feed_state==="recovering"?"行情恢复中":t?.remote?"运行中":t?.follow?"跟随中":"回放中",finished:"已核对",stopped:"已暂停",failed:"运行异常"})[t?.state]||"待启动";
   const environment=m=>QuantAccounts.modes[m.account?.environment]||(m.task?.remote?"交易所账户":"本地模拟");
   const getSignals=m=>{
     const signals=new Map();
@@ -37,6 +37,7 @@ const QuantTerminal = (()=>{
     txt("terminal-financing","");
     $("terminal-financing").title="";
     txt("terminal-advice","");
+    recoveryLog(null);
     $("account-menu").hidden=true;
     $("account-heading-button").setAttribute("aria-expanded","false");
   }
@@ -96,6 +97,7 @@ const QuantTerminal = (()=>{
     const close=at&&step?"下次收盘 "+clock(at+step) :"首根采样尚未收盘";
     const detail=[step?QuantExecution.time(step)+" K 线":"",rate+"评估",QuantExecution.matching(job,m.task.remote)].filter(Boolean).join(" · ");
     const state={
+      recovering:["恢复中","自动重连和补读中，暂停开仓和加仓，保留风控核对"],
       connecting:["连接中","连接行情 · "+close],
       aligning:["对齐中","对齐行情时间 · "+close],
       idle:["待成交","等待新成交 · "+close],
@@ -177,6 +179,7 @@ const QuantTerminal = (()=>{
     }
     const warning=t?.error||(m.disabled?"此工作区已禁用执行。":m.runnerOnline===false?"执行端离线，账本显示最后一次同步。":mismatch?"当前图表与任务行情不同，请在参数中切换行情。":"");
     txt("terminal-feedback",warning||feedback);
+    recoveryLog(t);
     const advice=t?.diagnostic;
     txt("terminal-advice",advice?[advice.summary,advice.check].filter(Boolean).join(" · "):"");
     const f=t&&m.activity?.funding;
@@ -184,6 +187,31 @@ const QuantTerminal = (()=>{
     const running=t?.state==="running"&&!t.error&&m.runnerOnline!==false&&!m.disabled;
     txt("terminal-financing",delayed?pendingFunding(m.activity,t.remote)+(running?" · 策略仍在运行":""):"");
     $("terminal-financing").title=delayed?"资金费单独核对，核实后写入原任务账本。已停止的任务不会自动恢复。":"";
+  }
+  function recoveryLog(task){
+    const box=$("terminal-recovery");
+    const rows=task?.recovery?.filter(r=>r.generation===task.generation)||[];
+    const pending=task?.state==="running"&&task.feed_state==="recovering";
+    box.hidden=!rows.length;
+    const key=task?task.id+"/"+task.generation:"";
+    if(box.dataset.task!==key)box.open=false;
+    box.dataset.task=key;
+    box.dataset.pending=String(pending);
+    const latest=rows.at(-1);
+    box.querySelector("summary").textContent=pending?
+      "正在恢复 · 暂停开仓和加仓 · "+(latest?.cause||"补读中"):
+      "行情恢复日志"+(latest?" · "+clock(Math.floor(latest.ms/1000))+" "+latest.cause:"");
+    const ms=t=>clock(Math.floor(t/1000))+"."+String(t%1000).padStart(3,"0");
+    box.querySelector("ol").replaceChildren(...rows.reverse().map(r=>{
+      const parts=[ms(r.ms),r.venue+" "+r.symbol,r.stage,r.cause,"行情时点 "+ms(r.market_ms),
+        "延迟 "+r.lag_ms+" ms","耗时 "+r.elapsed_ms+" ms"];
+      if(r.attempts)parts.push("重试 "+r.attempts+" 次");
+      if(r.retry_ms)parts.push(r.retry_ms+" ms 后重试");
+      if(r.repaired_prints)parts.push("补读 "+r.repaired_prints+" 笔成交");
+      if(r.replayed_windows)parts.push("追赶 "+r.replayed_windows+" 个窗口");
+      if(r.skipped)parts.push("跳过 "+r.skipped+" 笔");
+      return el("li",parts.join(" · "));
+    }));
   }
   function pendingFunding(activity,remote){
     const f=activity?.funding;
@@ -526,7 +554,7 @@ const QuantTerminal = (()=>{
   }
   function render(m){
     rail(m);config(m);
-    const stamp=JSON.stringify([m.id,m.task?.id,m.job?.id,m.profile?.id,state.profiles?.revision,m.task?.state,m.task?.feed_state,m.task?.error,m.runnerOnline,m.task?.touched,m.activity?.view?.last_ts,m.activity?.requirements?.at_ms,m.activity?.view?.fills,m.activity?.funding,m.activity?.requirements?.signal_funding_pending,m.more.length,m.candidate]);
+    const stamp=JSON.stringify([m.id,m.task?.id,m.job?.id,m.profile?.id,state.profiles?.revision,m.task?.state,m.task?.feed_state,m.task?.error,m.task?.recovery?.at(-1)?.ms,m.runnerOnline,m.task?.touched,m.activity?.view?.last_ts,m.activity?.requirements?.at_ms,m.activity?.view?.fills,m.activity?.funding,m.activity?.requirements?.signal_funding_pending,m.more.length,m.candidate]);
     if(renderKey!==stamp){
       renderKey=stamp;flow(m);ledger(m);
     }

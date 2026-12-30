@@ -5,7 +5,7 @@ mod queue;
 mod replay;
 use super::{
     Access, Head, Path, Source, Store, Value, archive, decode,
-    directions::{Point, Query, Replayed},
+    directions::{History, Point, Query, Replayed},
     home, json,
 };
 use crate::{domain::fingerprint, workbench::catalog::Catalog};
@@ -15,7 +15,8 @@ use std::path::PathBuf;
 
 pub(super) use queue::worker;
 const DAY: i64 = 86400;
-use super::super::history_model::{self, WEEK};
+use super::super::history_model;
+const CHART_VERSION: u32 = 2;
 const FIRST: i64 = 1_514_764_800;
 
 // Align the requested range, replay engine and chart metadata to the
@@ -28,11 +29,65 @@ fn chart_step(venue: &str, interval: u32) -> u32 {
     }
 }
 
+// Recompute independent signal inputs on a private copy. The shared,
+// signed training archive must never supply a row or a cursor to this lane.
+fn chart_source(root: &Path, profile: &Value, venue: &str) -> Result<Source> {
+    let mut src = Source::local(root, profile)?;
+    let choice = crate::workbench::profile::data_sources(profile)?.unwrap_or_default();
+    let market = venue.parse()?;
+    src.program.inputs = Some(choice.resolve(market, market));
+    ensure!(
+        src.bundle.index.refresh.is_some() || local_prices(&src, venue)?,
+        "此历史数据源没有所选市场的公开行情补算配置"
+    );
+    Ok(src)
+}
+
+fn chart_key(src: &Source, venue: &str) -> Result<String> {
+    fingerprint(&(
+        "chart",
+        CHART_VERSION,
+        archive::key(&src.program, &src.bundle)?,
+        venue,
+        &src.program.inputs,
+        &src.program.backfill,
+    ))
+}
+
+// A local tape is a source of validated prices, never a source of saved
+// decisions. It can only supply the exact contract and formula inputs.
+fn local_prices(src: &Source, venue: &str) -> Result<bool> {
+    let v = venue.parse()?;
+    Ok(venue == src.bundle.index.venue
+        && !src.program.plan.library.uses_open_interest()
+        && src
+            .program
+            .inputs
+            .as_ref()
+            .is_some_and(|s| !s.changes_bars(v)))
+}
+
+fn resolution(src: &Source, venue: &str) -> u32 {
+    let step = chart_step(venue, src.bundle.index.interval);
+    // Preview only at a resolution all selectable markets can actually
+    // publish. This has no effect on the live tick/10s reader.
+    if step < 60
+        && src.program.inputs.as_ref().is_some_and(|s| {
+            s.candles()
+                .iter()
+                .any(|v| !super::feed::native(v.id(), step))
+        })
+    {
+        60
+    } else {
+        step
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Lane {
-    Base,
-    Tail,
+    Tape,
     Earlier,
     Market,
 }
@@ -49,7 +104,7 @@ struct Job {
 }
 impl Job {
     fn folder(&self, root: &Path) -> PathBuf {
-        root.join("cache/chart-v1")
+        queue::directory(root)
             .join(&self.key)
             .join(&self.venue)
             .join(format!("{:?}-{}", self.lane, self.start))
@@ -62,8 +117,8 @@ impl Job {
     }
     fn plan(src: &Source, venue: &str, from: i64, until: i64, now: i64) -> Result<Vec<Self>> {
         let data = &src.bundle.index;
-        let native = venue == data.venue;
-        let key = archive::key(&src.program, &src.bundle)?;
+        let native = local_prices(src, venue)?;
+        let key = chart_key(src, venue)?;
         let id = &src.program.profile.id;
         let mut jobs = Vec::new();
         let mut add = |lane, start, end| {
@@ -78,37 +133,19 @@ impl Job {
                 });
             }
         };
-        if native && !archive_available(src, &key)? {
-            add(Lane::Base, data.start, data.until);
+        if native {
+            add(Lane::Tape, data.start, data.until);
         }
         if data.refresh.is_none() {
             return Ok(jobs);
         }
-        let step = i64::from(chart_step(venue, data.interval));
+        let step = i64::from(resolution(src, venue));
         let end = until.min(now - 1).div_euclid(step) * step;
         if end <= from {
             return Ok(jobs);
         }
-        // Never ask the worker to replay years of intervening history to
-        // show one recent day. Use the real cursor while it is reachable,
-        // otherwise warm up a separate, bounded chart window.
-        let mut market_from = from.max(data.start);
-        let mut market_to = end;
-        if native {
-            let base = data.until;
-            let at = Head::read(&src.cache.join(&key), &key)?.map_or(base, |h| h.at);
-            ensure!(at >= base, "增量信号边界无效");
-            market_from = from.max(base);
-            if end > at && end - at <= WEEK {
-                add(Lane::Tail, base, end);
-                market_to = at;
-            }
-            // Existing automatic repair owns closed gaps behind its own
-            // checkpoint. Manual sources may still request a chart estimate.
-            if src.program.auto_update {
-                market_from = market_from.max(at);
-            }
-        }
+        // Replay the requested weeks directly. No inherited signal cursor
+        // and no walk across years of intervening training updates.
         let mut weekly = |lane, lower: i64, mut t: i64, earliest: i64| {
             let earliest = earliest.max(lower);
             while t > earliest {
@@ -120,8 +157,8 @@ impl Job {
         weekly(
             Lane::Market,
             if native { data.until } else { data.start },
-            market_to,
-            market_from,
+            end,
+            from,
         );
         // Never backdate an existing model. Only locally trained public
         // datasets may fit earlier models from strictly earlier prices.
@@ -151,35 +188,12 @@ struct Span {
     trained_until: Option<i64>,
 }
 
-fn uncovered(start: i64, end: i64, covered: &[[i64; 2]]) -> Vec<[i64; 2]> {
-    let mut missing = Vec::new();
-    let mut pos = start;
-    for &[left, right] in covered {
-        if pos >= end {
-            break;
-        }
-        if left > pos {
-            missing.push([pos, left.min(end)]);
-        }
-        pos = pos.max(right);
-    }
-    if pos < end {
-        missing.push([pos, end]);
-    }
-    missing
-}
-
 impl Overlay {
-    fn append(
-        &mut self,
-        job: &Job,
-        head: &Head,
-        verified: &[[i64; 2]],
-        query: &Query,
-    ) -> Result<()> {
-        let Some(h) = head.history.as_ref() else {
-            return Ok(());
-        };
+    fn append(&mut self, job: &Job, head: &Head, query: &Query) -> Result<()> {
+        let h = head
+            .history
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("图表计算未保存覆盖范围"))?;
         let mut first = self.estimated.len();
         let mut prior = job.start;
         for r in &h.replay {
@@ -192,14 +206,12 @@ impl Overlay {
                 "预览补算范围无效"
             );
             prior = r.end;
-            for [start, end] in uncovered(r.start, r.end, verified) {
-                self.coverage.push([start, end]);
-                self.estimated.push(Span {
-                    input: Replayed { start, end, ..*r },
-                    source: job.lane,
-                    trained_until: (job.lane == Lane::Earlier).then_some(job.start),
-                });
-            }
+            self.coverage.push([r.start, r.end]);
+            self.estimated.push(Span {
+                input: *r,
+                source: job.lane,
+                trained_until: (job.lane == Lane::Earlier).then_some(job.start),
+            });
         }
         for p in h.checked(job.start, head.at)? {
             while self
@@ -226,64 +238,60 @@ impl Overlay {
     }
 }
 
-// A workspace restore can preserve the signal index while dropping the
-// disposable price bundle. Re-publish only from its own verified source.
-fn archive_available(src: &Source, key: &str) -> Result<bool> {
-    let path = src.cache.join(key).join("status.json");
-    if !path.try_exists()? {
-        return Ok(false);
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Computed {
+    key: String,
+    digest: String,
+    history: History,
+}
+impl Computed {
+    fn read(dir: &Path, job: &Job) -> Result<Option<Self>> {
+        let file = dir.join("computed.json");
+        if !file.try_exists()? {
+            return Ok(None);
+        }
+        let data: Self = decode(&home::read(&file, super::directions::HEAD_LIMIT)?)?;
+        ensure!(
+            data.key == job.key && data.digest == fingerprint(&(&job.key, &data.history))?,
+            "图表计算版本或数据校验失败"
+        );
+        data.history.checked(job.start, job.end)?;
+        Ok(Some(data))
     }
-    let stamp: super::Stamp = decode(&home::read(&path, 65536)?)?;
-    let name = stamp.source.archive;
-    ensure!(
-        name.len() == 64 && name.bytes().all(|b| b.is_ascii_hexdigit()),
-        "信号归档版本无效"
-    );
-    Ok(crate::backtest::calibrated::bundle_ready(
-        &src.signals.join(name),
-    ))
 }
 
-fn read_chart(
-    q: &Query,
-    root: &Path,
-    signals: &Path,
-    view: [i64; 2],
-    now: i64,
-) -> Result<(Value, Vec<Job>)> {
-    let src = Source::local(root, signals, &q.profile)?;
+fn read_chart(q: &Query, root: &Path, view: [i64; 2], now: i64) -> Result<(Value, Vec<Job>)> {
+    let src = chart_source(root, &q.profile, &q.venue)?;
     let data = &src.bundle.index;
     ensure!(data.symbol == q.symbol, "所选合约与策略不符");
-    let key = archive::key(&src.program, &src.bundle)?;
-    let same = data.venue == q.venue;
-    let known = same && archive_available(&src, &key)?;
-    let mut page = if known {
-        q.verified(&src, signals)?
-    } else {
-        json!({"status":"ready","projection":true,"symbol":q.symbol,"exchange":q.venue,
-            "profile_id":q.profile["id"],"profile_fingerprint":fingerprint(&q.profile)?,
-            "signal_version":key,"start":q.start,"end":q.end,"sample_seconds":chart_step(&q.venue, data.interval),
-            "timing":"quote","coverage":[],"rows":[],"replayed":[]})
-    };
-    let verified: Vec<[i64; 2]> = serde_json::from_value(page["coverage"].clone())?;
+    let key = chart_key(&src, &q.venue)?;
+    let mut page = json!({"status":"ready","projection":true,"chart_version":CHART_VERSION,"symbol":q.symbol,"exchange":q.venue,
+        "profile_id":q.profile["id"],"profile_fingerprint":fingerprint(&q.profile)?,
+        "signal_version":key,"start":q.start,"end":q.end,"sample_seconds":resolution(&src, &q.venue),
+        "timing":"quote","coverage":[],"rows":[]});
     let mut output = Overlay::default();
     let mut needed = Vec::new();
     for job in Job::plan(&src, &q.venue, view[0], view[1], now)? {
-        if job.lane != Lane::Base
-            && uncovered(job.start.max(view[0]), job.end, &verified).is_empty()
-        {
-            continue;
-        }
         let folder = job.folder(root);
         let mut through = job.start;
-        if job.lane != Lane::Base
-            && let Some(head) = Head::read(&folder, &key)?
-        {
-            output.append(&job, &head, &verified, q)?;
+        if job.lane == Lane::Tape {
+            if let Some(computed) = Computed::read(&folder, &job)? {
+                let rows = computed.history.checked(job.start, job.end)?;
+                page["latest_ts"] = json!(rows.last().map(|p| p.ts));
+                if computed.history.since < job.end {
+                    page["coverage"] = json!([[computed.history.since, job.end]]);
+                }
+                let first = rows.partition_point(|p| p.ts < q.start as f64);
+                let last = rows.partition_point(|p| p.ts < q.end as f64);
+                page["rows"] = json!(rows[first..last]);
+                through = job.end;
+            }
+        } else if let Some(head) = Head::read(&folder, &key)? {
+            output.append(&job, &head, q)?;
             through = head.at;
         }
-        if job.lane == Lane::Base || !uncovered(through.max(view[0]), job.end, &verified).is_empty()
-        {
+        if through < job.end {
             if let Some(at) = queue::delayed(&folder, now) {
                 output.retry = true;
                 let seconds = at - now;
@@ -339,10 +347,9 @@ pub(super) async fn page(q: Query, db: &Store, a: &Access, view: [i64; 2]) -> Re
         "预览范围超出请求区间"
     );
     let root = home::root(db, &a.workspace)?;
-    let signals = crate::workbench::calibrated::root(db, &a.workspace);
     let now = chrono::Utc::now().timestamp();
     let (q, root, result) = tokio::task::spawn_blocking(move || {
-        let result = read_chart(&q, &root, &signals, view, now);
+        let result = read_chart(&q, &root, view, now);
         (q, root, result)
     })
     .await?;

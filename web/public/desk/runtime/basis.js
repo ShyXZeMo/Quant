@@ -8,7 +8,7 @@ const QuantBasis = (()=>{
   const platform=get("platform"), days=get("days"), create=get("create");
   let model, initial, onChange;
   const execution=QuantExecution.controls("batch");
-  const usesInterest=()=>QuantExecution.needsInterest(QuantExecution.signalRule(profile()));
+  const usesInterest=()=>QuantExecution.usesInterest(profile());
   const publicOnly=()=>usesInterest()||!!profile()?.data_sources;
   const useSample=p=>get("mode").value==="paper"&&!p?.projection&&!p?.data_sources&&!QuantExecution.needsInterest(QuantExecution.signalRule(p))&&QuantDesk.selected()==="sample";
   function defaults(saved){
@@ -16,9 +16,10 @@ const QuantBasis = (()=>{
     execution.reset(p,saved,saved?.source==="sample"||!saved&&useSample(p)?"sample":undefined);
   }
   function runtime(p){
-    const choices=[["account","跟随执行账户"],...(QuantExecution.hasCandles(p)||p?.data_sources?.price?[]:QuantExecution.venues)];
+    const configured=!!p?.data_sources?.price||QuantExecution.hasCandles(p);
+    const choices=[["account",configured?"使用策略行情配置":"跟随执行账户"],...(configured?[]:QuantExecution.venues)];
     if(useSample(p))choices.unshift(["sample","示例行情"]);
-    if(p?.projection)choices.push(["strategy","模型原始行情 · "+QuantDesk.platform(p.projection.context.venue)]);
+    if(p?.projection&&!configured)choices.push(["strategy","模型原始行情 · "+QuantDesk.platform(p.projection.context.venue)]);
     execution.draw(choices,get("mode").value!=="paper");
   }
   const profile=()=>model.profiles.find(p=>p.id===selector.value);
@@ -81,12 +82,13 @@ const QuantBasis = (()=>{
     }
     if(direct){
       const clock=execution.read(),region=execution.signal.value;
-      const market=region==="account"?"公开行情 · 跟随账户":region==="sample"?"示例行情":
+      const market=region==="account"?(p?.data_sources?"策略行情":"公开行情 · 跟随账户"):region==="sample"?"示例行情":
         region==="strategy"?"原始信号 · "+QuantDesk.platform(precise.venue):"信号 · "+QuantDesk.platform(region);
       const title=clock.evaluation==="close"?"采样收盘评估":clock.evaluation==="trade"?"每笔行情评估":"新成交最快每 "+QuantExecution.evaluation[clock.evaluation]+"评估";
       const mode=get("mode").value!=="paper"?"交易所回执":clock.matching==="trades"?"逐笔模拟成交":"K 线模拟成交";
       const timing=preview?.timing==="close"&&clock.evaluation!=="close"?"入场仍按策略收盘确认":"";
-      const interest=usesInterest()||p?.data_sources?QuantExecution.describe(p,region==="account"?"账户":QuantDesk.platform(region),usesInterest(),"账户"):"";
+      const source=region==="account"?"账户":QuantDesk.platform(region==="strategy"?precise.venue:region);
+      const interest=usesInterest()||p?.data_sources?QuantExecution.describe(p,source,usesInterest(),"账户"):"";
       get("description").textContent=[market,interest,p?.rules?.hedge?"双向共享预算":"",title,mode,timing].filter(Boolean).join(" · ");
     }
     if(resume)get("description").textContent=row.symbol+" · "+QuantDesk.platform(row.exchange)+" · 沿用原任务参数";

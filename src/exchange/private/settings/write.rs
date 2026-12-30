@@ -14,7 +14,10 @@ impl Client {
             if delay > 0 {
                 sleep(Duration::from_millis(delay)).await;
             }
-            let levels = self.contract_levels(&p.symbol, p.to).await?;
+            let levels = crate::exchange::private::confirm_read("contract_readback", || {
+                self.contract_levels(&p.symbol, p.to)
+            })
+            .await?;
             if margin_only {
                 if !levels.is_empty() && levels.iter().all(|l| l.margin == p.margin) {
                     return Ok(levels);
@@ -66,18 +69,44 @@ impl Client {
         let leverage = p.leverage.to_string();
         let ok = match self.venue {
             Venue::Gate => {
-                let path = format!("/api/v4/futures/usdt/positions/{name}/set_leverage");
-                let mut query =
-                    format!("leverage={leverage}&margin_mode={}", p.margin.trade_code());
-                if p.to == PositionMode::Dual {
-                    query.push_str(if leg == 0 {
-                        "&dual_side=dual_long"
-                    } else {
-                        "&dual_side=dual_short"
-                    });
+                // Regular hedge mode has one target per contract. Split-mode
+                // dual_side parameters must not be sent on this route.
+                let (path, query) = match p.to {
+                    PositionMode::Dual => (
+                        format!("/api/v4/futures/usdt/dual_comp/positions/{name}/leverage"),
+                        match p.margin {
+                            MarginMode::Crossed => {
+                                format!("leverage=0&cross_leverage_limit={leverage}")
+                            }
+                            MarginMode::Isolated => format!("leverage={leverage}"),
+                        },
+                    ),
+                    PositionMode::Single => (
+                        format!("/api/v4/futures/usdt/positions/{name}/set_leverage"),
+                        format!("leverage={leverage}&margin_mode={}", p.margin.trade_code()),
+                    ),
+                };
+                let r = self
+                    .call(&path, &query, Some(&Value::Null))
+                    .await
+                    .map_err(|e| {
+                        anyhow::anyhow!(
+                            "Gate {name} {}{}目标 {leverage} 倍。{e}",
+                            if p.to == PositionMode::Dual {
+                                "双向"
+                            } else {
+                                "单向"
+                            },
+                            p.margin.label()
+                        )
+                    })?;
+                match p.to {
+                    PositionMode::Single => r["contract"] == name,
+                    PositionMode::Dual => r.as_array().is_some_and(|rows| {
+                        (1..=2).contains(&rows.len())
+                            && rows.iter().all(|row| row["contract"] == name)
+                    }),
                 }
-                let r = self.call(&path, &query, Some(&Value::Null)).await?;
-                r["contract"] == name
             }
             Venue::Binance => {
                 let body = json!({"symbol":name,"leverage":leverage});
@@ -118,12 +147,16 @@ impl Client {
         let p = permit.take();
         let name = self.venue.contract(&p.symbol)?;
         let check = || async {
-            ready().await?;
+            crate::exchange::private::confirm_read("contract_guard", &ready).await?;
             ensure!(self.can_dispatch(), "当前任务缺少交易所执行授权");
             Ok::<_, anyhow::Error>(())
         };
         check().await?;
-        let mut levels = self.contract_levels(&p.symbol, p.to).await?;
+        let mut levels = crate::exchange::private::confirm_read("contract_prewrite", || {
+            self.contract_levels(&p.symbol, p.to)
+        })
+        .await?;
+        super::check_tier(&name, p.leverage, &levels)?;
         if p.from == p.to {
             ensure!(levels == p.current, "账户设置在确认后发生变化，请重新核对");
         }
@@ -135,16 +168,22 @@ impl Client {
                 check().await?;
                 self.set_margin(&name, &p).await?;
                 levels = self.read_after(&p, true).await?;
+                super::check_tier(&name, p.leverage, &levels)?;
             }
+            // Gate changes the contract once, even when the dual position
+            // endpoint returned two stale pre-write rows. Always read both
+            // sides back and refuse to activate on a partial result.
             for (leg, l) in levels.iter().enumerate() {
                 if l.leverage != f64::from(p.leverage) {
                     check().await?;
                     self.set_leverage(&name, &p, leg).await?;
+                    if self.venue == Venue::Gate {
+                        break;
+                    }
                 }
             }
             self.read_after(&p, false).await?;
         }
-        ready().await?;
-        Ok(())
+        crate::exchange::private::confirm_read("contract_final", ready).await
     }
 }

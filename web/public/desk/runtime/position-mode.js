@@ -24,7 +24,9 @@ const QuantPosition=(()=>{
       if(!a||seen.has(a.id)||!name(p.from)||p.from!==a.snapshot.mode||!name(p.to)||p.to!==to||
         p.symbol!==symbol||p.leverage!==item.leverage.valueAsNumber||
         !["isolated","crossed"].includes(p.margin)||(marginCode(a.exchange)&&marginCode(a.exchange)!==p.margin)||
-        !Array.isArray(p.current)||p.current.length>2||p.current.some(l=>!Number.isFinite(l.leverage)||!["isolated","crossed"].includes(l.margin)))
+        !Array.isArray(p.current)||p.current.length>2||p.current.some(l=>!Number.isFinite(l.leverage)||
+          l.leverage_max!=null&&(!Number.isFinite(l.leverage_max)||l.leverage_max<p.leverage)||
+          !["isolated","crossed"].includes(l.margin)))
         throw Error("交易所核对结果与当前账户或启动参数不同，请重新核对。");
       seen.add(a.id);
     }
@@ -55,6 +57,12 @@ const QuantPosition=(()=>{
       });
     }else if(!levels.length||current[0].leverage!==leverage)add("杠杆",levels[0]||"未设置",leverage+"×");
     if(from!==to)card.append(el("small","切换后复核 "+label(margin)+" · "+leverage+"×，如有变化一并调整","mode-restore"));
+    if(a.exchange==="gate"){
+      const ceilings=current.map(l=>l.leverage_max).filter(Number.isFinite);
+      const tier=ceilings.length?" · 当前风险档位上限 "+Math.min(...ceilings)+"×":"";
+      const readback=to==="dual"?" · 按合约设置杠杆，回读多空两侧":"";
+      card.append(el("small",symbol+" · "+label(margin)+" · 目标 "+leverage+"×"+tier+readback,"mode-restore"));
+    }
     if(margin==="crossed"&&a.exchange==="okx")
       card.append(el("small","杠杆调整可能影响 OKX 同一标的的其他全仓合约。","mode-risk"));
     return card;

@@ -471,17 +471,21 @@ function syncArchivePeriod(p){
   const choices=(state.componentSources||[]).filter(a=>a.symbol===(contractFor(p)||$("symbol").value))
     .map(a=>["ticks:"+a.id,QuantDesk.platform(a.venue)+" · "+a.id+" · 逐笔"]);
   const workspaceLabel=publicModel(p)?"原始快照 · ":"工作区 · ";
-  const sources=p?.projection?[["workspace",workspaceLabel+QuantDesk.platform(config.venue)],...QuantExecution.venues]:
+  // A source plan needs public markets. A frozen model snapshot cannot
+  // silently replace an explicit strategy selection with its training tape.
+  const sources=p?.projection&&!p.data_sources?[["workspace",workspaceLabel+QuantDesk.platform(config.venue)],...QuantExecution.venues]:
     legacy?[["workspace","私有归档"]]:publicOnly?QuantExecution.venues:[
       ...local?[["archive",QuantDesk.platform(local.instrument.exchange)+" · 归档"]]:sample?[["sample","示例行情"]]:[],
       ...QuantExecution.venues,...choices];
-  if(clocks.signal.dataset.profile!==id||!clocks.signal.options.length){
+  const plan=JSON.stringify(QuantExecution.strategyMarkets(p));
+  if(clocks.signal.dataset.profile!==id||clocks.signal.dataset.plan!==plan||!clocks.signal.options.length){
     const publicVenue=local&&Object.hasOwn(QuantDesk.venues,local.instrument.exchange)?local.instrument.exchange:QuantDesk.preferred();
-    const initial=publicModel(p)?config.venue:fixed?"workspace":publicOnly&&(local||sample)?publicVenue:
+    const initial=publicModel(p)||p?.projection&&p.data_sources?config.venue:fixed?"workspace":publicOnly&&(local||sample)?publicVenue:
       local?"archive":sample?"sample":state.previousSample?.venue||venue.value||QuantDesk.venue();
     clocks.reset(p,{sample_seconds:fixed?config.interval:publicOnly?60:local?.interval_secs||(sample?10:60),
       runtime:{evaluation:"close",matching:fixed?"trades":"bars"}},initial);
     clocks.signal.dataset.profile=id;
+    clocks.signal.dataset.plan=plan;
   }
   clocks.draw(sources,false,legacy?config.interval:null);
   if(local&&clocks.signal.value==="archive")clocks.draw(sources,false,local.interval_secs);

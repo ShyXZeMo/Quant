@@ -20,6 +20,10 @@ struct VenueState {
     last: Value,
     guard: Option<Value>,
     posts: i64,
+    get_interruptions: u8,
+    receipts_lost: bool,
+    snapshot_lost: bool,
+    guard_read_lost: bool,
     lots: i64,
     partial: bool,
     sibling: bool,
@@ -35,6 +39,22 @@ impl VenueState {
         let body =
             || serde_json::from_slice::<Value>(req.body().unwrap().as_bytes().unwrap()).unwrap();
         Ok(match (req.method().as_str(), path) {
+            ("GET", "accounts") if self.get_interruptions > 0 => {
+                self.get_interruptions -= 1;
+                return Err(crate::exchange::private::ReadUnavailable(0).into());
+            }
+            ("GET", "accounts") if self.guard.is_some() && !self.snapshot_lost => {
+                self.snapshot_lost = true;
+                return Err(crate::exchange::private::ReadUnavailable(0).into());
+            }
+            ("GET", "price_orders") if self.guard.is_some() && !self.guard_read_lost => {
+                self.guard_read_lost = true;
+                return Err(crate::exchange::private::ReadUnavailable(0).into());
+            }
+            ("GET", "my_trades") if !self.receipts_lost => {
+                self.receipts_lost = true;
+                return Err(crate::exchange::private::ReadUnavailable(0).into());
+            }
             ("GET", "accounts") => {
                 json!({"user":101,"currency":"USDT","unrealised_pnl":"0","total":"1000","available":"900","margin_mode":0,"in_dual_mode":false})
             }
@@ -191,7 +211,36 @@ async fn run(partial: bool, sibling: bool) -> Result<()> {
         }),
     )?;
     let mut guards = Guards::default();
-    let fills = runner.submit_layered(&inst, &d, &f, 0, &mut guards).await;
+    // A fresh trade confirming a stale signal must never enter the
+    // dispatch ledger, including after an apparently healthy preflight.
+    f.primary.active.as_mut().unwrap().reference.entry.at -= 60.;
+    let rejected = runner
+        .submit_layered(
+            &inst,
+            &d,
+            &f,
+            0,
+            &mut guards,
+            &mut crate::workbench::recovery::Recovery::default(),
+        )
+        .await;
+    assert!(rejected.is_err_and(|e| e.is::<crate::workbench::recovery::Expired>()));
+    assert_eq!(state.lock().unwrap().posts, 0);
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM desk_dispatch")
+        .fetch_one(&db.app)
+        .await?;
+    assert_eq!(count, 0);
+    f.primary.active.as_mut().unwrap().reference.entry.at += 60.;
+    let fills = runner
+        .submit_layered(
+            &inst,
+            &d,
+            &f,
+            0,
+            &mut guards,
+            &mut crate::workbench::recovery::Recovery::default(),
+        )
+        .await;
     if partial {
         let err = format!(
             "{:#}",
@@ -204,7 +253,14 @@ async fn run(partial: bool, sibling: bool) -> Result<()> {
         assert_eq!(f.primary.balance.lots, 0);
         assert!(
             runner
-                .submit_layered(&inst, &d, &f, 0, &mut guards)
+                .submit_layered(
+                    &inst,
+                    &d,
+                    &f,
+                    0,
+                    &mut guards,
+                    &mut crate::workbench::recovery::Recovery::default()
+                )
                 .await
                 .is_err()
         );
@@ -221,6 +277,31 @@ async fn run(partial: bool, sibling: bool) -> Result<()> {
         chrono::Utc::now().timestamp_millis() as f64 / 1000.,
     )?;
     assert_eq!(f.primary.balance.lots, 4);
+    {
+        // A reconnect with exposure must verify native stops on the same
+        // position. Never submit a trade on transient public read failure.
+        let mut rec = crate::workbench::recovery::Recovery::new(&db, &task, "gate");
+        let check = super::Protection {
+            runner: &runner,
+            guards: &guards,
+            instrument: &inst,
+            mode: crate::exchange::private::PositionMode::required(d.cfg.hedge),
+            expected: f.positions(),
+        };
+        rec.begin("逐笔", "断线", clock * 1000).await;
+        state.lock().unwrap().get_interruptions = 1;
+        rec.audit(Some(&check), clock * 1000, false).await?;
+        assert_eq!(state.lock().unwrap().get_interruptions, 0);
+        assert_eq!(state.lock().unwrap().posts, 1);
+        assert!(state.lock().unwrap().guard.is_some());
+        let old = state.lock().unwrap().guard.take();
+        assert!(rec.resume(Some(&check), clock * 1000).await.is_err());
+        assert!(rec.active());
+        state.lock().unwrap().guard = old;
+        rec.resume(Some(&check), clock * 1000).await?;
+        assert!(!rec.active());
+        assert_eq!(state.lock().unwrap().posts, 1);
+    }
     let end = clock as f64 + 0.75;
     f.edge(
         &d,
@@ -235,7 +316,16 @@ async fn run(partial: bool, sibling: bool) -> Result<()> {
     let t = f.primary.pending.as_mut().unwrap();
     t.limit = Some(102.);
     t.order.reason = Reason::NetTarget;
-    let fills = runner.submit_layered(&inst, &d, &f, 0, &mut guards).await?;
+    let fills = runner
+        .submit_layered(
+            &inst,
+            &d,
+            &f,
+            0,
+            &mut guards,
+            &mut crate::workbench::recovery::Recovery::default(),
+        )
+        .await?;
     f.primary.external(
         &d,
         std::slice::from_ref(&fills[0].receipt),
@@ -259,6 +349,7 @@ async fn run(partial: bool, sibling: bool) -> Result<()> {
     let venue = state.lock().unwrap();
     assert_eq!(venue.posts, 2);
     assert!(venue.guard.is_none());
+    assert!(venue.receipts_lost && venue.snapshot_lost && venue.guard_read_lost);
     Ok(())
 }
 

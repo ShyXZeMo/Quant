@@ -111,7 +111,7 @@ async fn clean(path: &Path) -> Result<()> {
         .execute(&mut *tx)
         .await?;
     }
-    sqlx::query("UPDATE desk_tasks SET feed_state=NULL WHERE feed_state IS NOT NULL")
+    sqlx::query("UPDATE desk_tasks SET feed_state=NULL,recovery=NULL WHERE feed_state IS NOT NULL OR recovery IS NOT NULL")
         .execute(&mut *tx)
         .await?;
     for name in EPHEMERAL {

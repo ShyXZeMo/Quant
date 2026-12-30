@@ -227,6 +227,9 @@ fn current() -> Option<Arc<Selected>> {
 }
 
 impl Plan {
+    pub(in crate::workbench) fn capture() -> Self {
+        Self(current())
+    }
     fn select(
         db: &Store,
         config: Config,
@@ -312,7 +315,7 @@ impl Plan {
         run: &super::replay::Research,
         connected: bool,
     ) -> Result<Self> {
-        if run.source != "public" || run.signal_version.is_some() {
+        if !run.public_inputs() {
             return Ok(Self(None));
         }
         Self::for_config(db, run, connected, &Config::load(db).await?.1)
@@ -323,14 +326,17 @@ impl Plan {
         connected: bool,
         config: &Config,
     ) -> Result<Self> {
-        if run.source != "public"
-            || run.signal_version.is_some()
+        if !run.public_inputs()
             || (connected && !config.connected)
             || config.providers.iter().all(|p| p.mode == Mode::Disabled)
         {
             return Ok(Self(None));
         }
-        let (compiled, _) = run.compile()?;
+        let compiled = if super::calibration::selected(&run.profile) {
+            super::calibration::compile(&run.profile)?.plan
+        } else {
+            run.compile()?.0
+        };
         let peer = compiled.strategy.cross_market().map(|(symbol, _)| symbol);
         let selected = run.selected()?;
         let candles = selected.candles();

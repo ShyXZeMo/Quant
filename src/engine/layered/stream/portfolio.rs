@@ -190,6 +190,35 @@ impl Portfolio {
             self.short.as_deref().expect("hedged leg")
         }
     }
+    pub fn forget_queued(&mut self) -> u64 {
+        self.legs_mut()
+            .map(|f| u64::from(f.next.take().is_some()))
+            .sum()
+    }
+
+    /// Cancel only an unsubmitted increase. Never discard an existing
+    /// basket, its releases, a confirmed fill or a risk-reducing intent.
+    pub fn skip_unsent(&mut self, d: &Decisions<'_>, id: u64) -> Result<Step> {
+        let leg = self
+            .legs_mut()
+            .find(|f| f.pending.as_ref().is_some_and(|t| t.order.id == id))
+            .context("缺少待跳过的分仓意图")?;
+        let t = leg.pending.as_ref().unwrap();
+        ensure!(
+            t.order.action.increase() && t.order.filled == 0,
+            "不能跳过已成交或减仓委托"
+        );
+        let at = t.visible;
+        leg.pending = None;
+        if leg.active.as_ref().is_some_and(|a| a.bought == 0) {
+            leg.active = None;
+        }
+        let mut step = leg.step(d, at);
+        step.cancelled.push(id);
+        self.summarize(d, &mut step);
+        Ok(step)
+    }
+
     pub fn positions(&self) -> [i64; 2] {
         let n = self.primary.balance.lots;
         [

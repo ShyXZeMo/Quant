@@ -1208,7 +1208,7 @@ test('启动前只核验所选过期账户，核验失败不提交任何任务',
                   to: 'dual',
                   margin: 'isolated',
                   leverage: 200,
-                  current: [{ margin: 'isolated', leverage: 200 }],
+                  current: [{ margin: 'isolated', leverage: 200, leverage_max: 200 }],
                 },
               ],
       },
@@ -1251,6 +1251,9 @@ test('启动前只核验所选过期账户，核验失败不提交任何任务',
   await expect(dialog).toBeVisible()
   await expect(dialog).toContainText('单向持仓')
   await expect(dialog).toContainText('双向持仓')
+  await expect(dialog).toContainText('ETH_USDT · 逐仓 · 目标 200×')
+  await expect(dialog).toContainText('当前风险档位上限 200×')
+  await expect(dialog).toContainText('回读多空两侧')
   await page.locator('#batch-position-cancel').click()
   await expect(dialog).toBeHidden()
   expect(submits).toBe(2)
@@ -1377,6 +1380,7 @@ test('空账户新建模拟可一步启动，暂停后再新建不带入旧账�
 })
 
 test('盘中窗口进度和真实错误分开展示，恢复后显示逐笔评估间隔', async ({ page }) => {
+  test.setTimeout(100_000)
   const errors = await register(page)
   const raw = await (await page.request.get(base + '/api/desk/runners')).json()
   const a = {
@@ -1422,6 +1426,7 @@ test('盘中窗口进度和真实错误分开展示，恢复后显示逐笔评�
     generation: 1,
     feed_state: 'warming',
     error: '',
+    recovery: [] as Record<string, unknown>[],
   }
   await page.route('**/api/desk/job?id=' + record.id, (route) =>
     route.fulfill({
@@ -1477,6 +1482,48 @@ test('盘中窗口进度和真实错误分开展示，恢复后显示逐笔评�
   await page.setViewportSize({ width: 390, height: 820 })
   await fits(page)
   await shot(page, 'feed-running-mobile')
+  const log = page.locator('#terminal-recovery')
+  await expect(log).toBeHidden()
+  const gap = {
+    generation: task.generation,
+    venue: a.exchange,
+    symbol: task.symbol,
+    ms: 1798588825110,
+    market_ms: 1798588810000,
+    lag_ms: 15110,
+    elapsed_ms: 801,
+    attempts: 2,
+    retry_ms: 800,
+    skipped: 1,
+    phase: 'recovering',
+    stage: '逐笔成交',
+    cause: '订阅积压',
+  }
+  task.recovery = [{ ...gap, generation: 0, cause: '旧代次日志' }, gap]
+  task.feed_state = 'recovering'
+  await expect(page.locator('#qx-run-state')).toHaveText('行情恢复中')
+  await expect(summary).toContainText('恢复中')
+  await expect(log.locator('summary')).toContainText('暂停开仓和加仓')
+  await log.locator('summary').click()
+  await expect(log.locator('li')).toHaveCount(1)
+  await expect(log).toContainText('逐笔成交')
+  await expect(log).toContainText('15110 ms')
+  await expect(log).toContainText('800 ms 后重试')
+  await expect(log).toContainText('跳过 1 笔')
+  await expect(log).not.toContainText('旧代次日志')
+  await fits(page)
+  task.feed_state = 'streaming'
+  task.recovery.push({
+    ...gap,
+    ms: gap.ms + 2200,
+    retry_ms: 0,
+    phase: 'streaming',
+    cause: '已补齐并核验，等待新信号',
+  })
+  await expect(page.locator('#qx-run-state')).toHaveText('跟随中')
+  await expect(log.locator('li').first()).toContainText('等待新信号')
+  await expect(log.locator('li').last()).toContainText('订阅积压')
+  await log.locator('summary').click()
   activity = {
     view: { last_ts: 1798588810, fills: 0, pending: 0 },
     requirements: null,

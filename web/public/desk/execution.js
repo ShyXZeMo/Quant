@@ -8,15 +8,18 @@ const QuantExecution=(()=>{
     (!rule.indicator_library?.length&&interest.test(rule.qxs||"")));
   const fields=[["price","信号价格"],["volume","成交量"],["open_interest","持仓量"]];
   const signalRule=p=>p?.rules||p?.decision_rules||p;
-  const strategyMarkets=p=>p?.projection?{}:p?.data_sources?{data_sources:p.data_sources}:
+  const usesInterest=(p,rule=signalRule(p))=>needsInterest(rule)||!!p?.data_sources?.open_interest||!!p?.aggregate_exchanges?.length;
+  const strategyMarkets=p=>p?.data_sources?{data_sources:p.data_sources}:
     p?.aggregate_exchanges?.length?{aggregate_exchanges:p.aggregate_exchanges}:{};
-  const hasCandles=plan=>plan?.data_sources?.price?.mode==="custom"||["account","custom"].includes(plan?.data_sources?.volume?.mode);
+  const chosen=s=>s?.mode==="custom"||s?.mode==="priority";
+  const hasCandles=plan=>chosen(plan?.data_sources?.price)||chosen(plan?.data_sources?.volume)||plan?.data_sources?.volume?.mode==="account";
   const names=xs=>[...new Set(xs)].map(v=>QuantDesk.venues[v]||v).join(" + ");
   const marketLabel=(venue,extras=[])=>names([venue,...extras]);
   const backfillLabel=order=>!Array.isArray(order)?"自动":order.length?order.map(v=>QuantDesk.platform(v)).join(" → "):"关闭";
   function describe(input,market,oi=true,account=market){
     const s=input?.data_sources||{},old=input?.aggregate_exchanges||[];
-    const read=(k,d)=>s[k]?.mode==="custom"?names(s[k].exchanges):s[k]?.mode==="account"?account:d;
+    const read=(k,d)=>s[k]?.mode==="priority"?backfillLabel(s[k].exchanges)+(s[k].exchanges.length===1?"（优先）":""):
+      s[k]?.mode==="custom"?names(s[k].exchanges):s[k]?.mode==="account"?account:d;
     const price=read("price",market),volume=read("volume",price);
     const interest=old.length?"旧设置（"+market+"、"+names(old)+"）":read("open_interest",price);
     return [["信号价格",price],["成交量",volume],...(oi?[["持仓量",interest]]:[])].map(([k,v])=>k+" "+v).join(" · ");
@@ -32,6 +35,34 @@ const QuantExecution=(()=>{
     if(coverage.missing)parts.push("含预热缺 "+coverage.missing+" 个持仓量观测");
     return parts.join(" · ");
   }
+  // Ordered fallbacks never participate in a sum or average. The same
+  // keyboard-accessible list edits historical gap sources separately.
+  function priorityList(list,items,locked,change){
+    list.hidden=!items.length;
+    list.replaceChildren();
+    items.forEach((venue,i)=>{
+      const item=document.createElement("li"),index=document.createElement("span"),name=document.createElement("strong");
+      index.textContent=String(i+1);
+      name.textContent=QuantDesk.platform(venue);
+      item.append(index,name);
+      for(const delta of [-1,1]){
+        const at=i+delta,move=document.createElement("button");
+        move.type="button";
+        move.textContent=delta<0?"↑":"↓";
+        move.title=(delta<0?"上移 ":"下移 ")+name.textContent;
+        move.setAttribute("aria-label",move.title);
+        move.disabled=locked||at<0||at>=items.length;
+        move.onclick=()=>{
+          const next=items.slice();
+          [next[i],next[at]]=[next[at],next[i]];
+          change(next);
+          list.children[at]?.querySelector("button:enabled")?.focus({preventScroll:true});
+        };
+        item.append(move);
+      }
+      list.append(item);
+    });
+  }
   // All three editors build the same complete selection. An unchanged 0.4
   // snapshot retains its original meaning until its owner picks sources.
   function marketGroup(id,host){
@@ -39,35 +70,47 @@ const QuantExecution=(()=>{
     const box=el("details"),title=el("summary"),note=el("small");
     const editor=id==="strategy-aggregate",chart=id==="qx-source-aggregate";
     const defaultName=editor?"跟随账户":chart?"图表市场":"回测市场";
-    let primary="",policy={},legacy=[],oi=true,locked=false,override=false;
+    let primary="",policy={},legacy=[],oi=true,locked=false,override=false,precise=false;
     box.id=id;box.className="qx-market-group";box.hidden=true;
     box.append(title);host.append(box);
+    function update(key,choice){
+      if(locked||legacy.length&&oi&&key!=="open_interest")return;
+      legacy=[];override=true;
+      if(choice)policy[key]=choice;else delete policy[key];
+      paint();
+      box.dispatchEvent(new Event("change",{bubbles:true}));
+    }
     const rows=fields.map(([key,label])=>{
-      const row=el("div"),name=el("strong");
+      const row=el("div"),name=el("strong"),mode=el("select"),order=el("ol");
       name.textContent=label;row.dataset.channel=key;
       row.setAttribute("role","group");row.setAttribute("aria-label",label+"来源");
+      mode.setAttribute("aria-label",label+"多选方式");
+      mode.append(new Option(key==="price"?"聚合 · 均价":"聚合 · 合计","custom"),new Option("按优先级备选","priority"));
+      order.setAttribute("aria-label",label+"优先级");
+      // A form-level input redraw must not reset the mode before change fires.
+      mode.oninput=event=>event.stopPropagation();
+      mode.onchange=event=>{
+        event.stopPropagation();
+        const s=policy[key];
+        if(chosen(s))update(key,{mode:mode.value,exchanges:s.exchanges.slice()});
+      };
+      name.append(mode);
       row.append(name);box.append(row);
       const values=[["default",key==="price"?defaultName:"跟随价格"],...(key==="price"?[]:[["account",defaultName]]),...venues];
       for(const [v,text] of values){
         const b=el("button");b.type="button";b.value=v;b.textContent=text;
         b.onclick=()=>{
-          if(locked)return;
-          if(legacy.length&&key!=="open_interest")return;
-          legacy=[];override=true;
-          if(v==="default")delete policy[key];
-          else if(v==="account")policy[key]={mode:"account"};
-          else{
-            const picked=new Set(policy[key]?.exchanges||[]);
-            if(picked.has(v))picked.delete(v);else picked.add(v);
-            const exchanges=venues.map(([code])=>code).filter(code=>picked.has(code));
-            if(exchanges.length)policy[key]={mode:"custom",exchanges};else delete policy[key];
-          }
-          paint();
-          box.dispatchEvent(new Event("change",{bubbles:true}));
+          if(v==="default")return update(key);
+          if(v==="account")return update(key,{mode:"account"});
+          const picked=new Set(policy[key]?.exchanges||[]);
+          if(picked.has(v))picked.delete(v);else picked.add(v);
+          const exchanges=mode.value==="priority"?[...picked]:venues.map(([code])=>code).filter(code=>picked.has(code));
+          update(key,exchanges.length?{mode:mode.value,exchanges}:undefined);
         };
         row.append(b);
       }
-      return [key,row];
+      row.append(order);
+      return {key,row,mode,order};
     });
     box.append(note);
     function value(){
@@ -78,10 +121,13 @@ const QuantExecution=(()=>{
     }
     function paint(){
       const old=legacy.length&&oi;
-      for(const [key,row] of rows){
+      for(const {key,row,mode,order} of rows){
         row.hidden=key==="open_interest"&&!oi;
         const s=policy[key];
-        for(const b of row.querySelectorAll("button")){
+        mode.disabled=locked||!!old;
+        if(chosen(s))mode.value=s.mode;
+        priorityList(order,s?.mode==="priority"?s.exchanges:[],mode.disabled,exchanges=>update(key,{mode:"priority",exchanges}));
+        for(const b of row.querySelectorAll(":scope > button")){
           const v=b.value;
           const active=v==="default"?!s||s.mode==="follow_price":v==="account"?s?.mode==="account":s?.exchanges?.includes(v);
           b.disabled=locked||!!old&&key!=="open_interest";
@@ -97,15 +143,17 @@ const QuantExecution=(()=>{
         selected.includes("okx")?" OKX 最多返回 1,440 个持仓量观测。":"";
       const usage=editor?"保存后用于预览、回测和新任务。":chart?"仅设置独立指标，策略在「数据输入」设置。":"只覆盖本次回测。";
       note.textContent=old?"旧设置仍包含原信号市场。请先在持仓量一行选定完整来源，再编辑其他两项。":
-        usage+"每行可独立多选，仅计算选中项。价格取均值，数量按基础币合计。"+
-        (hasCandles(plans)?" 使用 1 或 5 分钟收盘数据。":"")+" 成交与风控沿用交易账户。"+limited;
+        usage+"各项独立多选。聚合取均价或按基础币合计。按优先级时只用首个可用来源，可用箭头调整顺序。"+
+        (precise?" 保留策略采样周期和逐笔行情。":hasCandles(plans)?" 使用 1 或 5 分钟收盘数据。":"")+
+        (editor&&!oi?" 引用持仓量因子后可设置其来源。":"")+" 成交与风控沿用交易账户。"+limited;
     }
-    function draw(venue,enabled,initial,showInterest=oi,readOnly=false){
+    function draw(venue,enabled,initial,showInterest=oi,readOnly=false,layered=false){
       if(initial!==undefined){
         policy=structuredClone(initial.data_sources||{});legacy=initial.aggregate_exchanges||[];
+        for(const {key,mode} of rows)mode.value=policy[key]?.mode==="priority"?"priority":"custom";
         override=!!initial.data_sources||!!legacy.length;box.open=false;
       }
-      oi=showInterest;locked=readOnly;primary=venue;box.hidden=!enabled;
+      precise=layered;oi=showInterest;locked=readOnly;primary=venue;box.hidden=!enabled;
       if(enabled)paint();
     }
     const params=(explicit=false)=>{
@@ -139,13 +187,14 @@ const QuantExecution=(()=>{
     // Only the independent research form offers a temporary override.
     const group=prefix==="bt"?marketGroup("bt-aggregate",signal.parentElement.parentElement):null;
     const read=()=>({evaluation:rate(evaluate.value),matching:matching.value==="exchange"?"auto":matching.value});
-    let paperMatch,previous,hasInterest=false,initialGroup,editable=false,custom=false;
+    let paperMatch,previous,hasInterest=false,initialGroup,editable=false,custom=false,precise=false;
     function reset(p,saved,source){
       const cfg=p?.projection?.context;
-      hasInterest=!cfg&&needsInterest(signalRule(p));
-      editable=!cfg&&!p?.execution_modules?.calibrated;
+      precise=!!cfg;
+      editable=!p?.execution_modules?.calibrated;
       initialGroup=strategyMarkets(saved?.data_sources||saved?.aggregate_exchanges?saved:saved?.result||p);
-      custom=hasCandles(initialGroup);
+      hasInterest=usesInterest(initialGroup,signalRule(p));
+      custom=!precise&&hasCandles(initialGroup);
       const ordinary=p?.rules?.timing||p?.score_timing;
       const base=prefix==="bt"||cfg||ordinary==="close"?"close":"200ms";
       previous={source:source||saved?.result?.signal_source||"account",
@@ -158,8 +207,8 @@ const QuantExecution=(()=>{
       const local=prefix!=="bt"&&current.source==="sample"&&sources.some(([k])=>k==="sample");
       if(!previous&&!matching.disabled&&match[matching.value])paperMatch=matching.value;
       options(signal,sources,current.source);
-      group?.draw(signal.value,editable&&Object.hasOwn(QuantDesk.venues,signal.value),initialGroup,hasInterest);
-      if(group)custom=!group.box.hidden&&hasCandles(group.value());
+      group?.draw(signal.value,editable&&Object.hasOwn(QuantDesk.venues,signal.value),initialGroup,hasInterest,false,precise);
+      if(group)custom=!precise&&!group.box.hidden&&hasCandles(group.value());
       initialGroup=undefined;
       signal.disabled=sources.length===1;
       const steps=lockedStep?[lockedStep]:custom?[60,300]:local?[10,60,300]:intervals;
@@ -175,5 +224,5 @@ const QuantExecution=(()=>{
     }
     return {signal,sample,evaluate,matching,read,reset,draw,group};
   }
-  return {venues,intervals,time,backfillLabel,controls,clock,frequency,matching,evaluation,match,marketGroup,marketLabel,groupNote,needsInterest,interestNote,strategyMarkets,signalRule,hasCandles,describe};
+  return {priorityList,venues,intervals,time,backfillLabel,controls,clock,frequency,matching,evaluation,match,marketGroup,marketLabel,groupNote,needsInterest,usesInterest,interestNote,strategyMarkets,signalRule,hasCandles,describe};
 })();

@@ -64,6 +64,15 @@ impl Sampler {
         self.history.last
     }
     pub fn commit(&mut self, plan: &Plan, bar: Bar, base: i64) {
+        self.commit_with_interest(plan, bar, base, &[])
+    }
+    pub fn commit_with_interest(
+        &mut self,
+        plan: &Plan,
+        bar: Bar,
+        base: i64,
+        interest: &[crate::market::OpenInterest],
+    ) {
         let period = i64::from(plan.strategy.period_secs);
         if self.last.is_some_and(|t| t + base != bar.ts) {
             self.pending = None;
@@ -81,19 +90,34 @@ impl Sampler {
             self.seen_at_close = std::mem::take(&mut self.seen);
             if let Some(p) = self.pending.take() {
                 self.prior.copy_from_slice(self.tracker.confirmed());
-                self.tracker.sample(&plan.library, p, true);
+                self.tracker
+                    .sample_with_interest(&plan.library, p, interest, true);
                 self.history.push(p, period);
             }
         }
     }
     pub fn evaluate(&mut self, plan: &Plan, bar: Bar, equity: f64, closed: bool) -> Option<i8> {
-        self.read(plan, bar, equity, closed, false)
+        self.read(plan, bar, equity, closed, false, &[])
     }
     /// A forming candle is cumulative. Never append it permanently to the
     /// confirmed prefix, even when a signal fires and consumes the first gate.
     pub(crate) fn preview(&mut self, plan: &Plan, bar: Bar, equity: f64) -> Option<i8> {
+        self.signal(plan, bar, equity, false, true, &[])
+    }
+    pub(crate) fn signal(
+        &mut self,
+        plan: &Plan,
+        bar: Bar,
+        equity: f64,
+        closed: bool,
+        forming: bool,
+        interest: &[crate::market::OpenInterest],
+    ) -> Option<i8> {
+        if !forming {
+            return self.read(plan, bar, equity, closed, false, interest);
+        }
         let prior = self.partial;
-        let signal = self.read(plan, bar, equity, false, true);
+        let signal = self.read(plan, bar, equity, false, true, interest);
         self.partial = prior;
         signal
     }
@@ -104,6 +128,7 @@ impl Sampler {
         equity: f64,
         closed: bool,
         forming: bool,
+        interest: &[crate::market::OpenInterest],
     ) -> Option<i8> {
         let s = &plan.strategy;
         let triggered = if closed {
@@ -134,7 +159,8 @@ impl Sampler {
             } else {
                 return None;
             }
-            self.tracker.sample(&plan.library, self.partial?, false);
+            self.tracker
+                .sample_with_interest(&plan.library, self.partial?, interest, false);
         }
         let frames = View {
             tracker: &self.tracker,

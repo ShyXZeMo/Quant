@@ -28,6 +28,7 @@ pub mod paper;
 mod presets;
 pub(crate) mod profile;
 pub mod quotes;
+mod recovery;
 pub mod replay;
 pub mod report;
 pub mod study;

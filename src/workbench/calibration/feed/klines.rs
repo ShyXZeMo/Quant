@@ -22,7 +22,7 @@ use tokio_tungstenite::{
 };
 
 type Book = [Option<Bar>; 4];
-type Pairs = HashMap<(String, String), Weak<watch::Receiver<Book>>>;
+type Pairs = HashMap<(tokio::runtime::Id, String, String), Weak<watch::Receiver<Book>>>;
 static PAIRS: LazyLock<Mutex<Pairs>> = LazyLock::new(Default::default);
 
 pub(in crate::workbench::calibration) struct Watch(Arc<watch::Receiver<Book>>);
@@ -35,7 +35,11 @@ impl Watch {
             quotes::symbol_ok(main) && quotes::symbol_ok(peer) && main != peer,
             "组合定价合约无效"
         );
-        let pair = (main.clone(), peer.clone());
+        let pair = (
+            tokio::runtime::Handle::current().id(),
+            main.clone(),
+            peer.clone(),
+        );
         let mut pairs = PAIRS.lock().unwrap();
         pairs.retain(|_, s| s.strong_count() != 0);
         if let Some(rx) = pairs.get(&pair).and_then(Weak::upgrade) {
@@ -50,7 +54,7 @@ impl Watch {
             let tx = tx.clone();
             let names = [main.clone(), peer.clone()];
             tokio::spawn(async move {
-                let mut backoff = 1;
+                let mut failures = 0u32;
                 loop {
                     let started = tokio::time::Instant::now();
                     tokio::select! {
@@ -58,13 +62,18 @@ impl Watch {
                         _=socket(&tx,&names,spot)=>{}
                     }
                     if started.elapsed().as_secs() > 60 {
-                        backoff = 1;
+                        failures = 0;
                     }
+                    let wait = crate::workbench::recovery::socket_delay(failures);
+                    failures = failures.saturating_add(1);
+                    eprintln!(
+                        "market_socket venue=binance channel=klines spot={spot} symbols={names:?} attempt={failures} retry_ms={}",
+                        wait.as_millis()
+                    );
                     tokio::select! {
                         _=tx.closed()=>return,
-                        _=sleep(Duration::from_secs(backoff))=>{}
+                        _=sleep(wait)=>{}
                     }
-                    backoff = (backoff * 2).min(30);
                 }
             });
         }

@@ -2,7 +2,7 @@
 //! the trading tape. Live execution always uses the native venue. A research
 //! tape can explicitly record a fallback source for missing candles.
 use super::{
-    replay::check_range,
+    quotes::continuous,
     tape::{self, Source},
 };
 use crate::{domain::Instrument, market::CrossClose, strategy::Strategy};
@@ -233,10 +233,10 @@ pub(crate) async fn collect_research(
                 && research.is_none()
                 && bars.last().map_or(cursor, |b| b.ts) == next - 300
             {
-                check_range(&bars, 300, cursor, next - 300)?;
+                continuous(&bars, 300, cursor, next - 300)?;
                 bars.push(super::quotes::closed(&peer, 300, next - 300).await?);
             }
-            check_range(&bars, 300, cursor, next)
+            continuous(&bars, 300, cursor, next)
                 .with_context(|| format!("{} {} 参照永续行情缺失", peer.exchange, peer.symbol))?;
             rows.extend(bars.into_iter().map(|b| CrossClose {
                 ts: b.ts,

@@ -205,6 +205,10 @@ body.run-workspace {display:flex;flex-direction:column;align-items:stretch;heigh
 #terminal-advice,#terminal-financing {margin:3px 0 1px;font-size:12px;line-height:1.45}
 #terminal-financing {color:var(--muted)}
 #terminal-advice {color:var(--ink)}
+#terminal-recovery {font-size:12px;line-height:1.6;color:var(--muted);margin:4px 0;overflow-wrap:anywhere}
+#terminal-recovery summary {cursor:pointer;color:var(--ink)}
+#terminal-recovery[data-pending="true"] summary,[data-feed="recovering"] {color:var(--amber)}
+#terminal-recovery ol {margin:4px 0;padding-left:20px;max-height:145px;overflow:auto;font-variant-numeric:tabular-nums}
 .rail-account .terminal-card-name {display:block;white-space:normal;overflow-wrap:anywhere;line-height:1.5}
 .terminal-facts {clear:both;padding-top:5px}
 .terminal-facts>div {display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 5px;padding-block:4px;border-top:1px solid var(--border)}

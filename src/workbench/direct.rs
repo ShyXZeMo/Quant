@@ -35,7 +35,7 @@ pub struct Direct {
     pub(crate) signal_source: super::replay::SignalSource,
     #[serde(default)]
     pub(crate) aggregate_exchanges: Option<crate::exchange::venue::MarketGroup>,
-    /// 独立信号价格、成交量、持仓量。custom.exchanges 只包含选中的交易所。不能与旧版附加列表并用。
+    /// 独立选择信号价格、成交量、持仓量。custom 聚合所有所选市场，priority 按 exchanges 顺序取首个可用市场。不能与旧版附加列表并用。
     pub(crate) data_sources: Option<crate::market::sources::DataSources>,
 }
 
@@ -91,10 +91,8 @@ impl Direct {
             super::profile::selection(&profile, self.data_sources, self.aggregate_exchanges)?;
         ensure!(
             (aggregate_exchanges.is_empty() && data_sources.is_none())
-                || (self.source == "public"
-                    && !super::calibration::selected(&profile)
-                    && !super::calibrated::selected(&profile)),
-            "行情聚合需要使用公开行情的普通策略"
+                || (self.source == "public" && !super::calibrated::selected(&profile)),
+            "独立行情需使用公开行情，固定指令不能更换来源"
         );
         let mut run = Research {
             market_sources: None,
@@ -118,16 +116,27 @@ impl Direct {
             until: 0,
             rolling_snapshot: false,
         };
+        // An old launch form may still send a signal-market dropdown.
+        // A saved price/volume selection has its own venues. The extra
+        // clock must follow the execution account, never that stale field.
+        let signal_source = if run
+            .data_sources
+            .as_ref()
+            .is_some_and(|s| s.price.is_some() || s.custom_bars())
+        {
+            super::replay::SignalSource::Account
+        } else {
+            self.signal_source
+        };
         if super::calibration::selected(&run.profile) {
-            run.signal_source = Some(self.signal_source);
+            run.signal_source = Some(signal_source);
             super::calibration::online::bind(db, &a.workspace, &mut run)?;
-        } else if self.signal_source != super::replay::SignalSource::Account {
+        } else if signal_source != super::replay::SignalSource::Account {
             ensure!(
-                run.source == "public"
-                    && self.signal_source != super::replay::SignalSource::Strategy,
+                run.source == "public" && signal_source != super::replay::SignalSource::Strategy,
                 "请为公开行情选择指定交易所或跟随执行账户"
             );
-            run.signal_source = Some(self.signal_source);
+            run.signal_source = Some(signal_source);
         }
         Ok(run)
     }

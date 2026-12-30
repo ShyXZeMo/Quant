@@ -100,7 +100,6 @@ fn local_fixture() -> Result<(Source, String)> {
             bundle,
             program,
             cache,
-            signals: path.join("cache/signals"),
         },
         key,
     ))
@@ -119,7 +118,8 @@ fn compare_saved_admissions() -> Result<()> {
 #[ignore = "public prices only, requires a local audit fixture"]
 async fn public_signal_clock() -> Result<()> {
     let (s, key) = local_fixture()?;
-    let live = Live::load(s, &key)?;
+    let signals = s.cache.with_file_name("signals");
+    let live = Live::load(s, &key, &signals)?;
     crate::workbench::layered::verify_public_stream(live, intervals(3)).await
 }
 
@@ -203,9 +203,9 @@ fn synthetic_live(root: &std::path::Path, step: i64) -> Result<Live> {
             bundle,
             program,
             cache: root.join("cache"),
-            signals: root.join("signals"),
         },
         &key,
+        &root.join("signals"),
     )
 }
 
@@ -287,6 +287,23 @@ async fn public_minute_clock_with_dual_positions() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let live = synthetic_live(tmp.path(), 60)?;
     crate::workbench::layered::verify_public_stream(live, intervals(2)).await
+}
+
+#[tokio::test]
+#[ignore = "unsigned live public prices, temporary paper ledger only"]
+async fn public_priority_price_and_basket_volume_follow_the_account_clock() -> Result<()> {
+    use crate::{exchange::venue::Venue, market::sources::DataSources};
+    let tmp = tempfile::tempdir()?;
+    let mut live = synthetic_live(tmp.path(), 60)?;
+    live.retime(10)?;
+    let volume = std::env::var("QX_PUBLIC_VOLUME").unwrap_or_else(|_| "bitget".into());
+    let choices: DataSources = serde_json::from_value(json!({
+        "price":{"mode":"priority","exchanges":["okx","gate"]},
+        "volume":{"mode":"custom","exchanges":["gate",volume]}
+    }))?;
+    choices.validate()?;
+    live.source.program.inputs = Some(choices.resolve(Venue::Gate, Venue::Gate));
+    crate::workbench::layered::verify_public_stream(live, intervals(3)).await
 }
 
 #[tokio::test]

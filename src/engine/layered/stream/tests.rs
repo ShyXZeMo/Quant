@@ -681,3 +681,58 @@ fn delayed_funding_for_old_basket_keeps_new_basket_pnl_intact() -> Result<()> {
     assert_eq!(p.stats().funding, 2.);
     Ok(())
 }
+
+#[test]
+fn recovery_suppresses_admission_and_releases_only_unsent_reservations() -> Result<()> {
+    let cfg = policy();
+    let mut d = Decisions::new(&cfg)?;
+    let mut portfolio = Portfolio::new(&d, fresh(&d))?;
+    let at = T as f64;
+    d.risk_only = true;
+    let rejected = portfolio.edge(&d, at, admit(1, 1, T))?.unwrap();
+    assert!(!rejected.signal.unwrap().allowed);
+    assert!(portfolio.pending().is_empty());
+    d.risk_only = false;
+    assert!(portfolio.edge(&d, at, admit(1, 1, T))?.is_none());
+    let pending = portfolio.edge(&d, at + 1., admit(1, 2, T + 1))?.unwrap();
+    let id = pending.orders[0].id;
+    assert_eq!(portfolio.skip_unsent(&d, id)?.cancelled, [id]);
+    assert_eq!(portfolio.positions(), [0, 0]);
+    assert!(portfolio.primary.active.is_none() && portfolio.pending().is_empty());
+    assert!(portfolio.skip_unsent(&d, id).is_err());
+    assert!(portfolio.edge(&d, at + 2., admit(1, 3, T + 2))?.is_some());
+    assert_ne!(portfolio.pending()[0].1.order.id, id);
+    Ok(())
+}
+
+#[test]
+fn recovery_fences_late_confirmations_and_queued_entries_but_allows_a_new_pulse() -> Result<()> {
+    let cfg = policy();
+    let mut d = Decisions::new(&cfg)?;
+    let mut f = fresh(&d);
+    d.pulse_after_ms = Some(T * 1000 + 900);
+    d.admission_after_ms = Some((T + 2) * 1000);
+    let late = f.edge(&d, (T + 5) as f64, admit(1, T, T + 5))?.unwrap();
+    assert!(!late.signal.unwrap().allowed && f.pending.is_none());
+    let Edge::Admit(queued) = admit(1, T + 1, T + 2) else {
+        unreachable!()
+    };
+    f.next = Some(queued);
+    assert!(
+        !f.drain(&d, (T + 6) as f64)?
+            .unwrap()
+            .signal
+            .unwrap()
+            .allowed
+    );
+    assert!(f.pending.is_none() && f.next.is_none());
+    assert!(
+        f.edge(&d, (T + 7) as f64, admit(1, T + 6, T + 7))?
+            .unwrap()
+            .signal
+            .unwrap()
+            .allowed
+    );
+    assert!(f.pending.is_some());
+    Ok(())
+}

@@ -12,6 +12,42 @@ use serde_json::Value;
 use sha2::{Digest, Sha512};
 use zeroize::Zeroizing;
 
+/// A failed signed GET is retryable. Never propagate a URL, response body
+/// or raw reqwest error from a private endpoint.
+#[derive(Debug)]
+pub(crate) struct ReadUnavailable(pub(crate) u64);
+impl std::fmt::Display for ReadUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("账户只读查询暂时不可用")
+    }
+}
+impl std::error::Error for ReadUnavailable {}
+
+/// For brief interruptions in signed GET checks before or after a write.
+/// Never retry the write or any permanent rejection. An unresolved order
+/// is handed to reconciliation, never marked cancelled or filled.
+pub(crate) async fn confirm_read<T, F: Future<Output = Result<T>>>(
+    stage: &'static str,
+    mut read: impl FnMut() -> F,
+) -> Result<T> {
+    for (attempt, delay) in [180, 400, 800].into_iter().enumerate() {
+        match read().await {
+            Err(e)
+                if e.downcast_ref::<ReadUnavailable>()
+                    .is_some_and(|r| r.0 == 0) =>
+            {
+                eprintln!(
+                    "exchange_confirmation stage={stage} attempt={} retry_ms={delay}",
+                    attempt + 1
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+            }
+            other => return other,
+        }
+    }
+    read().await
+}
+
 pub(super) fn auth(raw: &str) -> Result<HeaderValue> {
     let mut h = HeaderValue::from_str(raw).context("账户授权字段不合法")?;
     h.set_sensitive(true);
@@ -24,16 +60,20 @@ fn join(path: &str, query: &str) -> String {
         format!("{path}?{query}")
     }
 }
+#[derive(Debug)]
+struct InterruptedBody;
+impl std::fmt::Display for InterruptedBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("交易所响应不完整")
+    }
+}
+impl std::error::Error for InterruptedBody {}
 pub(super) async fn read_body(
     mut res: reqwest::Response,
     limit: usize,
 ) -> Result<Zeroizing<Vec<u8>>> {
     let mut bytes = Zeroizing::new(Vec::new());
-    while let Some(part) = res
-        .chunk()
-        .await
-        .map_err(|_| anyhow::anyhow!("交易所响应不完整"))?
-    {
+    while let Some(part) = res.chunk().await.map_err(|_| InterruptedBody)? {
         ensure!(part.len() <= limit - bytes.len(), "交易所响应超出限制");
         bytes.extend_from_slice(&part);
     }
@@ -287,11 +327,33 @@ impl Client {
             } else {
                 "连接中断"
             };
-            anyhow::anyhow!(
+            anyhow::Error::new(ReadUnavailable(0)).context(format!(
                 "{} 账户只读查询{cause}，未取得最新状态。请检查交易所网络连接",
                 self.venue.id()
-            )
+            ))
         })?;
-        self.decode(gate, res).await
+        let status = res.status().as_u16();
+        if matches!(status, 408 | 418 | 429 | 500 | 502 | 503 | 504) {
+            let delay = res
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|h| h.to_str().ok()?.parse::<u64>().ok())
+                .unwrap_or(match status {
+                    418 => 120,
+                    429 => 5,
+                    _ => 0,
+                });
+            return Err(anyhow::Error::new(ReadUnavailable(delay)).context(format!(
+                "{} 账户只读查询暂时失败（HTTP {status}）",
+                self.venue.id()
+            )));
+        }
+        self.decode(gate, res).await.map_err(|e| {
+            if e.is::<InterruptedBody>() {
+                e.context(ReadUnavailable(0))
+            } else {
+                e
+            }
+        })
     }
 }

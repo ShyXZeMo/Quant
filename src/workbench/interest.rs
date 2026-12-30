@@ -10,7 +10,7 @@ use crate::{
     config::Job,
     domain::Instrument,
     exchange::venue::{MarketGroup, Venue},
-    market::OpenInterest,
+    market::{OpenInterest, sources::Resolved},
     strategy::Library,
 };
 use anyhow::{Context, Result, ensure};
@@ -128,32 +128,131 @@ pub(super) fn combine(sum: &mut Vec<OpenInterest>, leg: &[OpenInterest]) -> Resu
 
 /// Calendar discovery only. Leave one bucket of margin on moving windows
 /// so the first observation survives a close while the job is queued.
-pub(super) async fn earliest(
-    selected: &MarketGroup,
-    symbol: &str,
-    now: i64,
-) -> Result<(Venue, i64)> {
-    let mut first = (*selected.first().context("未选择持仓量交易所")?, 0);
-    for &venue in selected {
-        let at = match venue {
-            Venue::Binance => interest::first(&venue.contract(symbol)?)
-                .await?
-                .unwrap_or((now / DAY - 27) * DAY),
-            Venue::Bitget => {
-                venues::bitget_window(symbol, now)
+pub(super) async fn earliest(group: &Resolved, symbol: &str, now: i64) -> Result<(Venue, i64)> {
+    let priority = !group.priority.open_interest.is_empty();
+    let mut available = Vec::new();
+    let mut error = None;
+    for &venue in &group.open_interest {
+        let result = async {
+            let at = match venue {
+                Venue::Binance => interest::first(&venue.contract(symbol)?)
                     .await?
-                    .first()
-                    .context("无法确定 Bitget 持仓量起点")?
-                    .ts
-                    + STEP
-            }
-            _ => venues::rolling_limit(venue, now).context("无法确定持仓量起点")? + STEP,
-        };
-        if at > first.1 {
-            first = (venue, at);
+                    .unwrap_or((now / DAY - 27) * DAY),
+                Venue::Bitget => {
+                    venues::bitget_window(symbol, now)
+                        .await?
+                        .first()
+                        .context("无法确定 Bitget 持仓量起点")?
+                        .ts
+                        + STEP
+                }
+                _ => venues::rolling_limit(venue, now).context("无法确定持仓量起点")? + STEP,
+            };
+            Ok::<_, anyhow::Error>(at)
+        }
+        .await;
+        match result {
+            Ok(start) => available.push((venue, start)),
+            Err(e) if priority && super::inputs::unavailable(&e) => error = Some(e),
+            Err(e) => return Err(e),
         }
     }
-    Ok(first)
+    let choice = if priority {
+        available.into_iter().min_by_key(|(_, t)| *t)
+    } else {
+        available.into_iter().max_by_key(|(_, t)| *t)
+    };
+    choice.ok_or_else(|| error.unwrap_or_else(|| anyhow::anyhow!("未选择持仓量交易所")))
+}
+
+fn choose_points(
+    confirmed: &mut std::collections::BTreeMap<i64, OpenInterest>,
+    rows: Vec<OpenInterest>,
+) {
+    for row in rows {
+        confirmed.entry(row.ts).or_insert(row);
+    }
+}
+
+async fn selected(
+    inst: &Instrument,
+    resolved: &Resolved,
+    lo: i64,
+    hi: i64,
+    cache: Option<&Cache>,
+) -> Result<Vec<OpenInterest>> {
+    if resolved.priority.open_interest.is_empty() {
+        return read(inst, &resolved.open_interest, lo, hi, cache).await;
+    }
+    if lo > hi {
+        return Ok(vec![]);
+    }
+    let now = Utc::now().timestamp();
+    ensure!(
+        lo >= 0 && hi <= now && hi - lo <= STEP * 1_100_000 && lo % STEP == 0 && hi % STEP == 0,
+        "持仓量查询区间无效或过长"
+    );
+    let mut last = None;
+    let mut confirmed = std::collections::BTreeMap::new();
+    let mut published = false;
+    for (i, &venue) in resolved.priority.open_interest.iter().enumerate() {
+        let native = !super::feeds::configured(venue, &inst.symbol, true);
+        let mut start = lo;
+        if let Some(first) = venues::rolling_limit(venue, now)
+            && native
+        {
+            start = lo.max((first + STEP - 1) / STEP * STEP);
+        }
+        if start > hi {
+            continue;
+        }
+        let fetch = async {
+            if venue == Venue::Bitget && native {
+                let mut rows = venues::bitget_window(&inst.symbol, now).await?;
+                rows.retain(|p| (lo..=hi).contains(&p.ts));
+                if let Some(p) = rows.first() {
+                    validate_public(venue, &rows, p.ts, hi, now)?;
+                }
+                return Ok(rows);
+            }
+            read(inst, &[venue].into(), start, hi, cache).await
+        };
+        let optional =
+            cache.is_none() && hi - lo <= STEP && i + 1 < resolved.priority.open_interest.len();
+        match super::inputs::candidate(optional, fetch).await {
+            Ok(rows) => {
+                published |= !rows.is_empty() || hi > now - STEP;
+                choose_points(&mut confirmed, rows);
+                if confirmed.len() as i64 == (hi - lo) / STEP + 1 {
+                    break;
+                }
+            }
+            Err(e) if super::inputs::unavailable(&e) => {
+                eprintln!(
+                    "market_priority channel=open_interest symbol={} unavailable={} from={lo} until={hi}",
+                    inst.symbol,
+                    venue.id()
+                );
+                last = Some(e)
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    if !published {
+        return Err(last.unwrap_or_else(|| anyhow::anyhow!("持仓量优先来源都没有覆盖所选历史区间")));
+    }
+    let mut rows = confirmed.into_values().collect::<Vec<_>>();
+    // An alternate can publish a later bucket sooner. Preserve the immutable
+    // visibility prefix by delaying it, never make any point visible early.
+    let mut visible = 0;
+    for row in &mut rows {
+        if visible > row.visible() {
+            row.visible_at = Some(visible);
+        }
+        visible = row.visible();
+    }
+    OpenInterest::validate(&rows)?;
+    Ok(rows)
 }
 
 async fn read(
@@ -231,7 +330,7 @@ pub(crate) async fn collect(
     source: &Source,
     inst: &Instrument,
     lib: &Library,
-    group: &MarketGroup,
+    group: &Resolved,
     start: i64,
     end: i64,
     cache: Option<&Cache>,
@@ -242,8 +341,10 @@ pub(crate) async fn collect(
     supported(matches!(source, Source::Public), lib)?;
     let lo = (start.div_euclid(STEP) + 1) * STEP - i64::from(delay);
     let hi = end.div_euclid(STEP) * STEP;
-    let rows = read(inst, group, lo, hi, cache).await?;
-    ensure!(!rows.is_empty(), "行情区间没有已发布的持仓量");
+    let rows = selected(inst, group, lo, hi, cache).await?;
+    if lo <= hi && rows.is_empty() {
+        return Err(quotes::Unpublished("区间持仓量".into()).into());
+    }
     Ok(rows)
 }
 
@@ -273,11 +374,28 @@ pub(super) async fn next(
         inst.exchange.parse()?,
         &job.data.aggregate_exchanges,
     )?;
-    let mut rows = read(inst, &resolved.open_interest, previous.ts + STEP, hi, cache).await?;
+    advance(inst, &resolved, *previous, start, end, cache).await
+}
+
+pub(super) async fn advance(
+    inst: &Instrument,
+    group: &Resolved,
+    previous: OpenInterest,
+    start: i64,
+    end: i64,
+    cache: Option<&Cache>,
+) -> Result<Vec<OpenInterest>> {
+    let hi = end.div_euclid(STEP) * STEP;
+    if hi <= start || previous.ts >= hi {
+        return Ok(vec![]);
+    }
+    let mut rows = selected(inst, group, previous.ts + STEP, hi, cache).await?;
+    let mut floor = previous.visible().max(start + 1);
     for row in &mut rows {
-        if row.ts <= start {
-            row.visible_at = Some(row.visible().max(start + 1))
+        if row.visible() < floor {
+            row.visible_at = Some(floor);
         }
+        floor = row.visible();
     }
     Ok(rows)
 }
@@ -287,6 +405,31 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn priority_fills_only_unpublished_buckets_without_moving_visibility() {
+        let row = |ts, value, visible_at| OpenInterest {
+            ts,
+            value,
+            visible_at,
+        };
+        let mut map = std::collections::BTreeMap::new();
+        choose_points(&mut map, vec![row(300, 1., None), row(900, 3., None)]);
+        choose_points(
+            &mut map,
+            vec![
+                row(300, 10., None),
+                row(600, 20., Some(620)),
+                row(900, 30., None),
+            ],
+        );
+        let rows = map.into_values().collect::<Vec<_>>();
+        assert_eq!(
+            rows.iter().map(|p| p.value).collect::<Vec<_>>(),
+            [1., 20., 3.]
+        );
+        assert_eq!(OpenInterest::at(&rows, 600, 619), None);
+        assert_eq!(OpenInterest::at(&rows, 600, 620), Some(20.));
+    }
     #[test]
     fn aggregate_requires_every_leg_at_the_same_time_and_obeys_visibility() -> Result<()> {
         let q = |ts, value, visible_at| OpenInterest {

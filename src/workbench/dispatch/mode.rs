@@ -1,6 +1,7 @@
 //! Check the live account after warm-up. A switch is a single, non-retried
 //! setting change, never an order or a recurring part of the trading loop.
 use super::{Duration, PositionMode, Runner, sleep};
+use crate::exchange::private::confirm_read;
 use crate::workbench::consent::{ContractPermit, ModePermit};
 use anyhow::{Result, ensure};
 
@@ -26,24 +27,31 @@ impl Runner<'_> {
             self.task.preparing(self.db, "checking").await?,
             "任务已停止，取消核对"
         );
-        let from = self.flat_mode(capital).await?;
-        if let Some(slot) = self.task.isolation.as_deref() {
-            ensure!(
-                self.task.symbol == symbol
-                    && slot.mode == to
-                    && slot.budget == capital
-                    && self.api.margin == crate::exchange::private::MarginMode::Isolated,
-                "逐仓任务预算、合约或持仓模式与授权不符"
-            );
-        }
-        ensure!(
-            from == to || !self.peers().await?.any(),
-            "其他逐仓任务仍在运行，不能切换账户持仓模式"
-        );
-        let proposal = self
-            .api
-            .adjustment(&self.account.id, symbol, from, to, leverage)
+        let mut recovery = super::Recovery::new(self.db, self.task, &self.account.exchange);
+        let (from, proposal) = recovery
+            .prepare("核对账户配置", || async {
+                let from = self.flat_mode(capital).await?;
+                if let Some(slot) = self.task.isolation.as_deref() {
+                    ensure!(
+                        self.task.symbol == symbol
+                            && slot.mode == to
+                            && slot.budget == capital
+                            && self.api.margin == crate::exchange::private::MarginMode::Isolated,
+                        "逐仓任务预算、合约或持仓模式与授权不符"
+                    );
+                }
+                ensure!(
+                    from == to || !self.peers().await?.any(),
+                    "其他逐仓任务仍在运行，不能切换账户持仓模式"
+                );
+                let proposal = self
+                    .api
+                    .adjustment(&self.account.id, symbol, from, to, leverage)
+                    .await?;
+                Ok((from, proposal))
+            })
             .await?;
+        recovery.resume(None, super::recovery::now()).await?;
         let ready = || async {
             ensure!(
                 self.task.current(self.db).await?
@@ -94,14 +102,21 @@ impl Runner<'_> {
             self.task.preparing(self.db, "verifying").await?,
             "任务已停止，取消复核"
         );
-        ensure!(
-            self.flat_mode(capital).await? == to,
-            "持仓模式已变化，请重新核对"
-        );
-        self.api
-            .verify_flat_orders(&self.peers().await?.symbols)
+        let mut recovery = super::Recovery::new(self.db, self.task, &self.account.exchange);
+        recovery
+            .prepare("交易所设置只读复核", || async {
+                ensure!(
+                    self.flat_mode(capital).await? == to,
+                    "持仓模式已变化，请重新核对"
+                );
+                self.api
+                    .verify_flat_orders(&self.peers().await?.symbols)
+                    .await?;
+                self.api.verify_leverage(symbol, leverage, to).await?;
+                Ok(())
+            })
             .await?;
-        self.api.verify_leverage(symbol, leverage, to).await?;
+        recovery.resume(None, super::recovery::now()).await?;
         ensure!(
             self.task.preparing(self.db, "verified").await?,
             "任务已停止"
@@ -110,17 +125,23 @@ impl Runner<'_> {
     }
 
     async fn prepare_mode(&self, from: PositionMode, to: PositionMode, capital: f64) -> Result<()> {
-        ensure!(
-            self.flat_mode(capital).await? == from,
-            "持仓模式已变化，请重新核对"
-        );
-        self.api.verify_flat_orders(&[]).await?;
-        if from != to {
-            self.api.verify_switch_scope(from).await?;
+        confirm_read("mode_prewrite", || async {
             ensure!(
                 self.flat_mode(capital).await? == from,
-                "账户持仓模式已变化，请重新核对"
+                "持仓模式已变化，请重新核对"
             );
+            self.api.verify_flat_orders(&[]).await?;
+            if from != to {
+                self.api.verify_switch_scope(from).await?;
+                ensure!(
+                    self.flat_mode(capital).await? == from,
+                    "账户持仓模式已变化，请重新核对"
+                );
+            }
+            Ok(())
+        })
+        .await?;
+        if from != to {
             let permit = ModePermit::claim(self.db, self.task, &self.account, from, to).await?;
             ensure!(
                 self.task.current(self.db).await?,
@@ -145,9 +166,17 @@ impl Runner<'_> {
             if delay > 0 {
                 sleep(Duration::from_millis(delay)).await;
             }
-            if self.flat_mode(capital).await? == to {
+            if confirm_read("mode_readback", || async {
+                if self.flat_mode(capital).await? != to {
+                    return Ok(false);
+                }
                 self.api.verify_flat_orders(&[]).await?;
-                return self.api.verify_switch_scope(to).await;
+                self.api.verify_switch_scope(to).await?;
+                Ok(true)
+            })
+            .await?
+            {
+                return Ok(());
             }
         }
         anyhow::bail!("交易所回读的持仓模式与策略不一致")

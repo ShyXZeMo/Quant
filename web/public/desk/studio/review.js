@@ -105,6 +105,7 @@ function renderStrategySummary(){
   const execution=[PositionSizing.routeTitle(state.sizing),...(position?.sizing?[]:[activeSizing().method.title]),position?positionDescription(position):"沿用历史仓位及退出",marketFilterSummary(filters,defaults,demo,["max_spread_bps","min_depth_usdt"]),...layerText("execution")];
   if(draft.decision_rules)for(const k of ["exit_long","exit_short"])execution.push(groupNames[k]+" "+groupSummary(draft.decision_rules.groups[k]));
   const items=[["数据输入",[$("paper-symbol").value,draft.score_timing==="intrabar"?"盘中成交价及当前各周期 K 线":quote?"收盘与盘口按引用分别评估":"已收盘 K 线",envLabel(draft.execution_modules?rt.mode:demo?"testnet":rt.mode)].join(" · ")],[factorLayers.regime,environment.join("。")],[factorLayers.alpha,candidate.join("。")],[factorLayers.execution,execution.join("。")]];
+  if(draft.data_sources)items[0][1]+=" · "+QuantExecution.describe(draft,"账户",QuantExecution.usesInterest(draft));
   for(const [title,detail] of items){
     const item=el("div");item.append(el("dt",title),el("dd",detail));review.append(item);
   }
@@ -196,7 +197,7 @@ function formControls(){
   if(state.draft?.rules){updateCatalogControls();factorControls();StrategyComponents.sync();return;}
   const base=state.draft?.id==="baseline"&&!state.isNew, selected=!!state.draft, busy=state.profileBusy;
   const demo=editingDemo(),locked=!selected||base||demo||!!busy||state.readOnly;
-  strategyInterest.draw("strategy",selected&&!base&&!demo&&!StrategyComponents.precise(),undefined,QuantExecution.needsInterest(decisionEdit||state.draft),locked);
+  strategyInterest.draw("strategy",selected&&!base&&!demo,undefined,QuantExecution.usesInterest(state.draft,decisionEdit||state.draft),locked,StrategyComponents.precise());
   const legacyStop=state.draft?.custom_position?.signal_stop_ticks;
   const needsPosition=selected&&!positionFor(state.draft),legacyPosition=keepLegacyPosition();
   const band=isBandProfile(state.draft),editable=selected&&!base&&!demo&&!band;
@@ -312,15 +313,17 @@ function explainLaunchMode(){
   }
   const mode=$("launch-mode").value;
   const live=StrategyComponents.realtime();
+  const configured=!!strategyInterest.value().data_sources;
   if(live){
     const m=live.context;
-    txt("launch-mode-note",live.reason||["跟随执行账户",m.contract,ruleModel()?.hedge?"双向共享预算":"单向持仓","默认 "+m.interval+" 秒采样",mode==="paper"?"撮合方式可选":"交易所成交回执"].join(" · "));
+    const venue=configured?"按策略取行情，成交跟随账户":"跟随执行账户";
+    txt("launch-mode-note",live.reason||[venue,m.contract,ruleModel()?.hedge?"双向共享预算":"单向持仓","默认 "+m.interval+" 秒采样",mode==="paper"?"撮合方式可选":"交易所成交回执"].join(" · "));
     return;
   }
   const tip=mode==="paper"?"":QuantLaunch.strategyHint({rules:ruleModel(),
     execution_modules:modulesOn()?{context:{hedge:$("stage-hedge").value==="dual"}}:null});
   const note=mode==="paper"?"可同时选择多个平台和账户。确认前不会启动任务。":
-    "按账户平台跟随公开行情。"+(mode==="live"?"实盘默认关闭，由账户所有者确认本次任务。":"");
+    (configured?"按策略取行情，成交与风控跟随账户。":"按账户平台跟随公开行情。")+(mode==="live"?"实盘默认关闭，由账户所有者确认本次任务。":"");
   txt("launch-mode-note",[tip,note].filter(Boolean).join(" "));
 }
 $("launch-mode").addEventListener("change",explainLaunchMode);

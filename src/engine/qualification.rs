@@ -100,6 +100,10 @@ pub(super) struct Qualification {
     blocked_until: i64,
 }
 impl Qualification {
+    pub(super) fn discard_pending(&mut self) {
+        self.pulse = None;
+        self.pending.clear();
+    }
     fn propose(&mut self, plan: &Plan, market: &Market, b: Bar) -> Result<Option<Candidate>> {
         let config = plan
             .strategy

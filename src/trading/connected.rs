@@ -18,6 +18,7 @@ pub(crate) struct Session {
     plan: Plan,
     job: Job,
     book: crate::exchange::PaperBook,
+    decision: Option<(Bar, crate::engine::Equity)>,
 }
 
 impl Session {
@@ -111,7 +112,37 @@ impl Session {
             image,
             digest,
             book: Default::default(),
+            decision: None,
         })
+    }
+
+    pub(crate) fn risk_only(&mut self, blocked: bool) {
+        self.image.state.set_risk_only(blocked);
+    }
+
+    /// Only for a local intent positively known never to have reached the
+    /// exchange. Record the cancellation without revaluing cash.
+    pub(crate) async fn skip_unsent(&mut self, order: &Order) -> Result<()> {
+        let (bar, point) = self.decision.as_ref().context("缺少未发送委托的决策")?;
+        let state = &mut self.image.state;
+        let leg = &mut state.account.legs[order.side.index()];
+        ensure!(
+            order.action.increase() && order.filled == 0 && leg.order.as_ref() == Some(order),
+            "只允许跳过未发送且未成交的增仓委托"
+        );
+        leg.order = None;
+        state.cancelled += 1;
+        let step = crate::engine::Step {
+            observed_ms: state.evaluated_ms,
+            orders: vec![],
+            fills: vec![],
+            signal: None,
+            cancelled: vec![order.id],
+            point: point.clone(),
+        };
+        self.trader
+            .record_trade(&self.image, *bar, step, vec![], None)
+            .await
     }
 
     pub(crate) async fn flush_funding(&mut self, through: i64) -> Result<()> {
@@ -171,6 +202,9 @@ impl Session {
             .state
             .intrabar(&self.job, &self.plan, bar, ms, &receipts)?;
         ensure!(step.cancelled.is_empty(), "存在未经交易所确认的撤单");
+        if !step.orders.is_empty() {
+            self.decision = Some((bar, step.point.clone()));
+        }
         let orders = step.orders.clone();
         self.trader
             .record_trade(&self.image, bar, step, fills, old)
@@ -234,6 +268,9 @@ impl Session {
             self.trader.key.environment == "paper" || step.cancelled.is_empty(),
             "存在未经交易所确认的撤单"
         );
+        if !step.orders.is_empty() {
+            self.decision = Some((bar, step.point.clone()));
+        }
         let orders = step.orders.clone();
         self.track(ms, &orders);
         self.trader
@@ -304,6 +341,9 @@ impl Session {
         self.track(bar.ts * 1000, &step.orders);
         self.digest.push(bar);
         self.image.history = self.digest.hex();
+        if !step.orders.is_empty() {
+            self.decision = Some((bar, step.point.clone()));
+        }
         let orders = step.orders.clone();
         let _lock = self.trader.store.execution_guard().await?;
         self.trader
@@ -358,6 +398,70 @@ mod tests {
         assert!(Session::ordered(other, job, 60).await.is_err());
         Ok(())
     }
+    #[tokio::test]
+    async fn recovery_needs_new_confirmations_and_cancels_only_an_unsent_intent() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let db = Store::open(folder.path()).await?;
+        let mut job: Job = crate::domain::decode(include_bytes!("../../examples/rising.json"))?;
+        job.strategy.period_secs = 180;
+        job.strategy.timing = Timing::Intrabar;
+        job.strategy.first = false;
+        job.strategy.confirm_samples = 2;
+        job.strategy.warmup = 1;
+        job.strategy.clean_warmup = 0;
+        job.data.bars.truncate(3);
+        let start = job.data.bars.last().unwrap().ts;
+        job.data.trade_from = Some(start);
+        let lot = job.instrument.units();
+        let trader = Trader::open(&db, "test", "recovery", &job, false, false).await?;
+        let mut session = Session::ordered(trader, job, 10).await?;
+        let bar = Bar {
+            ts: start,
+            open: 100.,
+            high: 101.,
+            low: 100.,
+            close: 101.,
+            volume: lot,
+            ..Default::default()
+        };
+        let ms = start * 1000 + 100;
+        // Break any positive streak already present in warm-up data.
+        session.risk_only(true);
+        session.risk_only(false);
+        assert!(session.print(bar, Some(bar), ms, vec![]).await?.is_empty());
+        session.risk_only(true);
+        for n in 1..4 {
+            assert!(
+                session
+                    .print(bar, Some(bar), ms + n, vec![])
+                    .await?
+                    .is_empty()
+            );
+        }
+        session.risk_only(false);
+        assert!(
+            session
+                .print(bar, Some(bar), ms + 4, vec![])
+                .await?
+                .is_empty()
+        );
+        let orders = session.print(bar, Some(bar), ms + 5, vec![]).await?;
+        assert_eq!(orders.len(), 1);
+        let before = session.image.state.cancelled;
+        session.skip_unsent(&orders[0]).await?;
+        assert!(session.skip_unsent(&orders[0]).await.is_err());
+        assert_eq!(session.image.state.cancelled, before + 1);
+        assert!(session.paper_fills(bar, ms + 6, Some(lot), 1)?.is_empty());
+        assert_eq!(session.exposure_after(&[])?, [0, 0]);
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM decisions WHERE json_array_length(step,'$.cancelled')=1",
+        )
+        .fetch_one(&session.trader.ledger.db)
+        .await?;
+        assert_eq!(count, 1);
+        Ok(())
+    }
+
     #[tokio::test]
     async fn ordered_same_ms_receipts_advance_independently_of_signal_clock() -> Result<()> {
         let folder = tempfile::tempdir()?;

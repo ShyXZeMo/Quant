@@ -25,8 +25,14 @@ pub(in crate::workbench) struct Raw {
     // Only a transport event triggers a mandatory overlap. Public trade
     // IDs order the records but need not be consecutive on any venue.
     interrupted: Option<&'static str>,
+    // A failed REST call must not consume the right-hand WebSocket proof.
+    required: Option<Print>,
+    // The REST round trip may complete within a single poll. The caller
+    // must still fence older entries before processing the returned rows.
+    repaired: Option<(i64, usize)>,
     marks: broadcast::Receiver<MarkEvent>,
     head: Option<MarkEvent>,
+    mark_loss: bool,
     confirmed_ms: Option<i64>,
     latest_mark: Option<Mark>,
     sealed_before: i64,
@@ -43,8 +49,11 @@ pub(in crate::workbench) fn raw(inst: &Instrument, step: u32) -> Result<Raw> {
         internal: None,
         checked: Instant::now(),
         interrupted: None,
+        required: None,
+        repaired: None,
         marks: tx.marks.subscribe(),
         head: None,
+        mark_loss: false,
         confirmed_ms: None,
         latest_mark: None,
         sealed_before: 0,
@@ -52,6 +61,34 @@ pub(in crate::workbench) fn raw(inst: &Instrument, step: u32) -> Result<Raw> {
 }
 
 impl Raw {
+    fn rejoin(&mut self) -> Result<()> {
+        // Channel keys are per instrument and precision. The step parameter
+        // is used by non-precision bootstrap only. Keep both overlap anchors.
+        let (keep, tx) = channel(&self.contract, 60, true)?;
+        self._keep = keep;
+        self.stream = tx.prints.subscribe();
+        self.marks = tx.marks.subscribe();
+        self.confirmed_ms = None;
+        self.mark_loss = true;
+        self.interrupted = self.last.map(|_| "重新订阅");
+        eprintln!(
+            "market_rejoin venue={} symbol={} last_id={:?}",
+            self.contract.exchange,
+            self.contract.symbol,
+            self.last.map(|p| p.id)
+        );
+        Ok(())
+    }
+    #[cfg(test)]
+    pub fn disconnect_subscriber(&mut self) -> Result<()> {
+        self.rejoin()
+    }
+    pub fn take_repair(&mut self) -> Option<(i64, usize)> {
+        self.repaired.take()
+    }
+    pub fn take_mark_loss(&mut self) -> bool {
+        std::mem::take(&mut self.mark_loss)
+    }
     pub fn mark_price(&self) -> Option<f64> {
         self.latest_mark.map(|m| m.price)
     }
@@ -66,7 +103,19 @@ impl Raw {
                 match self.marks.try_recv() {
                     Ok(v) => v,
                     Err(broadcast::error::TryRecvError::Empty) => break,
-                    Err(_) => anyhow::bail!("实时标记价订阅中断或积压"),
+                    Err(broadcast::error::TryRecvError::Lagged(lost)) => {
+                        eprintln!(
+                            "market_marks venue={} symbol={} dropped={lost} through_ms={through}",
+                            self.contract.exchange, self.contract.symbol
+                        );
+                        self.confirmed_ms = None;
+                        self.mark_loss = true;
+                        continue;
+                    }
+                    Err(broadcast::error::TryRecvError::Closed) => {
+                        self.rejoin()?;
+                        break;
+                    }
                 }
             };
             // Prints and marks are separate streams. A late update for an
@@ -121,6 +170,43 @@ impl Raw {
         Ok(mark)
     }
 
+    pub fn last_ms(&self) -> Option<i64> {
+        self.last.map(|p| p.ms)
+    }
+    /// A verified page is still historical until its right edge has been
+    /// reached. An early row within the TTL is not permission to re-arm.
+    pub fn caught_up(&self) -> bool {
+        self.interrupted.is_none() && self.required.is_none() && self.ready.is_empty()
+    }
+    pub fn interrupted(&self) -> Option<&'static str> {
+        self.interrupted
+    }
+    pub fn market(&self) -> &Instrument {
+        &self.contract
+    }
+    pub fn mark_ready(&self, end: i64) -> bool {
+        self.check_mark(end).is_ok()
+    }
+    // A small number of venues have no sub-minute mark archive. Preserve
+    // the old valuation only, never its freshness. No new mark event.
+    pub(super) fn hold_mark(&mut self, end: i64) -> Result<Mark> {
+        let q = self.latest_mark.context("没有可保留的已核实标记价格")?;
+        ensure!(end > self.sealed_before && q.ms < end, "估值标记价时钟无效");
+        self.sealed_before = end;
+        Ok(q)
+    }
+    pub fn install_close(&mut self, end: i64, price: f64) -> Result<()> {
+        ensure!(
+            end > self.sealed_before
+                && price.is_finite()
+                && price > 0.
+                && self.latest_mark.is_none_or(|v| v.ms < end),
+            "补读标记价格或时间无效"
+        );
+        self.latest_mark = Some(Mark { ms: end - 1, price });
+        self.confirmed_ms = None;
+        Ok(())
+    }
     pub fn awaiting_link(&self) -> bool {
         // After a control event or internal ID the next market print may
         // already be queued. Do not let the wall clock overtake that print.
@@ -135,6 +221,11 @@ impl Raw {
         }
     }
     pub async fn poll(&mut self, wait: Duration) -> Result<Option<Print>> {
+        if let (Some(a), Some(p), Some(reason)) = (self.last, self.required, self.interrupted) {
+            self.repair(a, p, reason).await?;
+            self.interrupted = None;
+            self.required = None;
+        }
         if self.ready.is_empty() {
             // A quiet market is not a disconnect. If the socket resumes
             // during a precautionary REST probe, process the stream event
@@ -144,6 +235,7 @@ impl Raw {
                 Err(_)
                     if self.checked.elapsed() >= Duration::from_secs(2)
                         && self.last.is_some()
+                        && self.interrupted.is_none()
                         && self.internal.is_none() =>
                 {
                     let anchor = self.last.unwrap();
@@ -198,7 +290,9 @@ impl Raw {
                             );
                         }
                         if let Some(reason) = self.interrupted {
+                            self.required = Some(p);
                             self.repair(a, p, reason).await?;
+                            self.required = None;
                         } else {
                             self.ready.push_back(p);
                         }
@@ -212,7 +306,7 @@ impl Raw {
                 Err(broadcast::error::RecvError::Lagged(_)) => {
                     self.interrupted = self.last.map(|_| "订阅积压")
                 }
-                Err(broadcast::error::RecvError::Closed) => anyhow::bail!("逐笔订阅已关闭"),
+                Err(broadcast::error::RecvError::Closed) => self.rejoin()?,
             }
         }
         self.dequeue()
@@ -242,6 +336,13 @@ impl Raw {
 
     async fn repair(&mut self, anchor: Print, required: Print, reason: &str) -> Result<()> {
         let feed = Feed::new(&self.contract, 60)?;
+        let started = Instant::now();
+        let venue = &self.contract.exchange;
+        let symbol = &self.contract.symbol;
+        eprintln!(
+            "market_gap venue={venue} symbol={symbol} reason={reason} from_ms={} until_ms={} from_id={} until_id={}",
+            anchor.ms, required.ms, anchor.id, required.id
+        );
         let rows = recover_overlap(&feed, anchor, required, quotes::live_tail)
             .await
             .with_context(|| {
@@ -257,6 +358,14 @@ impl Raw {
                 "补读与内部成交编号冲突"
             );
         }
+        eprintln!(
+            "market_repair venue={venue} symbol={symbol} from_id={} until_id={} prints={} elapsed_ms={}",
+            anchor.id,
+            required.id,
+            rows.len(),
+            started.elapsed().as_millis()
+        );
+        self.repaired = Some((anchor.ms, rows.len()));
         self.ready.extend(rows);
         self.checked = Instant::now();
         Ok(())
@@ -291,17 +400,33 @@ async fn recover_overlap<F: Future<Output = Result<Vec<u8>>>>(
         match timeout(Duration::from_millis(budget), request(url)).await {
             Ok(Ok(bytes)) => match feed.recover(&bytes, anchor, Some(required)) {
                 Ok(rows) => return Ok(rows),
-                Err(e) => {
+                Err(e) if e.is::<crate::exchange::public::precision::MissingPrint>() => {
+                    if wide && publish_ms == 3000 {
+                        let page: serde_json::Value = serde_json::from_slice(&bytes)?;
+                        if page
+                            .as_array()
+                            .or_else(|| page["data"].as_array())
+                            .is_some_and(|rows| rows.len() >= 100)
+                        {
+                            return feed.recover_pages(anchor, required, &mut request).await;
+                        }
+                    }
                     offset = feed
                         .older_gate_page(&bytes, anchor, required)?
                         .map_or(0, |by| (offset + by).min(7000));
                     wide = true;
                     last = Some(e);
                 }
+                Err(e) => return Err(e),
             },
             Ok(Err(e)) if quotes::temporary(&e) => last = Some(e),
             Ok(Err(e)) => return Err(e),
-            Err(_) => last = Some(anyhow::anyhow!("逐笔补读超时（单次等待 {budget} 毫秒）")),
+            Err(e) => {
+                last = Some(
+                    anyhow::Error::new(e)
+                        .context(format!("逐笔补读超时（单次等待 {budget} 毫秒）")),
+                )
+            }
         }
     }
     Err(last.unwrap()).context("已补读 3 次")
@@ -334,8 +459,11 @@ mod tests {
             internal: None,
             checked: Instant::now(),
             interrupted: None,
+            required: None,
+            repaired: None,
             marks,
             head: None,
+            mark_loss: false,
             confirmed_ms: None,
             latest_mark: None,
             sealed_before: 0,
@@ -351,6 +479,108 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn repaired_prints_inside_ttl_stay_blocked_through_the_right_edge() -> Result<()> {
+        use crate::workbench::{
+            layered::markets::Markets,
+            recovery::{self, Recovery},
+            ticks::Stream,
+        };
+        let (tx, ticks) = broadcast::channel(8);
+        let (_marks, rx) = broadcast::channel(8);
+        let at = recovery::now() - 100;
+        tx.send(Some(TradeUpdate::Market(print(10, at - 500))))?;
+        let mut stream = Stream::from_raw(reader(ticks, rx)).await?;
+        stream.raw.latest_mark = Some(Mark {
+            ms: at - 300,
+            price: 100.,
+        });
+        stream.next = None;
+        stream
+            .raw
+            .ready
+            .extend([print(11, at), print(12, at + 10), print(13, at + 20)]);
+        stream.raw.repaired = Some((at - 500, 3));
+        let mut markets = Markets {
+            execution: stream,
+            signal: None,
+        };
+        let mut rec = Recovery::default();
+        for i in 0..3 {
+            markets.poll(&mut rec, None, at / 1000 + 10).await?;
+            let ms = markets.execution.next.unwrap().ms;
+            markets.observed(&mut rec, None, ms).await?;
+            assert_eq!(rec.active(), i < 2);
+            assert!(rec.blocked(ms, recovery::ENTRY_MS));
+            markets.execution.next = None;
+        }
+        assert!(rec.fence().is_some_and(|t| t >= at + 20));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn delayed_10s_stream_keeps_empty_windows_then_waits_for_a_fresh_signal() -> Result<()> {
+        use crate::workbench::{
+            layered::markets::Markets,
+            recovery::{self, Recovery},
+            ticks::Stream,
+        };
+        let (tx, ticks) = broadcast::channel(32);
+        let (marks, rx) = broadcast::channel(32);
+        let mut rec = Recovery::default();
+        let now = recovery::now();
+        let start = now / 10000 * 10 - 30;
+        let first = print(2, start * 1000 + 1);
+        for p in [print(1, start * 1000 - 1), first] {
+            tx.send(Some(TradeUpdate::Market(p)))?;
+        }
+        for n in 0..4 {
+            marks.send(MarkEvent::Quote(Mark {
+                ms: (start + n * 10) * 1000 - 1,
+                price: 101. + n as f64,
+            }))?;
+        }
+        let mut stream = Stream::from_raw(reader(ticks, rx)).await?;
+        stream.align(start).await?;
+        let mut markets = Markets {
+            execution: stream,
+            signal: None,
+        };
+        markets.poll(&mut rec, None, start + 10).await?;
+        assert!(rec.active() && rec.blocked(first.ms, 5000));
+        let s = &mut markets.execution;
+        assert_eq!(s.next.take(), Some(first));
+        s.push(first, start + 10)?;
+        tx.send(None)?;
+        // Reconnection supplies the exact anchor, no synthetic fills.
+        tx.send(Some(TradeUpdate::Market(first)))?;
+        let next = print(900, now);
+        tx.send(Some(TradeUpdate::Market(next)))?;
+        markets.poll(&mut rec, None, start + 10).await?;
+        assert!(markets.awaiting_link());
+        while markets.next().is_none() {
+            markets.poll(&mut rec, None, start + 10).await?;
+        }
+        assert_eq!(markets.next(), Some((next, false)));
+        for n in 1..=3 {
+            let end = start + 10 * n;
+            markets.execution.raw.marks_through(end * 1000 - 1)?;
+            let (ex, obs, held) = markets.close_windows(&mut rec, None, end, 10).await?;
+            assert!(!held && ex.bar.ts == end && obs.bar.ts == end);
+            assert_eq!(ex.bar.mark, Some(101. + n as f64));
+            assert_eq!(ex.bar.volume, if n == 1 { first.volume } else { 0. });
+            assert!(rec.blocked(end * 1000, 5000));
+            if n < 3 {
+                markets.caught_up(&mut rec, None, end, 10).await?;
+                assert!(rec.active());
+            }
+        }
+        markets.observed(&mut rec, None, now).await?;
+        assert!(!rec.active() && rec.blocked(now, 5000));
+        assert!(!rec.blocked(rec.fence().unwrap() + 1, 5000));
+        assert_eq!(markets.execution.next, Some(next));
+        Ok(())
+    }
     #[tokio::test]
     async fn gate_internal_ids_never_become_market_prints() -> Result<()> {
         let (tx, ticks) = broadcast::channel(16);

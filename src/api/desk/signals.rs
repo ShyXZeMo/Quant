@@ -51,12 +51,23 @@ pub(super) async fn signals(
     };
     validate_range(&q)?;
     if calibration::selected(&q.profile) {
-        if q.data_sources.is_some()
-            || crate::workbench::profile::data_sources(&q.profile)?.is_some()
-            || !crate::workbench::profile::interest_markets(&q.profile, q.aggregate_exchanges)?
-                .is_empty()
-        {
-            return Err(anyhow::anyhow!("已绑定的模型使用原始信号行情").into());
+        let (selected, legacy) = crate::workbench::profile::selection(
+            &q.profile,
+            q.data_sources,
+            q.aggregate_exchanges,
+        )?;
+        if !legacy.is_empty() {
+            return Err(anyhow::anyhow!("精细分仓请使用独立行情配置").into());
+        }
+        // A requested override can render a matching cached projection, but
+        // the queue only admits the exact saved profile. Do not modify it on disk.
+        let mut profile = q.profile;
+        if selected != crate::workbench::profile::data_sources(&profile)? {
+            if let Some(settings) = selected {
+                profile["data_sources"] = json!(settings);
+            } else if let Some(fields) = profile.as_object_mut() {
+                fields.remove("data_sources");
+            }
         }
         if !matches!(tape, Source::Public) {
             return Err(anyhow::anyhow!("校准历史多空请切至对应交易所的公开行情").into());
@@ -64,7 +75,7 @@ pub(super) async fn signals(
         let request = calibration::directions::Query {
             venue: tape.venue(q.exchange.as_deref())?,
             symbol: q.symbol,
-            profile: q.profile,
+            profile,
             start: q.start,
             end: q.end,
         };

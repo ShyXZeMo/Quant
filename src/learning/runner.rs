@@ -124,6 +124,9 @@ impl Recipe {
 
 pub struct Sources<'a> {
     pub candles: &'a [[f64; 6]],
+    pub signal_bars: &'a [Bar],
+    pub preview: Option<Bar>,
+    pub interest: &'a [crate::market::OpenInterest],
     pub cross: Option<Cross<'a>>,
     pub prices: Option<Prices<'a>>,
     pub ensembles: &'a [Ensemble],
@@ -323,12 +326,12 @@ impl Cursor {
     pub fn prime(
         &mut self,
         p: &Pipeline,
-        series: &[[f64; 6]],
+        source: &Sources,
         start: i64,
         out: &mut impl Sink,
     ) -> Result<()> {
-        for row in series.iter().take_while(|r| r[0] <= start as f64) {
-            self.commit(p, *row, out)?;
+        for row in source.candles.iter().take_while(|r| r[0] <= start as f64) {
+            self.commit(p, *row, source.interest, out)?;
         }
         self.last = start;
         Ok(())
@@ -427,7 +430,13 @@ impl Cursor {
         }
         self.flush(out)
     }
-    pub fn commit(&mut self, p: &Pipeline, row: [f64; 6], out: &mut impl Sink) -> Result<()> {
+    pub fn commit(
+        &mut self,
+        p: &Pipeline,
+        row: [f64; 6],
+        interest: &[crate::market::OpenInterest],
+        out: &mut impl Sink,
+    ) -> Result<()> {
         let [ts, open, high, low, close, volume] = row;
         let b = Bar {
             ts: ts as i64,
@@ -441,7 +450,7 @@ impl Cursor {
             liquidity_lots: None,
             funding_bps: None,
         };
-        self.sampler.commit(p.plan, b, 300);
+        self.sampler.commit_with_interest(p.plan, b, 300, interest);
         if b.ts % p.management.period == 0
             && let Some(f) = self.sampler.frame()
             && f.ts == b.ts
@@ -703,7 +712,7 @@ impl Cursor {
         }
         if let Some(k) = candle {
             ensure!(k[0] == bar.ts as f64, "主周期收盘时间不一致");
-            self.commit(p, k, out)?;
+            self.commit(p, k, data.interest, out)?;
         }
         if empty {
             self.last = bar.ts;
@@ -783,12 +792,31 @@ impl Cursor {
         // Existing calibrated samples and their labels use seconds as
         // identity. Re-evaluate price and risk on every due print, but never
         // grant a second admission for an already emitted signal timestamp.
+        // Signal OHLCV may come from a different venue or a synchronous
+        // basket. Risk, the next executable quote and the fill path keep b.
+        let input = if let Some(frame) = data.preview {
+            ensure!(frame.ts == t, "独立信号采样时点不匹配");
+            frame
+        } else if !data.signal_bars.is_empty() {
+            ensure!(observed.is_none(), "不得将历史收盘行情用于盘中信号");
+            let n = data
+                .signal_bars
+                .binary_search_by_key(&t, |r| r.ts)
+                .map_err(|_| anyhow::anyhow!("指定来源的收盘行情存在缺口"))?;
+            data.signal_bars[n]
+        } else {
+            b
+        };
         let raw = if observed.is_some() {
             (self.signal != t)
-                .then(|| self.sampler.preview(p.plan, b, capital))
+                .then(|| {
+                    self.sampler
+                        .signal(p.plan, input, capital, false, true, data.interest)
+                })
                 .flatten()
         } else if !boundary || (p.config.sample_closes && t % m.period == 0) {
-            self.sampler.evaluate(p.plan, b, capital, boundary)
+            self.sampler
+                .signal(p.plan, input, capital, boundary, false, data.interest)
         } else {
             None
         };

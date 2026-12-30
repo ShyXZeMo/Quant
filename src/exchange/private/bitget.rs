@@ -79,7 +79,11 @@ pub(super) fn levels(
         .map(|value| {
             let leverage = amount(value).with_context(|| format!("Bitget {name} 杠杆无法核验"))?;
             ensure!(leverage > 0., "Bitget {name} 杠杆无效");
-            Ok(Level { margin, leverage })
+            Ok(Level {
+                margin,
+                leverage,
+                leverage_max: None,
+            })
         })
         .collect()
 }
@@ -101,7 +105,7 @@ impl Target<'_> {
         R: Future<Output = Result<Value>>,
         W: Future<Output = Result<()>>,
     {
-        let changes = self.changes(&read().await?)?;
+        let changes = self.changes(&super::confirm_read("bitget_prewrite", &read).await?)?;
         if changes.is_empty() {
             return Ok(false);
         }
@@ -115,22 +119,21 @@ impl Target<'_> {
                 );
             }
         }
-        let verify = || async {
-            let data = read()
+        let mut delays = [250, 600].into_iter();
+        loop {
+            let data = super::confirm_read("bitget_readback", &read)
                 .await
                 .context("Bitget 设置后未取得账户回执，请核对合约设置，未下单")?;
-            self.verify(&data)
-        };
-        for delay in [250, 600] {
-            if verify().await.is_ok() {
+            // Propagation lag can produce a matching contract with old
+            // levels. A rejected read must not be treated as propagation.
+            let Err(err) = self.verify(&data) else {
                 return Ok(true);
-            }
+            };
+            let Some(delay) = delays.next() else {
+                bail!("{err}。自动设置后复核未通过，未下单");
+            };
             sleep(Duration::from_millis(delay)).await;
         }
-        verify()
-            .await
-            .map_err(|error| anyhow::anyhow!("{error}。自动设置后复核未通过，未下单"))?;
-        Ok(true)
     }
     fn changes(&self, data: &Value) -> Result<Vec<Value>> {
         let levels = levels(self.name, self.margin, self.mode, data)?;

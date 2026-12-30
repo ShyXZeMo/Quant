@@ -1,15 +1,10 @@
-//! Read-only chart of confirmed reference entries. The decision clock, not
-//! the earlier raw pulse or a later exit, determines a marker's visibility.
-use super::{Head, Signals, Source, Stamp, archive, home};
-use crate::{
-    backtest::calibrated,
-    domain::{decode, fingerprint},
-    learning::{release::Projection, runner::Sink, screen::Impulse},
-};
-use anyhow::{Context, Result, ensure};
+//! Chart directions are recomputed from observations. Only the decision
+//! clock can make a confirmed marker visible.
+use super::Signals;
+use crate::learning::{release::Projection, runner::Sink, screen::Impulse};
+use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use std::path::Path;
+use serde_json::Value;
 
 const LIMIT: usize = 50_000;
 pub(super) const HEAD_LIMIT: u64 = 8 * 1024 * 1024;
@@ -24,7 +19,7 @@ pub(super) struct Point {
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 pub(super) struct History {
-    since: i64,
+    pub(super) since: i64,
     rows: Vec<Point>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) replay: Vec<Replayed>,
@@ -40,46 +35,6 @@ pub(super) struct Replayed {
     pub marks: u32,
     pub prints: bool,
 }
-impl Replayed {
-    fn contains(&self, ts: f64) -> bool {
-        self.start as f64 <= ts && ts < self.end as f64
-    }
-}
-impl Head {
-    pub(super) fn missing(&self, base: i64) -> Result<Vec<[i64; 2]>> {
-        let since = self.history.as_ref().map_or(self.at, |h| h.since);
-        ensure!(base <= since && since <= self.at, "增量信号边界无效");
-        let mut missing = Vec::new();
-        if since > base {
-            missing.push([base, since]);
-        }
-        let mut prev = base;
-        for &[a, b] in &self.gaps {
-            ensure!(prev <= a && a < b && b <= self.at, "增量信号缺口无效");
-            prev = b;
-            if b > since {
-                missing.push([a.max(since), b]);
-            }
-        }
-        Ok(missing)
-    }
-}
-
-fn confirmed(head: &Head, base: i64) -> Result<Vec<[i64; 2]>> {
-    let mut verified = Vec::new();
-    let mut start = base;
-    for [a, b] in head.missing(base)? {
-        if a > start {
-            verified.push([start, a]);
-        }
-        start = b;
-    }
-    if start < head.at {
-        verified.push([start, head.at]);
-    }
-    Ok(verified)
-}
-
 impl History {
     pub(super) fn new(since: i64) -> Self {
         Self {
@@ -141,10 +96,11 @@ impl History {
         }
         // The learner can report the same open reference at every sample,
         // and opposite sides can settle out of order.
-        let Err(at) = self
-            .rows
-            .binary_search_by(|p| p.ts.total_cmp(&row.ts).then(p.pulse.cmp(&row.pulse)))
-        else {
+        let Err(at) = self.rows.binary_search_by(|p| {
+            p.ts.total_cmp(&row.ts)
+                .then(p.pulse.cmp(&row.pulse))
+                .then(p.side.cmp(&row.side))
+        }) else {
             return;
         };
         self.rows.insert(at, row);
@@ -155,12 +111,15 @@ impl History {
 }
 
 pub(super) struct Observer<'a> {
-    pub(super) history: &'a mut History,
+    pub(super) history: Option<&'a mut History>,
     pub(super) recent: &'a mut Signals,
 }
 impl Sink for Observer<'_> {
     fn changed(&mut self, p: &Projection) -> Result<()> {
-        self.history.record(Point {
+        let Some(history) = &mut self.history else {
+            return Ok(());
+        };
+        history.record(Point {
             ts: p.start,
             pulse: p.order.pulse.at,
             side: p.order.side,
@@ -192,139 +151,50 @@ impl Query {
         access: &crate::workspace::Access,
         visible: Option<[i64; 2]>,
     ) -> Result<Value> {
-        let workspace = &access.workspace;
-        if let Some(view) = visible {
-            return super::viewport::page(self, db, access, view).await;
-        }
-        let root = home::root(db, workspace)?;
-        let signals = crate::workbench::calibrated::root(db, workspace);
-        let result = tokio::task::spawn_blocking(move || self.read(&root, &signals)).await?;
-        match result {
-            Err(err)
-                if err
-                    .downcast_ref::<std::io::Error>()
-                    .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
-            {
-                anyhow::bail!("当前工作区尚无该策略版本的完整信号归档")
-            }
-            other => other,
-        }
+        let view = visible.unwrap_or([self.start, self.end]);
+        super::viewport::page(self, db, access, view).await
     }
+}
 
-    pub(crate) fn read(self, root: &Path, signals: &Path) -> Result<Value> {
-        let source = Source::local(root, signals, &self.profile)?;
-        self.verified(&source, signals)
-    }
-    pub(super) fn verified(&self, source: &Source, signals: &Path) -> Result<Value> {
-        let data = &source.bundle.index;
-        ensure!(
-            data.symbol == self.symbol && data.venue == self.venue,
-            "此策略的历史信号归档对应 {} {}，请切换图表行情",
-            data.venue,
-            data.symbol
-        );
-        let key = archive::key(&source.program, &source.bundle)?;
-        let dir = source.cache.join(&key);
-        let status = home::read(&dir.join("status.json"), 65536)
-            .context("当前策略参数尚无已校验的信号归档")?;
-        let stamp: Stamp = decode(&status)?;
-        let src = stamp.source;
-        let mut policy = source.program.profile.execution_modules.clone();
-        ensure!(
-            src.start == data.start
-                && src.until == data.until
-                && src.inputs == policy.calibrated.inputs
-                && src.archive.len() == 64
-                && src.archive.bytes().all(|b| b.is_ascii_hexdigit()),
-            "历史信号归档版本不匹配"
-        );
-        policy.calibrated = src;
-        let path = signals.join(&policy.calibrated.archive);
-        let base = calibrated::admissions(&path, &policy)?;
-        let head = Head::read(&dir, &key)?;
-        let mut coverage = vec![[data.start, data.until]];
-        let mut rows = vec![];
-        let mut latest = None;
-        let mut collect = |p: Point| -> Result<()> {
-            latest = Some(latest.map_or(p.ts, |t: f64| t.max(p.ts)));
-            if p.ts >= self.start as f64 && p.ts < self.end as f64 {
-                ensure!(rows.len() < LIMIT, "图表信号过多，请缩小区间");
-                rows.push(p);
-            }
-            Ok(())
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn simultaneous_sides_survive_deduplication_and_trimmed_data_is_not_coverage() -> Result<()> {
+        let mut history = History::new(10);
+        let point = Point {
+            ts: 11.,
+            pulse: 10,
+            side: 1,
+            price: 100.,
         };
-        for (ts, e) in base {
-            collect(Point {
-                ts,
-                pulse: e.id,
-                side: e.side,
-                price: e.quote,
-            })?;
+        for side in [1, -1, 1, -1] {
+            history.record(Point { side, ..point });
         }
-        let mut repaired = Vec::new();
-        let mut progress = None;
-        if let Some(h) = &head {
-            let verified = confirmed(h, data.until)?;
-            if let Some(tail) = &h.history {
-                for &row in tail.checked(data.until, h.at)? {
-                    if verified
-                        .iter()
-                        .any(|&[a, b]| row.ts >= a as f64 && row.ts < b as f64)
-                    {
-                        collect(row)?;
-                    }
-                }
-            }
-            coverage.extend(verified);
-            let holes = h.missing(data.until)?;
-            let extra = if holes.is_empty() {
-                None
-            } else {
-                Head::read(&dir.join("history"), &key).ok().flatten()
-            };
-            let through = extra.as_ref().map_or(data.until, |x| x.at);
-            progress = super::repair::status(&dir, &holes, through);
-            if let Some(extra) = extra
-                && let Some(history) = extra.history
-            {
-                let mut prior = history.since;
-                for &run in &history.replay {
-                    ensure!(
-                        run.start >= prior
-                            && run.end > run.start
-                            && run.end <= extra.at
-                            && run.seconds > 0
-                            && run.marks > 0,
-                        "历史补算范围无效"
-                    );
-                    prior = run.end;
-                    for &[a, b] in &holes {
-                        let (start, end) = (run.start.max(a), run.end.min(b));
-                        if start >= end {
-                            continue;
-                        }
-                        repaired.push(Replayed { start, end, ..run });
-                        coverage.push([start, end]);
-                    }
-                }
-                for &row in history.checked(data.until, extra.at)? {
-                    let k = repaired.partition_point(|r| r.end as f64 <= row.ts);
-                    if repaired.get(k).is_some_and(|r| r.contains(row.ts)) {
-                        collect(row)?;
-                    }
-                }
-            }
+        let rows = history.checked(10, 12)?;
+        assert_eq!(rows.len(), 2);
+        assert_ne!(rows[0].side, rows[1].side);
+        let end = 20 + LIMIT as i64;
+        history.covered(Replayed {
+            start: 10,
+            end,
+            seconds: 10,
+            marks: 10,
+            prints: true,
+        });
+        for at in 20..end {
+            history.record(Point {
+                ts: at as f64,
+                pulse: at,
+                ..point
+            });
         }
-        coverage.sort_unstable();
-        rows.sort_by(|a, b| a.ts.total_cmp(&b.ts).then(a.pulse.cmp(&b.pulse)));
-        rows.dedup_by_key(|row| (row.ts.to_bits(), row.pulse));
-        Ok(
-            json!({"status":"ready","projection":true,"symbol":self.symbol,"exchange":self.venue,
-            "profile_id":self.profile["id"],"profile_fingerprint":fingerprint(&self.profile)?,
-            "signal_version":key,"start":self.start,"end":self.end,
-            "sample_seconds":data.interval,"timing":"quote","coverage":coverage,
-            "archive_range":[data.start,data.until],"replayed":repaired,"history_repair":progress,
-            "archive":policy.calibrated.archive,"latest_ts":latest,"rows":rows}),
-        )
+        assert!(history.since > 10);
+        assert_eq!(history.replay[0].start, history.since);
+        let kept = history.checked(10, end)?;
+        assert!(kept.len() < LIMIT && kept[0].ts >= history.since as f64);
+        assert_eq!(kept.last().unwrap().ts, (end - 1) as f64);
+        Ok(())
     }
 }

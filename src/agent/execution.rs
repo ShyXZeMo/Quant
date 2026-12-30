@@ -35,7 +35,7 @@ pub(super) struct Launch {
     /// 兼容旧版附加交易所列表。新配置使用 data_sources。
     #[serde(default)]
     aggregate_exchanges: Option<crate::exchange::venue::MarketGroup>,
-    /// 独立信号价格、成交量、持仓量。custom.exchanges 只包含选中的交易所。不能与旧版附加列表并用。
+    /// 独立选择信号价格、成交量、持仓量。custom 聚合所有所选市场，priority 按 exchanges 顺序取首个可用市场。不能与旧版附加列表并用。
     data_sources: Option<crate::market::sources::DataSources>,
     /// 基础 K 线。秒数不影响盘中成交推送频率。
     sample_seconds: u32,
@@ -68,13 +68,16 @@ pub(super) async fn status(ctx: &Context<'_>, _: Empty) -> Result<Value> {
     let rows = paper::listing(ctx.db, ctx.access()).await?;
     let runs:Vec<_>=stream::iter(rows.into_iter().take(50)).map(|entry|async move{
         let t=entry.task;
+        let settings_review=if super::confirmation::bound(ctx) {
+            t.settings_review(ctx.db, &ctx.access().workspace).await
+        }else{None};
         let funding=if t.follow || t.remote {
             ctx.db.funding_status(ctx.access(),&format!("desk-{}",t.id)).await
                 .unwrap_or_else(|_|json!({"unavailable":true}))
         }else{Value::Null};
         json!({"task_id":t.id,"account_id":t.account_id,"generation":t.generation,"symbol":t.symbol,
                "state":t.state,"source_id":t.job_id,"strategy_id":entry.strategy_id,"feed_state":t.feed_state,"isolated":t.isolation.is_some(),
-               "updated":t.touched,"diagnostic":t.diagnostic(),"funding":funding})
+               "updated":t.touched,"diagnostic":t.diagnostic(),"settings_review":settings_review,"recovery":entry.recovery,"funding":funding})
     }).buffered(4).collect().await;
     Ok(
         json!({"accounts":accounts,"tasks":runs,"runner_online":runner.online,"owner_confirmation":runner.owner_confirmation}),
@@ -201,9 +204,9 @@ async fn launch(ctx: &Context<'_>, q: Launch, environment: &str) -> Result<Reply
                 use crate::market::sources::Resolved;
                 signals.push_str(&format!(
                     "，信号价格 {}，成交量 {}，持仓量来源 {}",
-                    Resolved::label(&s.price),
-                    Resolved::label(&s.volume),
-                    Resolved::label(&s.open_interest)
+                    Resolved::channel_label(&s.price, &s.priority.price),
+                    Resolved::channel_label(&s.volume, &s.priority.volume),
+                    Resolved::channel_label(&s.open_interest, &s.priority.open_interest)
                 ));
             } else if !variant.aggregate_exchanges.is_empty() {
                 signals.push_str(&format!("，持仓量聚合 {}", variant.market_label()));

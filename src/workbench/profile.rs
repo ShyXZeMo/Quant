@@ -24,7 +24,7 @@ pub(crate) fn data_sources(p: &Value) -> Result<Option<crate::market::sources::D
         serde_json::from_value(value.clone()).context("数据源配置格式错误")?;
     spec.validate()?;
     ensure!(
-        !super::calibration::selected(p) && !super::calibrated::selected(p),
+        !super::calibrated::selected(p),
         "已绑定快照的模型使用原始数据源"
     );
     Ok(Some(spec))

@@ -3,8 +3,10 @@
 //! independent of workspaces, portfolios and private exchange clients.
 use super::{Bar, Batch, Candles, Compiled, Index, Market, rates};
 use crate::workbench::{
+    layered::markets::Markets,
+    recovery::{self, Recovery},
     tape::Source,
-    ticks::{CLOSE_LAG_MS, Stream},
+    ticks::CLOSE_LAG_MS,
 };
 use anyhow::{Context, Result, ensure};
 use chrono::Utc;
@@ -113,19 +115,15 @@ impl Tape {
     }
     async fn observe(&self, venue: &str, symbol: &str, once: bool) -> Result<i64> {
         let inst = Source::Public.instrument(venue, symbol).await?;
-        let mut stream = Stream::subscribe(&inst, STEP as u32).await?;
-        let now = Utc::now().timestamp_millis();
-        let mut start =
-            ((stream.next.context("缺少首次成交")?.ms.max(now) + 2000) / 1000 / STEP + 1) * STEP;
-        let (_, mut prior) = timeout(Duration::from_secs(25), stream.align(start))
-            .await
-            .context("等待首笔成交超时")??;
+        let mut markets = Markets::new(&inst, &inst, STEP as u32).await?;
+        let mut start = markets.start(STEP);
+        let (_, mut prior, _) = markets.align(start, STEP).await?;
+        let mut rec = Recovery::default();
         loop {
             let end = start + STEP;
             loop {
-                stream.read().await?;
-                let now = Utc::now().timestamp_millis();
-                ensure!(now < (end + STEP) * 1000, "逐笔行情未覆盖收盘");
+                markets.poll(&mut rec, None, end).await?;
+                let stream = &mut markets.execution;
                 let Some(p) = stream.next else { continue };
                 if p.ms >= end * 1000 {
                     break;
@@ -138,8 +136,12 @@ impl Tape {
             if delay > 0 {
                 sleep(Duration::from_millis(delay as u64)).await;
             }
-            stream.raw.marks_through(end * 1000 - 1)?;
-            let window = stream.finish(end, STEP)?;
+            markets.execution.raw.marks_through(end * 1000 - 1)?;
+            let (window, _, held) = markets.close_windows(&mut rec, None, end, STEP).await?;
+            // Live guards can temporarily carry the last valuation. The
+            // training archive must contain independently verified marks.
+            ensure!(!held, "该窗口缺少可核实的标记价格，暂不更新校准");
+            markets.caught_up(&mut rec, None, end, STEP).await?;
             let (bar, first) = (window.bar, window.first);
             bar.validate(STEP as u32)?;
             self.push(Sample { bar, first, prior });
@@ -152,7 +154,12 @@ impl Tape {
     }
     pub async fn once(i: &Index) -> Result<(Self, i64)> {
         let tape = Self::default();
-        let end = tape.observe(&i.venue, &i.symbol, true).await?;
+        let end = timeout(
+            Duration::from_secs(90),
+            tape.observe(&i.venue, &i.symbol, true),
+        )
+        .await
+        .context("单次采样未能在限时内核验完整窗口")??;
         Ok((tape, end))
     }
 }
@@ -179,11 +186,28 @@ impl Recorders {
             let tape = Tape::default();
             let recorder = tape.clone();
             let task = tokio::spawn(async move {
+                let mut failures = 0u32;
                 loop {
+                    let start = tokio::time::Instant::now();
                     if let Err(e) = recorder.observe(&key.0, &key.1, false).await {
-                        eprintln!("{} {} 逐笔校准采集暂缓 {e:#}", key.0, key.1);
+                        if start.elapsed() >= Duration::from_secs(30) {
+                            failures = 0;
+                        }
+                        let wait = if recovery::transient(&e) {
+                            recovery::backoff(&e, failures)
+                        } else {
+                            Duration::from_secs(15)
+                        };
+                        failures = failures.saturating_add(1);
+                        eprintln!(
+                            "market_recorder venue={} symbol={} attempt={} retry_ms={}",
+                            key.0,
+                            key.1,
+                            failures,
+                            wait.as_millis()
+                        );
+                        sleep(wait).await;
                     }
-                    sleep(Duration::from_secs(15)).await;
                 }
             });
             Feed {

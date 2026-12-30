@@ -137,6 +137,129 @@ function source(home: string, refresh = true, start = 1704067200) {
   )
 }
 
+test('精细分仓数据来源可独立聚合和排序，保留逐笔及十秒采样', async ({ page }) => {
+  const errors: string[] = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  await connect(page)
+  const { workspace } = await (await page.request.get(base + '/api/me')).json()
+  source(learningRoot(workspace))
+  await page.reload()
+  await page.locator('#profile-list [data-profile-id="Synthetic-Flow"]').click()
+  await page.locator('[data-strategy-step="1"]').click()
+  const group = page.locator('#strategy-aggregate')
+  await group.locator('summary').click()
+  const price = group.locator('[data-channel=price]')
+  const volume = group.locator('[data-channel=volume]')
+  await expect(group.locator('small')).toContainText('逐笔行情')
+  await price.getByLabel('信号价格多选方式').selectOption('priority')
+  await price.locator('[value=gate]').click()
+  await price.locator('[value=okx]').click()
+  await price.getByRole('button', { name: '上移 OKX' }).click()
+  await volume.locator('[value=binance]').click()
+  await volume.locator('[value=gate]').click()
+  await expect(group.locator('summary')).toContainText('信号价格 OKX → Gate · 成交量 Gate + 币安')
+  const backfill = page.locator('#strategy-backfill')
+  await backfill.locator('summary').click()
+  await backfill.locator('[value=bitget]').click()
+  const config = {
+    price: { mode: 'priority', exchanges: ['okx', 'gate'] },
+    volume: { mode: 'custom', exchanges: ['gate', 'binance'] },
+  }
+  await page.setViewportSize({ width: 375, height: 812 })
+  await fits(page)
+  await page.locator('[data-strategy-step="5"]').click()
+  await expect(page.locator('#strategy-review')).toContainText('OKX → Gate')
+  expect(await page.evaluate(() => readDraft())).toMatchObject({
+    data_sources: config,
+    backfill_exchanges: ['bitget'],
+    projection: { context: { interval: 10, venue: 'gate' }, dataset: 'Synthetic' },
+  })
+  // Reopening a serialized profile must not sort priorities, lose the plan
+  // when a projection is present, or leak the previous editor's defaults.
+  await page.evaluate(() => {
+    const copy = JSON.parse(JSON.stringify(readDraft()))
+    copy.rules.indicator_library.push({
+      id: 'position_total',
+      name: '持仓量',
+      expression: 'OI_AT(0)',
+      pane: 'separate',
+    })
+    editProfile(copy)
+  })
+  await page.locator('[data-strategy-step="1"]').click()
+  await expect(group.locator('summary')).toContainText('信号价格 OKX → Gate · 成交量 Gate + 币安')
+  await group.locator('summary').click()
+  await expect(price.getByLabel('信号价格多选方式')).toHaveValue('priority')
+  await price.getByLabel('信号价格多选方式').selectOption('custom')
+  await expect(price.locator('ol')).toBeHidden()
+  await price.getByLabel('信号价格多选方式').selectOption('priority')
+  await expect(price.locator('li').first()).toContainText('OKX')
+  const oi = group.locator('[data-channel=open_interest]')
+  await oi.getByLabel('持仓量多选方式').selectOption('priority')
+  await oi.locator('[value=binance]').click()
+  await oi.locator('[value=bitget]').click()
+  await expect(group.locator('summary')).toContainText('持仓量 币安 → Bitget')
+  const plan = { ...config, open_interest: { mode: 'priority', exchanges: ['binance', 'bitget'] } }
+  expect(await page.evaluate(() => readDraft())).toMatchObject({
+    data_sources: plan,
+    backfill_exchanges: ['bitget'],
+  })
+  await oi.locator('[value=default]').click()
+  await expect(group.locator('summary')).toContainText('持仓量 OKX → Gate')
+  await expect(backfill.locator('summary')).toContainText('Bitget')
+  await oi.locator('[value=binance]').click()
+  await oi.locator('[value=bitget]').click()
+  await page.setViewportSize({ width: 1440, height: 960 })
+  await page.locator('[data-strategy-step="5"]').click()
+  const save = page.waitForResponse((r) => r.url().endsWith('/profiles/save'))
+  await page.locator('#save-profile').click()
+  const saved = await save
+  expect(saved.ok(), await saved.text()).toBe(true)
+  await expect(page.locator('#profile-message')).toContainText('已保存')
+  await page.reload()
+  await page.locator('#profile-list [data-profile-id="Synthetic-Flow"]').click()
+  await page.locator('[data-strategy-step="1"]').click()
+  await expect(group.locator('summary')).toContainText('持仓量 币安 → Bitget')
+  await page.locator('[data-strategy-step="5"]').click()
+  await page.locator('#launch-mode').selectOption('paper')
+  const preview = page.waitForResponse((r) => r.url().endsWith('/api/desk/runner/preview'))
+  await page.locator('#activate-profile').click()
+  const response = await preview
+  expect(response.ok(), await response.text()).toBe(true)
+  expect(await response.json()).toMatchObject({
+    sample_seconds: 10,
+    runtime: { matching: 'trades' },
+    result: { data_sources: plan, realtime: true, signal_source: 'account' },
+  })
+  await expect(page.locator('#batch-signal')).toBeDisabled()
+  await expect(page.locator('#batch-sample')).toHaveValue('10')
+  await expect(page.locator('#batch-matching')).toHaveValue('trades')
+  await expect(page.locator('#batch-evaluation option[value=trade]')).toBeEnabled()
+  expect((await (await page.request.get(base + '/api/desk/runners')).json()).tasks).toEqual([])
+  await page.locator('#batch-close').click()
+  await page.route('**/api/desk/backtest', (route) =>
+    route.continue({
+      postData: JSON.stringify({ ...route.request().postDataJSON(), lookup_only: true }),
+    }),
+  )
+  await page.locator('[data-strategy-step="5"]').click()
+  const research = page.waitForRequest((req) => req.url().endsWith('/api/desk/backtest'))
+  await page.locator('#strategy-backtest').click()
+  await expect(page.locator('#profile')).toHaveValue('Synthetic-Flow')
+  await expect(page.locator('#bt-sampling')).toHaveValue('10')
+  await expect(page.locator('#bt-matching')).toHaveValue('trades')
+  await expect(page.locator('#bt-aggregate summary')).toContainText('信号价格 OKX → Gate')
+  expect((await research).postDataJSON()).toMatchObject({
+    data_sources: plan,
+    sample_seconds: 10,
+    signal_source: 'gate',
+    runtime: { matching: 'trades' },
+  })
+  expect(errors).toEqual([])
+})
+
+declare function editProfile(profile: unknown): void
+
 test('实时参照和精细撮合可以独立复用，三种环境均从保存版本直接预览', async ({ page }) => {
   const errors: string[] = []
   page.on('pageerror', (e) => errors.push(e.stack || e.message))
@@ -935,7 +1058,7 @@ test('校准策略能定位多年前的历史多空，账本没有下单也能�
   page.on('pageerror', (e) => errors.push(e.message))
   await connect(page)
   const { workspace } = await (await page.request.get(base + '/api/me')).json()
-  source(learningRoot(workspace))
+  source(learningRoot(workspace), false)
   await page.evaluate((id) => localStorage.setItem('qx.tape.' + id, 'public'), workspace)
   const path = join(learningRoot(workspace), 'profiles', 'Synthetic-Flow.json')
   const profile = JSON.parse(readFileSync(path, 'utf8'))
@@ -946,22 +1069,13 @@ test('校准策略能定位多年前的历史多空，账本没有下单也能�
     pane: 'price',
   })
   writeFileSync(path, JSON.stringify(profile))
-  // Use a real isolated calibration and its signal API. Only external
-  // price requests are replaced with deterministic chart candles.
+  // The first view has no public observations past January 2024.
+  // Keep the real signal API and substitute only the chart candles.
+  let publicEnd = 0
   await page.route('**/api/desk/**', async (route) => {
     const req = route.request(),
       url = new URL(req.url())
     if (req.headers()['x-quant-tape'] !== 'public') return route.continue()
-    if (url.pathname.endsWith('/terminal/signals')) {
-      const input = req.postDataJSON()
-      // Exercise the archive-only reader for this fixture. It deliberately
-      // has no venue observations after January 2024.
-      if (input.visible && (input.start > 1704078000 || input.profile.id !== 'Synthetic-Flow')) {
-        delete input.visible
-        return route.continue({ postData: JSON.stringify(input) })
-      }
-      return route.continue()
-    }
     if (url.pathname.endsWith('/terminal/candles')) {
       const interval = url.searchParams.get('interval') || '5m'
       const step = (
@@ -970,7 +1084,10 @@ test('校准策略能定位多年前的历史多空，账本没有下单也能�
           number
         >
       )[interval]
-      const end = Number(url.searchParams.get('before')) || Math.floor(Date.now() / 1000 / step) * step
+      const end =
+        Number(url.searchParams.get('before')) ||
+        publicEnd ||
+        Math.floor(Date.now() / 1000 / step) * step
       const bars = Array.from({ length: 360 }, (_, i) => ({
         ts: end - (360 - i) * step,
         open: 100,
@@ -994,6 +1111,9 @@ test('校准策略能定位多年前的历史多空，账本没有下单也能�
         },
       })
     }
+    if (url.pathname.endsWith('/terminal/signals') && req.postDataJSON().profile?.projection) {
+      return route.continue()
+    }
     if (url.pathname.includes('/terminal/') || url.pathname.endsWith('/symbols')) {
       return route.continue({ headers: { ...req.headers(), 'x-quant-tape': 'sample' } })
     }
@@ -1012,7 +1132,7 @@ test('校准策略能定位多年前的历史多空，账本没有下单也能�
   const jump = page.locator('.tc-history-options .tc-direction-jump')
   await expect(jump).toBeVisible()
   await expect(jump).toContainText('2024/')
-  await expect(page.locator('.tc-history-options')).toContainText('此区间无信号归档')
+  await expect(page.locator('.tc-history-options')).toContainText('此区间无信号数据')
   const past = page.waitForResponse(
     (r) =>
       r.url().endsWith('/terminal/signals') &&
@@ -1022,6 +1142,7 @@ test('校准策略能定位多年前的历史多空，账本没有下单也能�
   await jump.click()
   const records = await (await past).json()
   expect(records.projection).toBe(true)
+  expect(records.chart_version).toBe(2)
   expect(records.sample_seconds).toBe(10)
   expect(records.rows.length).toBeGreaterThan(1)
   const marker = chart.locator('.tc-trade-marker[aria-label*="历史多"]')
@@ -1034,7 +1155,7 @@ test('校准策略能定位多年前的历史多空，账本没有下单也能�
   await expect(page.locator('.tc-layer-item .is-off-scale').filter({ hasText: '收盘' })).toHaveCount(0)
   await marker.first().press('Enter')
   const summary = page.locator('#tc-decision .tc-decision-summary')
-  await expect(summary).toContainText('校准归档')
+  await expect(summary).toContainText('行情重算')
   await expect(summary).not.toContainText('指标推算')
   await page.keyboard.press('Escape')
   await shot(page, 'calibrated-history')
@@ -1049,6 +1170,15 @@ test('校准策略能定位多年前的历史多空，账本没有下单也能�
   await expect(jump).toBeHidden()
   await selector.selectOption('')
   await page.keyboard.press('Escape')
+  // A historical fixture cannot be selected as a running strategy.
+  // Enable its real-time capability and keep this second viewport inside
+  // the fixture, so the worker never needs a public network request.
+  const marketPath = join(learningRoot(workspace), 'datasets', 'Synthetic', 'market.json')
+  const market = JSON.parse(readFileSync(marketPath, 'utf8'))
+  publicEnd = market.until
+  market.refresh = { trade_volume: 0.01, source_volume: 1 }
+  writeFileSync(marketPath, JSON.stringify(market))
+  await page.reload()
   await page.getByRole('combobox', { name: '切换策略' }).selectOption('Synthetic-Flow')
   await settings.click()
   await expect(selector).toHaveValue('')
@@ -1145,7 +1275,7 @@ test('预览 K 线冷启动自动生成历史多空，补内部缺口并在后�
   await page.locator('#tc-strategy-source').selectOption('Synthetic-Flow')
   await page.keyboard.press('Escape')
   await expect.poll(() => repairs).toBe(1)
-  const confirmed = chart.locator('.tc-trade-marker[aria-label*="校准归档"]')
+  const confirmed = chart.locator('.tc-trade-marker[aria-label*="行情重算"]')
   await expect(confirmed.first()).toBeVisible({ timeout: 18000 })
   expect(reads.length).toBeGreaterThanOrEqual(2)
   expect(reads.some(([a, b]) => a < end && b >= end)).toBe(true)
@@ -1168,6 +1298,32 @@ test('预览 K 线冷启动自动生成历史多空，补内部缺口并在后�
   expect(errors).toEqual([])
 })
 
+declare function isComputedChart(page: unknown, exchange: string): boolean
+
+test('历史多空仅接受当前行情重算结果，拒绝旧页与其他交易所', async ({ page }) => {
+  await page.goto(base)
+  const accepted = await page.evaluate(() => {
+    const data = {
+      projection: true,
+      chart_version: 2,
+      exchange: 'gate',
+      signal_version: 'current',
+      rows: [{ ts: 910, pulse: 900, price: 2100, side: 1 }],
+      coverage: [[600, 1200]],
+      chart: { rows: [], coverage: [], estimated: [] },
+    }
+    return [
+      data,
+      { ...data, chart_version: undefined },
+      { ...data, chart_version: 1 },
+      { ...data, chart: undefined },
+      { ...data, exchange: 'okx' },
+      { ...data, signal_version: '' },
+    ].map((p) => isComputedChart(p, 'gate'))
+  })
+  expect(accepted).toEqual([true, false, false, false, false, false])
+})
+
 declare function projectionSamples(page: unknown, start: number, end: number, samples: Set<number>): void
 
 test('历史多空图例只统计可见区间实际采用的行情精度', async ({ page }) => {
@@ -1175,12 +1331,13 @@ test('历史多空图例只统计可见区间实际采用的行情精度', async
   const periods = await page.evaluate(() => {
     const profile = {
       sample_seconds: 10,
-      coverage: [
-        [600, 1200],
-        [1200, 1800],
-      ],
-      replayed: [{ start: 1200, end: 1800, seconds: 60 }],
-      chart: { estimated: [{ start: 1800, end: 2400, seconds: 300 }] },
+      coverage: [[600, 1200]],
+      chart: {
+        estimated: [
+          { start: 1200, end: 1800, seconds: 60 },
+          { start: 1800, end: 2400, seconds: 300 },
+        ],
+      },
     }
     return [
       [0, 600],

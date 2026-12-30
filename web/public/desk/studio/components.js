@@ -127,11 +127,6 @@ const StrategyComponents=(()=>{
     }
     if(status?.message)card.append(note(status.message));
     if(status?.as_of)card.append(note("已计算至 "+date(status.as_of)+" UTC · 新增 "+status.appended.toLocaleString("zh-CN")+" 根 · 历史撮合截至 "+date(status.archive_until)+" UTC"));
-    if(status?.history_repair){
-      const h=status.history_repair;
-      const label=h.state==="complete"?"历史多空已补算":h.state==="retry"?"等待交易所补读":"正在后台补算历史多空";
-      card.append(note(label+" · "+date(h.through)+" UTC · 仅用于图表估算",h.state==="retry"));
-    }
     if(status?.gaps?.length){
       const d=node("details","cmp-gaps");d.append(node("summary",null,"实时采集曾中断 "+status.gaps.length+" 次，已重新预热"));
       for(const [from,to] of status.gaps)d.append(note(date(from)+" — "+date(to)+" UTC",true));

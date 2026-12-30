@@ -364,15 +364,12 @@ function projectionGroups(pages,frame,from,until){
   for(const page of pages){
     if(!page.projection)continue;
     const chart=page.chart;
-    latest=Math.max(latest,page.latest_ts||0,chart?.latest||0);
-    const progress=page.history_repair;
-    if(chart?.pending||(progress&&progress.state!=="complete"&&progress.until>from&&progress.through<until))
-      repair=chart?.retry||progress?.state==="retry"?"等待补读行情":"后台补算中";
-    if(chart?.reason&&!repair)repair=chart.reason;
+    latest=Math.max(latest,page.latest_ts||0,chart.latest||0);
+    if(chart.pending)repair=chart.retry?"等待补读行情":"后台补算中";
+    if(chart.reason&&!repair)repair=chart.reason;
     for(const overlay of [false,true]){
-      if(overlay&&!chart)continue;
       const intervals=overlay?chart.coverage:page.coverage;
-      const replay=overlay?chart.estimated:page.replayed||[];
+      const replay=overlay?chart.estimated:[];
       if(replay.some(r=>r.end>from&&r.start<until))estimated=true;
       if(overlay&&replay.some(r=>r.source==="earlier"&&r.end>from&&r.start<until))early=true;
       for(const {ts:at,pulse,side,price} of overlay?chart.rows:page.rows){
@@ -388,8 +385,7 @@ function projectionGroups(pages,frame,from,until){
         if(buy)longs++;else shorts++;
         const rows=[["历史"+(buy?"多":"空"),chartTriggerTime(at,"quote",chartHistoryTime)],["确认价",chartMarkerPrice.format(price)]];
         if(pulse<at)rows.push(["原始信号",chartTriggerTime(pulse,"quote",chartHistoryTime)]);
-        const source=recovered?.source==="earlier"?"历史模型 · 估算":overlay?"预览补算 · 估算":
-          recovered?"历史补算 · 估算":"校准归档 · 分仓前";
+        const source=recovered?.source==="earlier"?"历史模型 · 估算":overlay?"预览补算 · 估算":"行情重算 · 分仓前";
         rows.push(["信号来源",source]);
         if(recovered?.trained_until)rows.push(["模型训练截至",chartHistoryTime.format(recovered.trained_until*1000)]);
         if(recovered)rows.push(["行情精度",sampleLabel(recovered.seconds)+(recovered.prints?"逐笔合成":" K 线")+" · "+sampleLabel(recovered.marks)+"标记价"]);
@@ -407,7 +403,7 @@ function projectionGroups(pages,frame,from,until){
   const span=coverage.reduce((sum,[a,b])=>sum+Math.max(0,Math.min(b,closed)-Math.max(a,from)),0);
   map.estimateLabel=early?"历史模型估算":estimated?"历史估算":"";
   map.rangeNote=[map.size?"":map.estimateLabel,
-    repair||(span<=0?"此区间无信号归档":span<closed-from?"部分区间无归档":"")].filter(Boolean).join(" · ");
+    repair||(span<=0?"此区间无信号数据":span<closed-from?"部分区间缺少数据":"")].filter(Boolean).join(" · ");
   return map;
 }
 
@@ -1097,19 +1093,6 @@ function createGateCandleChart(mountPoints=null) {
       alignHorizon();
     }else goLatest();
   }
-  function archivedPage(ts){
-    if(pinned||mountPoints||!options.directions||!directionProfile?.projection||QuantDesk.selected()!=="public")return null;
-    const frame=frames[interval];
-    // The candle service clips the first page to the verified start.
-    // Never switch a live candle or a different market.
-    for(const page of directionPages.values()){
-      if(page.projection&&page.symbol===symbol&&page.exchange===sourceView.exchange&&
-          frame%page.sample_seconds===0&&page.archive_range?.[0]<=ts&&
-          page.archive_range[1]>=ts+frame&&/^[0-9a-f]{64}$/.test(page.archive))return page;
-    }
-    return null;
-  }
-  const historicalTape=before=>recordedTape()??archivedPage(before-frames[interval])?.archive??null;
   function candleRequest(query,signal,archive=recordedTape()){
     const headers=typeof state!=="undefined"&&state.csrf?{"X-CSRF-Token":state.csrf}:{};
     query.set("exchange",mountPoints?QuantDesk.venue():rt.exchange||QuantDesk.venue());
@@ -1700,21 +1683,18 @@ function createGateCandleChart(mountPoints=null) {
           page.end!==end||page.start!==start||!Array.isArray(page.rows))
           throw new Error(page.message||"历史信号时间或策略不匹配");
         if(request.projection){
-          if(!page.projection||page.exchange!==sourceView.exchange||!page.signal_version||
-              !Array.isArray(page.coverage)||!page.coverage.length&&!page.chart||
-              page.chart&&![page.chart.rows,page.chart.estimated,page.chart.coverage].every(Array.isArray))throw new Error("历史信号来源与当前行情不匹配");
+          if(!isComputedChart(page,sourceView.exchange))
+            throw new Error("历史多空计算版本或行情来源不匹配，请核对服务版本与交易所");
           for(const [id,old] of directionPages)if(old.signal_version!==page.signal_version)directionPages.delete(id);
         }
         const merged=extendDirections(previous,page);
-        if(request.projection&&page.history_repair?.next&&page.history_repair.until>start&&page.history_repair.through<end)
-          merged.checkAfter=Date.now()+(page.history_repair.state==="retry"?60000:15000);
         if(request.projection){
           merged.requested=request.visible;
-          if(page.chart?.pending){
+          if(page.chart.pending){
             const seconds=Number(page.chart.retry_seconds)||15;
             merged.checkAfter=Date.now()+(page.chart.retry?Math.max(2,Math.min(seconds,60))*1000:2500);
           }
-          if(page.chart?.observe&&!merged.checkAfter)merged.checkAfter=Date.now()+15000;
+          if(page.chart.observe&&!merged.checkAfter)merged.checkAfter=Date.now()+15000;
           if(merged.checkAfter)wakeDirections(merged.checkAfter);
         }
         directionPages.delete(key);
@@ -1855,9 +1835,9 @@ function createGateCandleChart(mountPoints=null) {
       const {longs,shorts}=groups.counts;
       const busy=next&&!available.length?"读取历史信号中…":null;
       const summary=longs+shorts?"多 "+longs+" · 空 "+shorts:groups.rangeNote?"":"本段无信号";
-      const label=groups.rangeNote==="此区间无信号归档"?groups.rangeNote:
+      const label=groups.rangeNote==="此区间无信号数据"?groups.rangeNote:
         [summary,groups.rangeNote].filter(Boolean).join(" · ");
-      groups.notice=groups.notice||busy||[overlayId,available.some(p=>p.chart?.estimated?.some(s=>s.end>from&&s.start<until))||!periods?"历史多空":"校准归档",periods,label].filter(Boolean).join(" · ");
+      groups.notice=groups.notice||busy||[overlayId,available.some(p=>p.chart?.estimated?.some(s=>s.end>from&&s.start<until))||!periods?"历史多空":"行情重算",periods,label].filter(Boolean).join(" · ");
       if(directionState.textContent!==groups.notice)directionState.textContent=groups.notice;
       directionJump.hidden=!(groups.latest>0);
       if(groups.latest>0&&directionJump.dataset.at!==String(groups.latest)){
@@ -1884,10 +1864,7 @@ function createGateCandleChart(mountPoints=null) {
     if(!Number.isSafeInteger(ts)||!bars.length)return;
     const frame=frames[interval],bar=Math.floor(ts/frame)*frame;
     const end=bar+Math.floor((plot?.count||80)/2)*frame;
-    // On a daily chart, centring a recent archived signal can land past
-    // today or beyond the tape and make the target disappear.
-    const page=archivedPage(bar);
-    jumpToEnd(page?Math.min(end,(Math.floor(page.archive_range[1]/frame)-1)*frame):end);
+    jumpToEnd(end);
   }
   function jumpToEnd(end){
     if(end>=bars.at(-1).ts){goLatest();return;}
@@ -2392,12 +2369,12 @@ function createGateCandleChart(mountPoints=null) {
   }
   async function fillCandleGap(left,right,signal){
     if(!active||document.hidden||pinned||!plot||right<=plot.start||left>plot.end)return false;
-    const archive=historicalTape(right);
+    const archive=recordedTape();
     const query=new URLSearchParams({symbol,interval,before:String(right)});
     const response=await candleRequest(query,signal,archive);
     if(!response.ok)return false;
     const data=await response.json();
-    if(signal.aborted||!active||document.hidden||archive!==historicalTape(right))return false;
+    if(signal.aborted||!active||document.hidden||archive!==recordedTape())return false;
     const rows=data.bars?.filter(b=>b.ts>=left&&b.ts<right&&b.ts%frames[interval]===0&&bars[lowerBound(b.ts)]?.ts!==b.ts);
     if(!rows?.length)return false;
     // An old response can add missing bars, never replace a newer candle.
@@ -2426,14 +2403,14 @@ function createGateCandleChart(mountPoints=null) {
     const timeout=setTimeout(()=>controller.abort(),15000);
     try{
       const query=new URLSearchParams({symbol,interval,before:String(before)});
-      const archive=historicalTape(before);
+      const archive=recordedTape();
       const response=await candleRequest(query,controller.signal,archive);
       if(!response.ok)throw new Error("历史读取失败");
       const data=await response.json();
       if(historyRequest!==controller)return;
       if(typeof data.has_more!=="boolean")throw new Error("缺少历史分页状态");
       if(archive&&!pinned){
-        if(archive!==historicalTape(before))return;
+        if(archive!==recordedTape())return;
         // The local archive's start is not the public market's start.
         data.has_more=true;
       }
@@ -2671,7 +2648,8 @@ function createGateCandleChart(mountPoints=null) {
   function candlePreview(rows,frame){
     const p=directionProfile;
     if(!active||document.hidden||pinned||!rows.length||!options.directions||!options.candidates||
-       !p||a1NoTradingHistory(p)||!sourceView?.readDirections||QuantDesk.archive())return null;
+       !p||a1NoTradingHistory(p)||QuantExecution.hasCandles(p)||QuantExecution.usesInterest(p)||
+       !sourceView?.readDirections||QuantDesk.archive())return null;
     const contract=chartSignalContract(p),minutes=p.rules?.minutes??p.decision_rules?.minutes;
     if(contract&&contract!==symbol||minutes&&minutes*60%frame!==0)return null;
     const first=lowerBound(rows[0].ts),last=first+rows.length;
@@ -2731,7 +2709,8 @@ function createGateCandleChart(mountPoints=null) {
     const observed=chartSignalLookup(past?.size?Array.from(triggers.values()).flat().filter(r=>receipts||r.replay):[]);
     const markers=[];
     for(const [index,b] of rows.entries()){
-      const side=signalFrame&&options.directions&&options.candidates&&!directionProfile?.projection&&!past?.has(b.ts)?utHullChartSide(previewRule,indicatorLayers.valueAt(previewRule.ut,b.ts),
+      const side=signalFrame&&options.directions&&options.candidates&&!directionProfile?.projection&&
+        !QuantExecution.hasCandles(directionProfile)&&!QuantExecution.usesInterest(directionProfile)&&!past?.has(b.ts)?utHullChartSide(previewRule,indicatorLayers.valueAt(previewRule.ut,b.ts),
         indicatorLayers.valueAt(previewRule.hull,b.ts)):null;
       const records=triggers.get(b.ts)||[];
       const tags=chartSignalTags(receipts?records:records.filter(row=>row.replay),side,b,frame,b.ts===bars.at(-1)?.ts?snapshot:null);

@@ -64,6 +64,24 @@ pub struct Compiled {
     pub recipe: Recipe,
     pub auto_update: bool,
     pub dataset: String,
+    backfill: crate::market::sources::Backfill,
+    // Set only on a public job's private copy, never on the original archive.
+    pub(in crate::workbench) inputs: Option<crate::market::sources::Resolved>,
+}
+impl Compiled {
+    fn select_inputs(&mut self, run: &Research) -> Result<()> {
+        if let Some(plan) = &run.data_sources {
+            plan.validate()?;
+            ensure!(
+                !plan.custom_interest() || self.plan.library.uses_open_interest(),
+                "该策略没有使用持仓量"
+            );
+            self.inputs = Some(run.selected()?);
+        } else if self.plan.library.uses_open_interest() {
+            self.inputs = Some(run.selected()?);
+        }
+        Ok(())
+    }
 }
 
 pub fn selected(p: &Value) -> bool {
@@ -152,6 +170,8 @@ pub fn compile(p: &Value) -> Result<Compiled> {
     };
     profile.validate()?;
     Ok(Compiled {
+        backfill: crate::market::sources::Backfill::from_profile(p)?,
+        inputs: None,
         plan,
         profile,
         recipe,
@@ -192,7 +212,10 @@ pub(super) async fn resolve(
     program.profile.validate()?;
     // Public training and the original bootstrap tape are separate
     // choices. Old private bundles keep their immutable archive default.
-    if run.signal_source.is_none() && !snapshot && history_model::eligible(&data) {
+    if run.signal_source.is_none()
+        && !snapshot
+        && (history_model::eligible(&data) || run.data_sources.is_some())
+    {
         run.signal_source = Some(
             run.exchange
                 .parse::<crate::exchange::venue::Venue>()?
@@ -200,6 +223,7 @@ pub(super) async fn resolve(
         );
     }
     if run.signal_source.is_some() {
+        program.select_inputs(run)?;
         if all {
             run.from = historical::earliest(&data, &program, &run.exchange, now).await?;
         }

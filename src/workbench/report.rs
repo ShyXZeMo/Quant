@@ -378,7 +378,29 @@ impl Projection {
             && let Ok(group) = run.selected()
         {
             use crate::market::sources::Resolved;
-            notes.push(format!("信号价格取 {} 同期 OHLC 的等权均值，成交量按基础币合计 {}。成交与风控使用 {} 合约。",Resolved::label(&group.price),Resolved::label(&group.volume),run.exchange));
+            let price = if group.priority.price.is_empty() {
+                format!(
+                    "信号价格取 {} 同期 OHLC 的等权均值",
+                    Resolved::label(&group.price)
+                )
+            } else {
+                format!(
+                    "信号价格按 {} 顺序选用首个可用来源",
+                    Resolved::channel_label(&group.price, &group.priority.price)
+                )
+            };
+            let volume = if group.priority.volume.is_empty() {
+                format!("成交量按基础币合计 {}", Resolved::label(&group.volume))
+            } else {
+                format!(
+                    "成交量按 {} 顺序选用首个可用来源",
+                    Resolved::channel_label(&group.volume, &group.priority.volume)
+                )
+            };
+            notes.push(format!(
+                "{price}，{volume}。成交与风控使用 {} 合约。",
+                run.exchange
+            ));
         }
         if let Some(playback) = &run.playback {
             notes[0] = format!("{} · {}", run.exchange, playback.description());
@@ -411,7 +433,7 @@ impl Projection {
                 .map(|((v, s, t), n)| format!("{v} {s} {t} 秒 {n} 根"))
                 .collect::<Vec<_>>()
                 .join("、");
-            notes.push(format!("跨平台补齐了公开行情缺口（{detail}）。价格和成交量可能与原平台不同。实盘仅跟随账户所在平台的新行情。"));
+            notes.push(format!("跨平台补齐了公开行情缺口（{detail}）。价格和成交量可能与原平台不同。实盘成交和风控使用账户所在平台的行情。"));
         }
         if run.binance_daily() {
             notes.push(format!("币安 USD-M 官方日归档，校验 SHA-256。历史模拟价格步长 {}、数量步长 {}。以本合约收盘价代替标记价，不计历史资金费。",job.instrument.tick_size,job.instrument.lot_size));
@@ -431,7 +453,19 @@ impl Projection {
                 ));
             }
             if self.interest.points > 0 {
-                notes.push(format!("持仓量来自 {}，共 {} 个 5 分钟观测。按单边基础币数量汇总，未模拟历史发布延迟。", run.market_label(), self.interest.points));
+                let rule = if run
+                    .selected()
+                    .is_ok_and(|s| !s.priority.open_interest.is_empty())
+                {
+                    "按优先顺序逐点选用首个可用来源"
+                } else {
+                    "按单边基础币数量汇总"
+                };
+                notes.push(format!(
+                    "持仓量来自 {}，共 {} 个 5 分钟观测。{rule}，未模拟历史发布延迟。",
+                    run.market_label(),
+                    self.interest.points
+                ));
                 if let Some(first) = self.interest.first_gap {
                     notes.push(format!("含预热共缺少 {} 个持仓量观测，首个缺口在 {}。不插值、不使用部分合计，依赖缺失值的连续窗口需重新积累。", self.interest.missing, super::replay::readable(first)));
                 }

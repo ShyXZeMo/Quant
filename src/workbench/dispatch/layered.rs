@@ -1,45 +1,16 @@
-use super::{ExternalFill, Guards, Route, Runner, route::Layered, verify_inventory};
+use super::{ExternalFill, Guards, Protection, Runner, route::Layered};
 use crate::{
     domain::Instrument,
     engine::{
         Reason,
         layered::{Decisions, stream::Portfolio},
     },
-    strategy::layers::Policy,
 };
 use anyhow::{Context, Result, ensure};
 
 impl Runner<'_> {
     /// Verify position and native protection at the close and before every
     /// order. Private reads do not occur for each passive trade print.
-    pub(in crate::workbench) async fn check_layered(
-        &self,
-        contract: &Instrument,
-        cfg: &Policy,
-        portfolio: &Portfolio,
-        guards: &Guards,
-    ) -> Result<()> {
-        let route = Layered {
-            instrument: contract,
-            cfg,
-            flow: &portfolio.primary,
-            positions: portfolio.positions(),
-        };
-        let snapshot = self.snapshot().await?;
-        verify_inventory(&route, &[], &snapshot)?;
-        guards.check_exposure(route.exposure_after(&[])?)?;
-        if guards.0.iter().any(Option::is_some) {
-            guards
-                .verify(
-                    &self.api,
-                    contract,
-                    route.terms().mode,
-                    &self.peers().await?.symbols,
-                )
-                .await?;
-        }
-        Ok(())
-    }
     pub(in crate::workbench) async fn submit_layered(
         &self,
         contract: &Instrument,
@@ -47,6 +18,7 @@ impl Runner<'_> {
         portfolio: &Portfolio,
         index: usize,
         guards: &mut Guards,
+        recovery: &mut super::Recovery,
     ) -> Result<Vec<ExternalFill>> {
         let cfg = d.cfg;
         let flow = portfolio.leg(index);
@@ -66,13 +38,29 @@ impl Runner<'_> {
             flow,
             positions: portfolio.positions(),
         };
-        self.check_layered(contract, cfg, portfolio, guards).await?;
+        let visible = (t.visible * 1000.).round() as i64;
+        let mut observed = visible;
+        if o.action.increase() {
+            observed = observed.min((t.requested * 1000.).round() as i64);
+            if let Some(a) = &flow.active
+                && a.bought == 0
+            {
+                observed = observed.min((a.reference.entry.at * 1000.).round() as i64);
+            }
+        }
+        let check = Protection {
+            runner: self,
+            guards,
+            instrument: contract,
+            mode: crate::exchange::private::PositionMode::required(cfg.hedge),
+            expected: portfolio.positions(),
+        };
+        recovery.audit(Some(&check), visible, true).await?;
         let mut fills = vec![];
         if o.action.increase() {
-            ensure!(
-                chrono::Utc::now().timestamp_millis() - ((t.visible * 1000.).round() as i64) < 5000,
-                "行情已过期，停止增加风险"
-            );
+            if recovery.blocked(observed, super::recovery::ENTRY_MS) {
+                return Err(super::recovery::Expired.into());
+            }
             let a = flow.active.as_ref().context("入场计划不存在")?;
 
             let reserved = portfolio.exposure(d).0;
@@ -93,8 +81,15 @@ impl Runner<'_> {
                 "标记价已触及参照止损"
             );
         }
-        self.submit(&route, o, flow.quote, guards, &mut fills)
-            .await?;
+        self.submit(
+            &route,
+            o,
+            flow.quote,
+            guards,
+            &mut fills,
+            observed + super::recovery::ENTRY_MS,
+        )
+        .await?;
         Ok(fills)
     }
 }

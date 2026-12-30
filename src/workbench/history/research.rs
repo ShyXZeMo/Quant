@@ -296,6 +296,30 @@ impl Window {
                 }
                 Ok(rows)
             }
+            "binance" if step == 10 => {
+                let mut rows = vec![];
+                let mut from = start;
+                while from < end && (from / DAY + 1) * DAY <= now {
+                    let to = end.min((from / DAY + 1) * DAY);
+                    rows.extend(available(
+                        aggregate::missing(
+                            cache,
+                            inst,
+                            Window {
+                                start: from,
+                                end: to,
+                                step,
+                            },
+                        )
+                        .await,
+                    )?);
+                    from = to;
+                }
+                Ok(rows)
+            }
+            // No native sub-minute archive. Leave a real gap and let the
+            // configured history policy decide whether a donor is allowed.
+            "bitget" if step == 10 => Ok(vec![]),
             "okx" if step == 10 => {
                 // OKX offers confirmed 1s candles for the recent three months.
                 // Aggregate exactly ten consecutive closes, without carry-forward.
@@ -329,6 +353,15 @@ fn okx_tens(mut seconds: Vec<Bar>, start: i64, end: i64) -> Vec<Bar> {
     }
     tape::aggregate(seconds, 1, 10, start, end)
 }
+
+#[derive(Debug)]
+pub(crate) struct HistoryGap;
+impl std::fmt::Display for HistoryGap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("公开历史未覆盖完整区间")
+    }
+}
+impl std::error::Error for HistoryGap {}
 
 async fn repair<F: Future<Output = Result<Vec<Bar>>> + Send>(
     policy: &crate::market::sources::Backfill,
@@ -396,7 +429,7 @@ async fn repair<F: Future<Output = Result<Vec<Bar>>> + Send>(
         } else {
             "请导入完整的同周期历史行情。"
         };
-        anyhow::bail!(
+        return Err(anyhow::Error::new(HistoryGap).context(format!(
             "{} 仍缺少 {} 至 {} UTC 的 {} 秒 K 线（结束时刻不含）。已检查 {}。{}",
             inst.symbol,
             date(gap.start)?.format("%F %T"),
@@ -404,7 +437,7 @@ async fn repair<F: Future<Output = Result<Vec<Bar>>> + Send>(
             window.step,
             tried.join("、"),
             advise
-        );
+        )));
     }
     check_range(&rows, window.step, window.start, window.end)?;
     changes.sort_unstable_by_key(|r| r.from);

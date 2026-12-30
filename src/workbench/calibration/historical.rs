@@ -114,11 +114,40 @@ pub(super) fn floor(venue: &str, now: i64) -> i64 {
 /// Determine common listing and warm-up bounds without fetching a tape.
 /// An imported snapshot has no reproducible past; its bound stays exact.
 pub(super) async fn earliest(data: &Bundle, c: &Compiled, venue: &str, now: i64) -> Result<i64> {
-    if !history_model::eligible(data) {
-        return Ok(data.index.start);
-    }
     let index = &data.index;
     let platform = venue.parse()?;
+    // Model snapshots stay immutable. A public replay may need a later
+    // starting date when the selected signal markets have less history.
+    let price = if let Some(group) = &c.inputs
+        && group.changes_bars(platform)
+    {
+        Some(
+            crate::workbench::inputs::earliest(
+                group,
+                platform,
+                &index.symbol,
+                true,
+                Source::Public.range(now).0,
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
+    let mut required = price;
+    if let Some(group) = &c.inputs
+        && let Some(delay) = c.plan.library.interest_delays().max()
+    {
+        let (_, at) = crate::workbench::interest::earliest(group, &index.symbol, now).await?;
+        let first = at + i64::from(delay) - 300;
+        required = Some(required.unwrap_or(first).max(first));
+    }
+    let warm = i64::try_from(c.plan.strategy.warmup.max(c.plan.strategy.clean_warmup))? + 64;
+    let preload = (warm * i64::from(c.plan.strategy.period_secs) / 300).max(600) + 24;
+    let required = required.map_or(0, |t| (t + 299) / 300 * 300 + preload * 300);
+    if !history_model::eligible(data) {
+        return Ok(index.start.max(required));
+    }
     let listed = |symbol| crate::workbench::contracts::listed_at(platform, symbol, true);
     let reference = index.reference.as_deref().context("缺少历史参照合约")?;
     let (a, b) = tokio::try_join!(listed(&index.symbol), listed(reference))?;
@@ -126,9 +155,9 @@ pub(super) async fn earliest(data: &Bundle, c: &Compiled, venue: &str, now: i64)
         .into_iter()
         .chain(b)
         .fold(Source::Public.range(now).0, i64::max);
-    let warm = i64::try_from(c.plan.strategy.warmup.max(c.plan.strategy.clean_warmup))? + 64;
-    let preload = (warm * i64::from(c.plan.strategy.period_secs) / 300).max(600) + 24;
-    let mut lower = floor(venue, now).max(first + preload * 300 + 300);
+    let mut lower = floor(venue, now)
+        .max(first + preload * 300 + 300)
+        .max(required);
     if matches!(c.recipe.price, Some(PriceModel::Ensemble { .. })) {
         let trained = history_model::week(first + train::LOOKBACK + history_model::WEEK - 1);
         lower = lower.max(trained.min(index.start));
@@ -242,6 +271,14 @@ impl Writer<'_> {
     }
     pub(super) fn observations(&mut self, m: &Market) -> Result<()> {
         self.rows("source_300.bin", m.five.iter().copied())?;
+        if !m.interest.is_empty() {
+            self.rows(
+                "interest_300.bin",
+                m.interest
+                    .iter()
+                    .map(|r| [r.ts as f64, r.value, r.visible() as f64]),
+            )?;
+        }
         for (file, rows) in [
             ("primary_perp.bin", &m.main),
             ("reference_perp.bin", &m.peer),
@@ -339,6 +376,7 @@ pub(super) async fn download(
     } else {
         ensure!(historical_fit.is_none(), "历史训练区间不匹配");
     }
+    c.select_inputs(run)?;
     let inst = historical_page(|| Source::Public.instrument(&run.exchange, &run.symbol)).await?;
     let (start, end, step) = (run.from, run.until, run.sample_seconds);
     let lookback = i64::from(c.profile.execution_modules.allocation.lookback_secs);
@@ -364,6 +402,11 @@ pub(super) async fn download(
         c.plan.strategy.clean_warmup,
         c.plan.strategy.period_secs,
     ))?;
+    let key = if c.inputs.is_some() || run.market_sources.is_some() {
+        fingerprint(&("projection-inputs-v1", key, &c.inputs, &run.market_sources))?
+    } else {
+        key
+    };
     let key = crate::workbench::history::public_key(key, &inst.exchange, step, start, end)?;
     let folder = local.join("cache").join("public").join(key);
     let width = i64::from(step);
@@ -415,6 +458,29 @@ pub(super) async fn download(
         index,
     };
     out.settlements(&marks, rates)?;
+    if let Some(group) = &c.inputs
+        && group.changes_bars(inst.exchange.parse()?)
+    {
+        // Keep the execution tape immutable. Formula observations are a
+        // separate digest in the derived public bundle.
+        let mut changes = vec![];
+        let signals = Box::pin(crate::workbench::inputs::load(
+            group,
+            &inst.symbol,
+            step,
+            start,
+            end,
+            Some((cache, &mut changes)),
+        ))
+        .await?;
+        history.record(changes)?;
+        out.rows(
+            "signal_bars.bin",
+            signals
+                .iter()
+                .map(|b| [b.ts as f64, b.open, b.high, b.low, b.close, b.volume]),
+        )?;
+    }
     out.inputs(&aux, &original)?;
     if let Some(until) = historical_fit {
         fs::create_dir_all(out.path.join("price"))?;

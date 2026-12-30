@@ -41,6 +41,8 @@ pub struct Engine {
     pub(crate) latest: Option<serde_json::Value>,
     #[serde(skip)]
     pub(crate) explain: bool,
+    #[serde(skip)]
+    pub(crate) risk_only: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) evaluated_ms: Option<i64>,
     market: Market,
@@ -55,6 +57,24 @@ pub struct Engine {
 }
 
 impl Engine {
+    /// Backfill indicators and account risk in time order. Drop only
+    /// provisional entry state so a retest or confirmation cannot carry a
+    /// pre-disconnect setup over the live boundary.
+    pub(crate) fn set_risk_only(&mut self, blocked: bool) {
+        if blocked || self.risk_only {
+            self.confirmation.discard_pending();
+            if let Some(q) = &mut self.qualification {
+                q.discard_pending();
+            }
+            if let Some(c) = &mut self.learning {
+                c.discard_pending();
+            }
+            if let Some(c) = &mut self.adaptive {
+                c.discard_pending();
+            }
+        }
+        self.risk_only = blocked;
+    }
     pub fn new(job: &Job, plan: &Plan) -> Self {
         let capital = job.simulation.capital;
         let mut engine = Self {
@@ -66,6 +86,7 @@ impl Engine {
             cancelled: 0,
             latest: None,
             explain: false,
+            risk_only: false,
             evaluated_ms: None,
             market: Market::new(plan, job.data.interval_secs),
             confirmation: Confirmation::default(),
@@ -296,6 +317,7 @@ impl Engine {
         let (mut state, ready) = self.observe(job, plan, signal, point.equity);
         let closed = at_ms.is_none();
         let raw = self.confirmation.decide(plan, &self.market, signal, &state);
+        let raw = raw.filter(|_| !self.risk_only);
         let (raw, candidate) = if let Some(clock) = &mut self.qualification {
             let signal = clock.update(plan, &self.market, signal, job.data.interval_secs, raw)?;
             (signal.as_ref().map(|s| s.side), signal)
@@ -325,8 +347,8 @@ impl Engine {
             .data
             .trade_from
             .is_none_or(|t| bar.ts > t || (at_ms.is_some() && bar.ts == t));
-        let raw = raw.filter(|_| started);
-        let allow = ready && started;
+        let raw = raw.filter(|_| started && !self.risk_only);
+        let allow = ready && started && !self.risk_only;
         let flow = self
             .adaptive
             .as_mut()
@@ -349,7 +371,10 @@ impl Engine {
                 )
             })
             .transpose()?;
-        let raw = flow.map_or(raw, |f| f.side);
+        let raw = flow.map_or(raw, |f| f.side).filter(|_| !self.risk_only);
+        if self.risk_only {
+            self.set_risk_only(true);
+        }
         state.set(Var::Price, bar.close);
         state.set(Var::Mark, bar.mark());
         let inputs = Inputs {

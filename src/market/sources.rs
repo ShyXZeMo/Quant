@@ -73,7 +73,13 @@ impl Backfill {
 pub enum Selection {
     Account,
     FollowPrice,
-    Custom { exchanges: MarketGroup },
+    Custom {
+        exchanges: MarketGroup,
+    },
+    /// Ordered alternatives. Never sort these or add their values together.
+    Priority {
+        exchanges: Vec<Venue>,
+    },
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -90,8 +96,21 @@ pub struct DataSources {
     pub open_interest: Option<Selection>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
+pub struct Priority {
+    pub price: Vec<Venue>,
+    pub volume: Vec<Venue>,
+    pub open_interest: Vec<Venue>,
+}
+impl Priority {
+    fn empty(&self) -> bool {
+        self.price.is_empty() && self.volume.is_empty() && self.open_interest.is_empty()
+    }
+}
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Resolved {
+    #[serde(skip_serializing_if = "Priority::empty")]
+    pub priority: Priority,
     pub price: MarketGroup,
     pub volume: MarketGroup,
     pub open_interest: MarketGroup,
@@ -111,36 +130,58 @@ impl DataSources {
             if let Some(Selection::Custom { exchanges }) = channel {
                 ensure!(!exchanges.is_empty(), "自定义{name}请至少选择一家交易所");
             }
+            if let Some(Selection::Priority { exchanges }) = channel {
+                ensure!(
+                    !exchanges.is_empty()
+                        && exchanges.len()
+                            == exchanges.iter().copied().collect::<MarketGroup>().len(),
+                    "{name}按优先级选择时至少指定一家交易所且不能重复"
+                );
+            }
         }
         Ok(())
     }
     pub fn price_override(&self) -> bool {
-        matches!(self.price, Some(Selection::Custom { .. }))
+        matches!(
+            self.price,
+            Some(Selection::Custom { .. } | Selection::Priority { .. })
+        )
     }
     pub fn custom_bars(&self) -> bool {
         self.price_override()
             || matches!(
                 self.volume,
-                Some(Selection::Custom { .. } | Selection::Account)
+                Some(Selection::Custom { .. } | Selection::Priority { .. } | Selection::Account)
             )
     }
     pub fn custom_interest(&self) -> bool {
         matches!(
             self.open_interest,
-            Some(Selection::Custom { .. } | Selection::Account)
+            Some(Selection::Custom { .. } | Selection::Priority { .. } | Selection::Account)
         )
     }
     pub fn resolve(&self, account: Venue, signal: Venue) -> Resolved {
-        let select = |choice: &Option<Selection>, fallback: &MarketGroup| match choice {
-            Some(Selection::Custom { exchanges }) => exchanges.clone(),
-            Some(Selection::Account) => MarketGroup::from([account]),
-            Some(Selection::FollowPrice) | None => fallback.clone(),
-        };
-        let price = select(&self.price, &MarketGroup::from([signal]));
+        let select =
+            |choice: &Option<Selection>, fallback: &MarketGroup, order: &[Venue]| match choice {
+                Some(Selection::Custom { exchanges }) => (exchanges.clone(), vec![]),
+                Some(Selection::Priority { exchanges }) => {
+                    (exchanges.iter().copied().collect(), exchanges.clone())
+                }
+                Some(Selection::Account) => (MarketGroup::from([account]), vec![]),
+                Some(Selection::FollowPrice) | None => (fallback.clone(), order.to_vec()),
+            };
+        let (price, p) = select(&self.price, &MarketGroup::from([signal]), &[]);
+        let (volume, v) = select(&self.volume, &price, &p);
+        let (open_interest, oi) = select(&self.open_interest, &price, &p);
         Resolved {
-            volume: select(&self.volume, &price),
-            open_interest: select(&self.open_interest, &price),
             price,
+            volume,
+            open_interest,
+            priority: Priority {
+                price: p,
+                volume: v,
+                open_interest: oi,
+            },
         }
     }
 }
@@ -161,6 +202,37 @@ impl Resolved {
         result.open_interest.extend(legacy);
         Ok(result)
     }
+    /// For a basket all members are mandatory. For a priority list only
+    /// the first healthy member participates. Apply this separately to
+    /// the two candle channels, even if they share some venues.
+    pub fn choose_bars(&self, unavailable: &MarketGroup) -> Option<Self> {
+        let pick = |set: &MarketGroup, order: &[Venue]| {
+            if order.is_empty() {
+                return set.is_disjoint(unavailable).then(|| set.clone());
+            }
+            order
+                .iter()
+                .find(|v| !unavailable.contains(v))
+                .map(|v| MarketGroup::from([*v]))
+        };
+        Some(Self {
+            price: pick(&self.price, &self.priority.price)?,
+            volume: pick(&self.volume, &self.priority.volume)?,
+            open_interest: self.open_interest.clone(),
+            ..Default::default()
+        })
+    }
+    pub fn channel_label(set: &MarketGroup, priority: &[Venue]) -> String {
+        if priority.is_empty() {
+            Self::label(set)
+        } else {
+            priority
+                .iter()
+                .map(|v| v.id())
+                .collect::<Vec<_>>()
+                .join(" → ")
+        }
+    }
     pub fn candles(&self) -> MarketGroup {
         self.price.union(&self.volume).copied().collect()
     }
@@ -176,6 +248,32 @@ impl Resolved {
 mod tests {
     use super::*;
     use Venue::*;
+    #[test]
+    fn priority_preserves_order_and_never_becomes_an_incomplete_basket() -> Result<()> {
+        let s: DataSources = serde_json::from_str(
+            r#"{"price":{"mode":"priority","exchanges":["binance","gate","okx"]},
+            "volume":{"mode":"custom","exchanges":["gate","bitget"]}}"#,
+        )?;
+        s.validate()?;
+        let r = s.resolve(Okx, Gate);
+        assert_eq!(r.priority.open_interest, [Binance, Gate, Okx]);
+        assert_eq!(
+            r.choose_bars(&Default::default()).unwrap().price,
+            [Binance].into()
+        );
+        let v = r.choose_bars(&[Binance].into()).unwrap();
+        assert_eq!(v.price, [Gate].into());
+        assert_eq!(v.volume, [Gate, Bitget].into());
+        assert!(r.choose_bars(&[Bitget].into()).is_none());
+        for exchanges in [vec![], vec![Gate, Gate]] {
+            let s = DataSources {
+                price: Some(Selection::Priority { exchanges }),
+                ..Default::default()
+            };
+            assert!(s.validate().is_err())
+        }
+        Ok(())
+    }
     #[test]
     fn every_nonempty_set_is_exact_for_every_account() -> Result<()> {
         let exchanges = [Gate, Binance, Bitget, Okx];

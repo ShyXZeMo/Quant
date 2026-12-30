@@ -266,11 +266,12 @@ function renderFactorSummary(){
     "异常影线后额外禁入 "+m.execution[k]+" 根 5 分钟线":executionLabels[k]).join(" · ")]);
   if(draft.projection){
     const {context:x,allocation:a,risk:r,costs}=draft.projection;
-    lines[0][1]=x.contract+" · 运行跟随账户"+" · "+m.minutes+" 分钟 · "+x.interval+" 秒";
+    lines[0][1]=x.contract+" · 成交跟随账户 · "+m.minutes+" 分钟 · "+x.interval+" 秒";
     lines[3][1]=(m.hedge?"双向共享预算":"单向持仓")+" · "+x.leverage+"× · "+x.cap+" USDT 上限 · 首仓 "+a.pilot+"% · "+(a.deep_pullback?"两次":"一次")+"追加 · 止损 "+r.stop_atr+" ATR";
     lines[4][1]=QuantDesk.platform(x.venue)+" · "+draft.projection.dataset+" · 单边费 "+costs.simulation.fee_bps+" bp · 逐笔撮合";
     lines.splice(4,0,["日内限制",r.daily_losses?"亏损 "+r.daily_losses+" 次":"关闭"]);
   }else lines.splice(4,0,["暂停与预警",performanceSummary(draft)]);
+  if(draft.data_sources)lines[0][1]+=" · "+QuantExecution.describe(draft,"账户",QuantExecution.usesInterest(draft));
   lines.forEach(([title,text],index)=>{
     const row=el("div"),dt=el("dt",title);
     if(index<4)dt.append(ruleButton("修改",()=>setStrategyStep(index+1,true)));
@@ -296,7 +297,7 @@ function syncFormulaScenes(model,selected=$("formula-scene").value){
 }
 function factorControls(){
   const locked=state.readOnly||!!state.profileBusy||!state.csrf;
-  strategyInterest.draw("strategy",!StrategyComponents.precise(),undefined,QuantExecution.needsInterest(factorEdit),locked);
+  strategyInterest.draw("strategy",true,undefined,QuantExecution.usesInterest(state.draft,factorEdit),locked,StrategyComponents.precise());
   $("scene-directions").hidden=!modulesOn();
   if(modulesOn()){
     syncFormulaScenes(factorEdit);

@@ -26,7 +26,9 @@ pub(super) const MARKET: [&str; 5] = [
     "coverage.bin",
 ];
 
-const OBSERVATIONS: [&str; 10] = [
+const OBSERVATIONS: [&str; 12] = [
+    "signal_bars.bin",
+    "interest_300.bin",
     "source_300.bin",
     "primary_perp.bin",
     "reference_perp.bin",
@@ -208,7 +210,14 @@ impl Bundle {
             );
             if step > 0 {
                 let valid_price = |p: &f64| (1e-12..=1e12).contains(p);
-                let valid = if N == 2 {
+                let valid = if N == 3 && name == "interest_300.bin" {
+                    r[1].is_finite()
+                        && r[1] >= 0.
+                        && r[2].is_finite()
+                        && r[2].fract() == 0.
+                        && r[2] >= r[0]
+                        && r[2] <= 253402300799.
+                } else if N == 2 {
                     valid_price(&r[1])
                 } else if name == "spot_300.bin" && r[1..].iter().all(|x| x.is_nan()) {
                     true
@@ -240,6 +249,40 @@ impl Bundle {
             five: self.rows("source_300.bin", 300)?,
             ..Default::default()
         };
+        if self.index.files.contains_key("signal_bars.bin") {
+            let step = self.index.interval;
+            market.signal_bars = self
+                .rows::<6>("signal_bars.bin", i64::from(step))?
+                .into_iter()
+                .map(|[ts, open, high, low, close, volume]| crate::domain::Bar {
+                    ts: ts as i64,
+                    open,
+                    high,
+                    low,
+                    close,
+                    volume,
+                    ..Default::default()
+                })
+                .collect();
+            crate::workbench::replay::check_range(
+                &market.signal_bars,
+                step,
+                self.index.start,
+                self.index.until,
+            )?;
+        }
+        if self.index.files.contains_key("interest_300.bin") {
+            market.interest = self
+                .rows::<3>("interest_300.bin", 300)?
+                .into_iter()
+                .map(|[ts, value, visible]| crate::market::OpenInterest {
+                    ts: ts as i64,
+                    value,
+                    visible_at: Some(visible as i64),
+                })
+                .collect();
+            crate::market::OpenInterest::validate(&market.interest)?;
+        }
         ensure!(
             market
                 .five
@@ -323,6 +366,12 @@ impl Bundle {
 #[derive(Default, Serialize, Deserialize)]
 pub(super) struct Market {
     pub five: Vec<[f64; 6]>,
+    #[serde(skip)]
+    pub signal_bars: Vec<crate::domain::Bar>,
+    #[serde(skip)]
+    pub preview: Option<crate::domain::Bar>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub interest: Vec<crate::market::OpenInterest>,
     pub main: Vec<[f64; 2]>,
     pub peer: Vec<[f64; 2]>,
     pub spot: Vec<[f64; 2]>,
@@ -340,6 +389,9 @@ impl Market {
     pub fn sources(&self) -> Sources<'_> {
         Sources {
             candles: &self.five,
+            signal_bars: &self.signal_bars,
+            preview: self.preview,
+            interest: &self.interest,
             cross: (!self.main.is_empty()).then_some(Cross {
                 primary: &self.main,
                 reference: &self.peer,

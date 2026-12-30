@@ -5,13 +5,21 @@ function chartDirectionReader(exchange,symbol){
     api("/api/terminal/signals",{exchange,symbol,profile,start,end,sample_seconds,visible},controller);
 }
 
+// The chart must not consume a response from a pre-recompute server,
+// even when its strategy id, exchange and time range happen to match.
+function isComputedChart(page,exchange){
+  return page?.projection===true&&page.chart_version===2&&page.exchange===exchange&&
+    typeof page.signal_version==="string"&&page.signal_version.length>0&&
+    [page.coverage,page.rows,page.chart?.rows,page.chart?.estimated,page.chart?.coverage].every(Array.isArray);
+}
+
 // A missing interval is different from an interval with zero admissions.
 // Keep the confirmed clock separate from the visual OHLCV estimate.
 function chartCoverage(pages){
   const intervals=[];
   for(const p of pages){
     if(!p.projection){if(!p.missing)intervals.push([p.start,p.end]);}
-    else intervals.push(...p.coverage,...(p.chart?.coverage||[]));
+    else intervals.push(...p.coverage,...p.chart.coverage);
   }
   const merged=[];
   for(const [start,end] of intervals.sort((a,b)=>a[0]-b[0])){
@@ -27,21 +35,8 @@ function chartCoverage(pages){
 // may only have minute candles. Describe the evidence, not the preference.
 function projectionSamples(page,from,until,samples){
   const visible=span=>span.end>from&&span.start<until;
-  for(const span of page.chart?.estimated||[])if(visible(span))samples.add(span.seconds);
-  const repaired=(page.replayed||[]).filter(visible);
-  for(const span of repaired)samples.add(span.seconds);
-  let i=0;
-  for(const [start,end] of page.coverage){
-    let left=Math.max(start,from);
-    const right=Math.min(end,until);
-    if(right<=left)continue;
-    while(i<repaired.length&&repaired[i].end<=left)i++;
-    while(i<repaired.length&&left<right&&repaired[i].start<=left){
-      left=repaired[i].end;
-      if(left<=right)i++;
-    }
-    if(left<right){samples.add(page.sample_seconds);break;}
-  }
+  for(const span of page.chart.estimated)if(visible(span))samples.add(span.seconds);
+  if(page.coverage.some(([a,b])=>a<until&&b>from))samples.add(page.sample_seconds);
 }
 
 function chartBarValues({ts,open,high,low,close,volume}){

@@ -214,10 +214,14 @@ pub(super) async fn list(
         .collect();
     let accounts = accounts::list(&db, &a).await?;
     let runner = crate::workbench::supervisor::status(&db).await?;
-    let details: Vec<_> = tasks
+    let details: Vec<_> = entries
         .iter()
-        .map(|t| {
+        .map(|entry| {
+            let t = &entry.task;
             let mut v = json!(t);
+            if let Some(history) = &entry.recovery {
+                v["recovery"] = json!(history);
+            }
             if let Some(reason) = t.diagnostic() {
                 v["diagnostic"] = json!(reason);
             }

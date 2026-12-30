@@ -93,6 +93,9 @@ pub struct Screening {
     pending: Option<Waiting>,
 }
 impl Screening {
+    pub(crate) fn discard_pending(&mut self) {
+        self.pending = None;
+    }
     pub(super) fn discontinuity(&mut self) {
         self.direction.discontinuity();
         self.pending = None;

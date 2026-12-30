@@ -752,3 +752,37 @@ async fn restored_backtest_summaries_keep_metrics_without_reusing_archived_runs(
     assert_eq!(next["jobs"][0]["created"], true);
     Ok(())
 }
+
+#[tokio::test]
+async fn execution_status_filters_gate_rejections_and_never_exposes_raw_responses() -> Result<()> {
+    let (_tmp, db, grant) = fixture(Scope::Read).await?;
+    let ctx = Context {
+        db: &db,
+        grant: &grant,
+        request: None,
+    };
+    sqlx::raw_sql("INSERT INTO desk_accounts(id,workspace,exchange,environment,label)
+        VALUES('a','isolated','gate','demo','fixture');
+        INSERT INTO desk_direct(id,workspace,account_id,revision,metadata,summary)
+        VALUES('source','isolated','a',1,'{}',json_object('profile_id','HS-TEST'));
+        INSERT INTO desk_tasks(id,direct_id,workspace,account_id,symbol,state,follow,remote,error)
+        VALUES('task','source','isolated','a','ETH_USDT','failed',1,1,
+        '交易所设置未核对通过。Gate 模拟盘 · 设置合约杠杆（HTTP 400 · LEVERAGE_TOO_HIGH）account-private-text');")
+        .execute(&db.app).await?;
+    let view = dispatch(&ctx, "execution_status", json!({})).await?;
+    let failed = &view["tasks"][0];
+    assert_eq!(failed["diagnostic"]["code"], "leverage_setting");
+    assert_eq!(
+        failed["diagnostic"]["gate"],
+        json!({"operation":"leverage","http_status":400,"label":"LEVERAGE_TOO_HIGH"})
+    );
+    assert!(failed["settings_review"].is_null());
+    assert!(!view.to_string().contains("account-private-text"));
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM desk_dispatch")
+            .fetch_one(&db.app)
+            .await?,
+        0
+    );
+    Ok(())
+}

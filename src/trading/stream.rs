@@ -151,6 +151,9 @@ impl Trader {
     }
 }
 impl PaperStream {
+    pub(crate) fn risk_only(&mut self, blocked: bool) {
+        self.image.state.set_risk_only(blocked);
+    }
     pub(crate) async fn flush_funding(&mut self, through: i64) -> Result<()> {
         self.trader
             .flush_funding(&mut self.image, self.job.instrument.units(), through)

@@ -231,6 +231,18 @@ impl Flow {
                     return Ok(None);
                 }
                 self.last_id = Some(e.id);
+                if d.entry_blocked(e) {
+                    return Ok(Some(self.signal(
+                        d,
+                        at,
+                        e.signal(
+                            at,
+                            self.balance.cash,
+                            None,
+                            Some("行情恢复或信号过期，跳过入场"),
+                        ),
+                    )));
+                }
                 ensure!(self.next.is_none(), "上一笔排队信号未决");
                 if let Some(a) = &self.active {
                     ensure!(a.releasing, "持仓参照重叠");
@@ -307,6 +319,14 @@ impl Flow {
 
     fn admit(&mut self, d: &Decisions<'_>, at: f64, r: Reference) -> Result<Step> {
         let before = self.balance.cash;
+        if d.entry_blocked(&r.entry) {
+            return Ok(self.signal(
+                d,
+                at,
+                r.entry
+                    .signal(at, before, None, Some("排队信号已过期，跳过入场")),
+            ));
+        }
         let equity = d.room.map_or(before, |s| s.equity);
         let submit = r.entry.at.max(self.last_receipt);
         let plan = match self.history.plan(d, &r.entry, submit, equity)? {
@@ -543,19 +563,22 @@ impl Flow {
             let net = a.net(d, self.balance.funds, 0.);
             if a.expired(d, at, quote) {
                 steps.push(self.finish_wait(d, at)?);
-            } else if let Some(size) = a
-                .addition(d, at, quote, mark, net, |t| {
-                    self.prior
-                        .iter()
-                        .rev()
-                        .find(|v| v[0] <= t)
-                        .map(|v| v[1])
-                        .context("回踩条件缺少历史收盘价")
-                })?
-                .filter(|size| *size > 0)
+            } else if !d.risk_only
+                && let Some(size) = a
+                    .addition(d, at, quote, mark, net, |t| {
+                        self.prior
+                            .iter()
+                            .rev()
+                            .find(|v| v[0] <= t)
+                            .map(|v| v[1])
+                            .context("回踩条件缺少历史收盘价")
+                    })?
+                    .filter(|size| *size > 0)
             {
                 steps.push(self.issue(d, at, at, size, Reason::Pullback, None)?);
-            } else if let Some(limit) = a.target(d, net, bar, prev, settled)? {
+            } else if !d.risk_only
+                && let Some(limit) = a.target(d, net, bar, prev, settled)?
+            {
                 let n = a.open();
                 steps.push(self.issue(
                     d,

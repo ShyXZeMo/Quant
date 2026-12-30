@@ -6,8 +6,10 @@ use super::{
     calibration::feed,
     calibration::online::{Clock, Close, Live},
     connected,
-    dispatch::Runner,
+    dispatch::{Protection, Runner},
+    inputs::stream::Basket,
     paper::Task,
+    recovery::{self, Recovery},
     replay::Research,
     tape::Source,
     ticks,
@@ -60,6 +62,7 @@ impl Broker<'_> {
         contract: &Instrument,
         d: &Decisions<'_>,
         portfolio: &Portfolio,
+        recovery: &mut Recovery,
     ) -> Result<Option<(Report, Vec<ExternalFill>)>> {
         for (i, t) in portfolio.pending() {
             let f = portfolio.leg(i);
@@ -78,7 +81,7 @@ impl Broker<'_> {
                         "委托请求早于可见时钟"
                     );
                     let fills = runner
-                        .submit_layered(contract, d, portfolio, i, guards)
+                        .submit_layered(contract, d, portfolio, i, guards, recovery)
                         .await?;
                     let actual = fills.iter().map(|r| r.receipt.clone()).collect::<Vec<_>>();
                     let report = f.exchange_report(d, &actual, now_ms() as f64 / 1e3)?;
@@ -87,6 +90,23 @@ impl Broker<'_> {
             }
         }
         Ok(None)
+    }
+    fn protection<'a>(
+        &'a self,
+        contract: &'a Instrument,
+        d: &Decisions<'_>,
+        flow: &Portfolio,
+    ) -> Option<Protection<'a>> {
+        match self {
+            Self::Connected { runner, guards } => Some(Protection {
+                runner,
+                guards,
+                instrument: contract,
+                mode: PositionMode::required(d.cfg.hedge),
+                expected: flow.positions(),
+            }),
+            _ => None,
+        }
     }
     fn local(&self) -> Option<&Paper> {
         if let Self::Paper(p) = self {
@@ -109,9 +129,28 @@ struct Session<'a> {
     // Orders created while observing the very first print in close()
     // must wait for the next execution print, even at the same timestamp.
     boundary_sequence: Option<u64>,
+    recovery: Recovery,
+    basket: Option<Basket>,
 }
 
 impl Session<'_> {
+    fn permission(&mut self, ms: i64) {
+        self.d.risk_only = self.recovery.blocked(ms, recovery::ENTRY_MS);
+        self.d.pulse_after_ms = self.recovery.fence();
+        self.d.admission_after_ms =
+            Some((now_ms() - recovery::ENTRY_MS).max(self.recovery.fence().unwrap_or_default()));
+        if self.d.risk_only {
+            self.recovery.skip(self.flow.forget_queued());
+        }
+    }
+    fn record_skips(&mut self, edges: &[Edge]) {
+        self.recovery.skip(
+            edges
+                .iter()
+                .filter(|e| matches!(e,Edge::Admit(r) if self.d.entry_blocked(&r.entry)))
+                .count() as u64,
+        );
+    }
     fn tick(&self, at: f64) -> Bar {
         let price = self.flow.primary.quote;
         Bar {
@@ -166,13 +205,34 @@ impl Session<'_> {
         let mut receipts = vec![];
         loop {
             self.save(live, bar, steps, receipts).await?;
-            let Some((report, external)) = self
+            let result = self
                 .broker
-                .execute(&self.contract, &self.d, &self.flow)
-                .await?
-            else {
-                break;
+                .execute(&self.contract, &self.d, &self.flow, &mut self.recovery)
+                .await;
+            let (report, external) = match result {
+                Ok(Some(done)) => done,
+                Ok(None) => break,
+                Err(e) if e.is::<recovery::Expired>() => {
+                    let (_, t) = self
+                        .flow
+                        .pending()
+                        .into_iter()
+                        .next()
+                        .context("没有未发送的委托")?;
+                    let ms = (t.visible * 1000.).round() as i64;
+                    if e.is::<crate::exchange::private::ReadUnavailable>() {
+                        self.recovery
+                            .begin("开仓检查", "账户只读查询中断", ms)
+                            .await;
+                    }
+                    steps = vec![self.flow.skip_unsent(&self.d, t.order.id)?];
+                    self.recovery.expired("分仓委托", ms).await;
+                    receipts = vec![];
+                    continue;
+                }
+                Err(e) => return Err(e),
             };
+            self.permission(now_ms());
             self.book.before_report(&self.flow, self.d.lot, &external);
             receipts = external;
             steps = self.flow.accept(&self.d, report)?;
@@ -209,10 +269,15 @@ impl Session<'_> {
             rows.extend(signal.raw.marks_through(to)?.into_iter().map(|m| (m, true)));
             rows.sort_by_key(|(m, _)| m.ms);
         }
+        let check = self.broker.protection(&self.contract, &self.d, &self.flow);
+        markets
+            .observed(&mut self.recovery, check.as_ref(), to)
+            .await?;
         for (row, signal) in rows {
             if row.ms <= self.flow.primary.start * 1000 {
                 continue;
             }
+            self.permission(row.ms);
             self.financing(live, row.ms).await?;
             let at = row.ms as f64 / 1e3;
             let edges = if signal || shared {
@@ -226,6 +291,7 @@ impl Session<'_> {
                 self.flow.marked(&self.d, at, row.price)?
             };
             if steps.is_empty() {
+                self.record_skips(&edges);
                 for e in edges {
                     steps.extend(self.flow.edge(&self.d, at, e)?);
                 }
@@ -250,6 +316,7 @@ impl Session<'_> {
         signal: bool,
         shared: bool,
     ) -> Result<()> {
+        self.permission(p.ms);
         self.financing(live, p.ms).await?;
         let at = p.ms as f64 / 1000.;
         let before = if first && shared {
@@ -270,9 +337,28 @@ impl Session<'_> {
                 live.opening(at, p.price)?
             };
             if self.evaluation.intrabar() {
-                let due = self.signals.due(self.evaluation, p.ms);
+                let mut due = self.signals.due(self.evaluation, p.ms);
+                let mut preview = None;
+                if due && let Some(basket) = &mut self.basket {
+                    let check = self.broker.protection(&self.contract, &self.d, &self.flow);
+                    preview = self
+                        .recovery
+                        .attempt(
+                            "独立信号逐笔",
+                            p.ms,
+                            check.as_ref(),
+                            basket.sample(bar, live.last() * 1000, p.ms, false),
+                        )
+                        .await?
+                        .flatten();
+                    due = preview.is_some();
+                    self.recovery.inputs(due, p.ms).await;
+                    self.permission(p.ms);
+                }
+                live.signal_bar(preview);
                 edges.extend(live.print(at, bar, due)?);
             }
+            self.record_skips(&edges);
             for mut edge in edges {
                 if signal {
                     self.account_prices(&mut edge, self.flow.primary.quote, self.flow.primary.mark);
@@ -299,7 +385,14 @@ impl Session<'_> {
         }
         if !signal && self.prices.due(self.evaluation, p.ms) {
             if let Some(end) = self.flow.missing_close(&self.d, at as i64, p.price) {
-                let prior = markets::historical_close(&self.contract, end).await?;
+                let check = self.broker.protection(&self.contract, &self.d, &self.flow);
+                let prior = self
+                    .recovery
+                    .read("回踩历史", p.ms, check.as_ref(), || {
+                        markets::historical_close(&self.contract, end)
+                    })
+                    .await?;
+                self.permission(p.ms);
                 self.flow.before_start(end, prior)?;
             }
             actions.extend(self.flow.intrabar(
@@ -330,36 +423,68 @@ impl Session<'_> {
     async fn close(&mut self, live: &mut Clock<'_>, markets: &mut Markets) -> Result<()> {
         let step = i64::from(self.d.cfg.context.interval);
         let end = live.last() + step;
-        let execution = markets.execution.finish(end, step)?;
+        let check = self.broker.protection(&self.contract, &self.d, &self.flow);
+        let (execution, observed, held) = markets
+            .close_windows(&mut self.recovery, check.as_ref(), end, step)
+            .await?;
         let shared = markets.signal.is_none();
-        let observed = if let Some(s) = &mut markets.signal {
-            s.finish(end, step)?
-        } else {
-            execution
-        };
         let boundary = markets
             .signal
             .as_ref()
             .unwrap_or(&markets.execution)
             .next
             .filter(|p| p.ms == end * 1000);
+        let formula = if let Some(basket) = &mut self.basket {
+            loop {
+                if let Some(value) = self
+                    .recovery
+                    .attempt(
+                        "独立信号采样",
+                        end * 1000,
+                        check.as_ref(),
+                        basket.sample(observed.bar, (end - step) * 1000, end * 1000, true),
+                    )
+                    .await?
+                {
+                    break value;
+                }
+            }
+        } else {
+            None
+        };
+        self.recovery
+            .inputs(self.basket.is_none() || formula.is_some(), end * 1000)
+            .await;
+        if let Some(selection) = self.basket.as_ref().and_then(Basket::selection) {
+            self.recovery.selected(selection, end * 1000).await;
+        }
+        live.signal_bar(formula);
         let Close {
             mut bar,
             mut first,
             mut edges,
-        } = live.close(observed).await?;
+        } = live
+            .close(observed, held, &mut self.recovery, check.as_ref())
+            .await?;
         if !shared {
             bar = execution.bar;
             first = execution.first;
         }
         if let Some(at) = self.flow.missing_close(&self.d, bar.ts, bar.close) {
-            let price = markets::historical_close(&self.contract, at).await?;
+            let price = self
+                .recovery
+                .read("回踩历史", end * 1000, check.as_ref(), || {
+                    markets::historical_close(&self.contract, at)
+                })
+                .await?;
             self.flow.before_start(at, price)?;
         }
-        ensure!(
-            now_ms() < (bar.ts + step.max(15)) * 1000,
-            "补读完成时采样已过期，停止推进"
-        );
+        if now_ms() >= bar.ts * 1000 + recovery::ENTRY_MS {
+            self.recovery
+                .begin("收盘补读", "已过开仓期限", bar.ts * 1000)
+                .await;
+        }
+        self.permission(bar.ts * 1000);
         let end = bar.ts as f64;
         // A print stamped exactly at the close can interrupt a waiting
         // exit. Later prints must not influence the preceding close.
@@ -370,6 +495,7 @@ impl Session<'_> {
             }
             edges.extend(live.opening(end, p.price)?);
         }
+        self.record_skips(&edges);
         if !shared {
             for edge in &mut edges {
                 self.account_prices(edge, bar.close, bar.mark.unwrap());
@@ -411,15 +537,17 @@ impl Session<'_> {
             );
             steps.extend(self.flow.edge(&self.d, at, e)?);
         }
-        if let Broker::Connected { runner, guards } = &self.broker
-            && self.flow.positions() != [0, 0]
-            && self.flow.legs().all(|f| f.pending.is_none())
-        {
-            runner
-                .check_layered(&self.contract, self.d.cfg, &self.flow, guards)
+        if self.flow.positions() != [0, 0] && self.flow.legs().all(|f| f.pending.is_none()) {
+            let check = self.broker.protection(&self.contract, &self.d, &self.flow);
+            self.recovery
+                .audit(check.as_ref(), bar.ts * 1000, !self.recovery.active())
                 .await?;
         }
         self.settle(live, bar, steps).await?;
+        let check = self.broker.protection(&self.contract, &self.d, &self.flow);
+        markets
+            .caught_up(&mut self.recovery, check.as_ref(), bar.ts, step)
+            .await?;
         ensure!(
             self.flow.stats().maintenance_calls == 0,
             "模拟维持保证金不足，结束执行"
@@ -452,16 +580,21 @@ pub(super) async fn execute(
     if !task.current(db).await? {
         return Ok(());
     }
-    let contract = Source::Public
-        .instrument(&run.exchange, &run.symbol)
+    let mut recovery = Recovery::new(db, task, &run.exchange);
+    let contract = recovery
+        .prepare("合约规格", || {
+            Source::Public.instrument(&run.exchange, &run.symbol)
+        })
         .await?;
     let mut live = Live::prepare(db, &task.workspace, &run).await?;
     let runtime = run.execution_clock(&live.program().plan.strategy);
     let signal = if run.signal_exchange() == run.exchange {
         contract.clone()
     } else {
-        Source::Public
-            .instrument(run.signal_exchange(), &run.symbol)
+        recovery
+            .prepare("信号合约规格", || {
+                Source::Public.instrument(run.signal_exchange(), &run.symbol)
+            })
             .await?
     };
     let cfg = live.bind_markets(&signal, &contract, run.signal_mode())?;
@@ -480,11 +613,25 @@ pub(super) async fn execute(
     // Catch up in isolation. A user's previously trained model is not a
     // license to replay its pre-activation positions into a new account.
     let end = (Utc::now().timestamp() - 2) / step * step;
-    live.warm(end).await?;
+    while recovery
+        .preparing("精细分仓预热", Box::pin(live.warm(end)))
+        .await?
+        .is_none()
+    {}
     if !task.current(db).await? {
         return Ok(());
     }
-    let mut markets = Markets::new(&contract, &signal, m.interval).await?;
+    let group = run.selected()?;
+    let mut basket = recovery
+        .prepare("策略独立行情", || {
+            Basket::new(&group, &signal, m.interval)
+        })
+        .await?;
+    let mut markets = recovery
+        .prepare("逐笔订阅", || {
+            Markets::new(&contract, &signal, m.interval)
+        })
+        .await?;
     let broker = if task.remote {
         let runner = connected::runner(db, task, access, account, &run, m.leverage).await?;
         runner
@@ -505,21 +652,29 @@ pub(super) async fn execute(
     if !task.preparing(db, "aligning").await? {
         return Ok(());
     }
-    let start = markets.start(step);
-    let mut flow = {
-        let mut activation =
-            std::pin::pin!(activate(&d, &mut live, &mut markets, &contract, start));
-        loop {
-            tokio::select! {
-                result = &mut activation => break result?,
-                _ = sleep(Duration::from_millis(400)) => {
-                    if !task.current(db).await? {
-                        return Ok(());
-                    }
-                }
-            }
+    let (start, mut flow) = loop {
+        let start = markets.start(step);
+        if let Some(flow) = recovery
+            .preparing(
+                "精细分仓启动采样",
+                Box::pin(activate(&d, &mut live, &mut markets, &contract, start)),
+            )
+            .await?
+        {
+            break (start, flow);
         }
+        markets = recovery
+            .prepare("逐笔重订阅", || {
+                Markets::new(&contract, &signal, m.interval)
+            })
+            .await?;
+        basket = recovery
+            .prepare("策略独立行情", || {
+                Basket::new(&group, &signal, m.interval)
+            })
+            .await?;
     };
+    recovery.resume(None, now_ms()).await?;
     if !task.current(db).await? {
         return Ok(());
     }
@@ -534,11 +689,26 @@ pub(super) async fn execute(
             )
             .await?;
     }
-    ensure!(
-        now_ms() < (start + step.max(15)) * 1000,
-        "预热数据已过期，请检查网络后重试"
-    );
-    if !task.activate(db, Some("streaming")).await? {
+    if now_ms() >= (start + step.max(15)) * 1000 {
+        recovery
+            .begin(
+                "启动复核",
+                "复核期间产生积压，先补读再等待新信号",
+                start * 1000,
+            )
+            .await;
+    }
+    if !task
+        .activate(
+            db,
+            Some(if recovery.active() {
+                "recovering"
+            } else {
+                "streaming"
+            }),
+        )
+        .await?
+    {
         return Ok(());
     }
     book.use_funding(match &broker {
@@ -549,6 +719,8 @@ pub(super) async fn execute(
     book.save(&d, &flow, broker.local(), live.evidence(), &[])
         .await?;
     let mut session = Session {
+        recovery,
+        basket,
         book,
         flow,
         d,
@@ -559,7 +731,7 @@ pub(super) async fn execute(
         prices: Trigger::default(),
         boundary_sequence: None,
     };
-    follow(db, task, &mut session, &mut live, &mut markets).await
+    Box::pin(follow(db, task, &mut session, &mut live, &mut markets)).await
 }
 
 async fn activate(
@@ -604,7 +776,7 @@ async fn follow(
                 return Ok(());
             }
             finish(s, live, markets).await?;
-            if !task.feed(db, Some("streaming")).await? {
+            if !s.recovery.active() && !task.feed(db, Some("streaming")).await? {
                 return Ok(());
             }
         }
@@ -614,21 +786,12 @@ async fn follow(
 async fn ready(s: &mut Session<'_>, live: &mut Clock<'_>, markets: &mut Markets) -> Result<bool> {
     let step = i64::from(s.d.cfg.context.interval);
     let end = (live.last() + step) * 1000;
-    markets.read().await?;
-    ensure!(
-        now_ms() < end + step.max(15) * 1000,
-        "实时采样已过期，停止推进"
-    );
+    let check = s.broker.protection(&s.contract, &s.d, &s.flow);
+    markets
+        .poll(&mut s.recovery, check.as_ref(), end / 1000)
+        .await?;
     if let Some((p, signal)) = markets.next() {
         if p.ms >= end {
-            // The successor proves this window complete; never use its
-            // price before the observed close.
-            ensure!(
-                std::iter::once(&markets.execution)
-                    .chain(&markets.signal)
-                    .all(|b| b.next.is_some_and(|p| p.ms < end + step.max(15) * 1000)),
-                "逐笔成交跨过了整个采样窗口，不能推断缺失的首价"
-            );
             until(end + ticks::CLOSE_LAG_MS).await;
             return Ok(true);
         }
@@ -679,7 +842,22 @@ async fn finish(s: &mut Session<'_>, live: &mut Clock<'_>, markets: &mut Markets
 }
 
 #[cfg(test)]
-pub(super) async fn verify_public_stream(mut live: Live, count: i64) -> Result<()> {
+pub(super) async fn verify_public_stream(live: Live, count: i64) -> Result<()> {
+    let check = Box::pin(public_stream(live, count));
+    if std::env::var_os("QX_PUBLIC_RECONNECT").is_some() {
+        let step = std::env::var("QX_PUBLIC_STEP")
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(300);
+        let deadline = 105 + count as u64 * step;
+        tokio::time::timeout(std::time::Duration::from_secs(deadline), check).await?
+    } else {
+        check.await
+    }
+}
+
+#[cfg(test)]
+async fn public_stream(mut live: Live, count: i64) -> Result<()> {
     // No user workspace, private client, executor or task is created.
     let temp = tempfile::tempdir()?;
     let db = Store::open(temp.path()).await?;
@@ -693,8 +871,21 @@ pub(super) async fn verify_public_stream(mut live: Live, count: i64) -> Result<(
     let m = &live.program().profile.execution_modules.context;
     let venue = std::env::var("QX_PUBLIC_VENUE").unwrap_or_else(|_| m.venue.clone());
     let signal = std::env::var("QX_PUBLIC_SIGNAL").unwrap_or_else(|_| venue.clone());
-    let contract = Source::Public.instrument(&venue, &m.contract).await?;
-    let signal = Source::Public.instrument(&signal, &m.contract).await?;
+    let mut recovery = Recovery::default();
+    let contract = recovery
+        .prepare("合约规格", || {
+            Source::Public.instrument(&venue, &m.contract)
+        })
+        .await?;
+    let signal = if signal == venue {
+        contract.clone()
+    } else {
+        recovery
+            .prepare("信号合约规格", || {
+                Source::Public.instrument(&signal, &m.contract)
+            })
+            .await?
+    };
     let cfg = live.bind_markets(
         &signal,
         &contract,
@@ -708,11 +899,37 @@ pub(super) async fn verify_public_stream(mut live: Live, count: i64) -> Result<(
     let m = &cfg.context;
     let step = i64::from(m.interval);
     verify_contract(&contract, m)?;
-    live.warm((Utc::now().timestamp() - 2) / step * step)
-        .await?;
-    let mut markets = Markets::new(&contract, &signal, m.interval).await?;
-    let start = markets.start(step);
-    let flow = activate(&d, &mut live, &mut markets, &contract, start).await?;
+    let end = (Utc::now().timestamp() - 2) / step * step;
+    while recovery
+        .preparing("精细分仓预热", Box::pin(live.warm(end)))
+        .await?
+        .is_none()
+    {}
+    let (basket, mut markets, start, flow) = loop {
+        let basket = if let Some(g) = &live.program().inputs {
+            recovery
+                .prepare("策略独立行情", || Basket::new(g, &signal, m.interval))
+                .await?
+        } else {
+            None
+        };
+        let mut markets = recovery
+            .prepare("逐笔订阅", || {
+                Markets::new(&contract, &signal, m.interval)
+            })
+            .await?;
+        let start = markets.start(step);
+        if let Some(flow) = recovery
+            .preparing(
+                "精细分仓启动采样",
+                Box::pin(activate(&d, &mut live, &mut markets, &contract, start)),
+            )
+            .await?
+        {
+            break (basket, markets, start, flow);
+        }
+    };
+    recovery.resume(None, now_ms()).await?;
     assert!(
         flow.legs()
             .all(|f| f.pending.is_none() && f.active.is_none())
@@ -727,6 +944,8 @@ pub(super) async fn verify_public_stream(mut live: Live, count: i64) -> Result<(
     let mut book = LayeredBook::open(&db, key, "clock".into()).await?;
     book.use_funding(super::funding::start(&contract))?;
     let mut s = Session {
+        recovery,
+        basket,
         flow,
         d,
         contract,
@@ -738,15 +957,59 @@ pub(super) async fn verify_public_stream(mut live: Live, count: i64) -> Result<(
         boundary_sequence: None,
     };
     let mut live = live.clock()?;
+    let reconnect = std::env::var_os("QX_PUBLIC_RECONNECT").is_some();
+    let gap_ms = std::env::var("QX_PUBLIC_GAP_MS")
+        .ok()
+        .map(|s| s.parse::<u64>())
+        .transpose()?
+        .unwrap_or(1550);
+    ensure!(gap_ms <= 60_000, "公开订阅测试中断最多 60 秒");
+    let mut interrupted_at = None;
+    let mut before_rejoin = None;
+    let mut missed = 0u64;
     for i in 1..=count {
+        if i == 2 && reconnect {
+            // Discard only this isolated reader's subscription, leaving
+            // the shared public WebSocket and any other subscribers alone.
+            interrupted_at = Some(now_ms());
+            tokio::time::sleep(std::time::Duration::from_millis(gap_ms)).await;
+            before_rejoin = Some(now_ms());
+            markets.execution.raw.disconnect_subscriber()?;
+        }
         while !ready(&mut s, &mut live, &mut markets).await? {}
         finish(&mut s, &mut live, &mut markets).await?;
         assert_eq!(s.flow.primary.last_close, start + i * step);
         assert_eq!(s.flow.primary.last_close, live.last());
         assert_eq!(s.flow.primary.samples, i as u64);
+        if before_rejoin.is_some_and(|at| live.last() * 1000 <= at) {
+            assert!(s.recovery.blocked(live.last() * 1000, recovery::ENTRY_MS));
+            assert!(s.d.risk_only);
+            missed += 1;
+        }
         eprintln!(
             "verified public interval {i}, close lag {} ms",
             now_ms() - s.flow.primary.last_close * 1000
+        );
+    }
+    if reconnect {
+        let at = interrupted_at.context("需要至少两个采样窗口")?;
+        ensure!(
+            s.recovery.fence().is_some_and(|v| v >= at) && !s.recovery.active(),
+            "未完成重连恢复"
+        );
+        ensure!(
+            s.recovery.blocked(at, recovery::ENTRY_MS),
+            "断线前的信号应失效"
+        );
+        let rejoined = before_rejoin.unwrap();
+        let fence = s.recovery.fence().unwrap();
+        ensure!(
+            fence >= rejoined && s.recovery.blocked(fence, recovery::ENTRY_MS),
+            "恢复复核前的行情不能入场"
+        );
+        ensure!(missed >= gap_ms / (step as u64 * 1000), "断线期间采样丢失");
+        eprintln!(
+            "verified live recovery after {at}, rejoined {rejoined}, admission after {fence}, replayed {missed} complete windows"
         );
     }
     Ok(())

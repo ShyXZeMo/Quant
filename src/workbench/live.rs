@@ -108,15 +108,15 @@ async fn upstream(tx: &Sender, feed: &Feed, inst: &Instrument, base: u32, step: 
     // forming price without fabricating volume or feeding the runner back.
     let mut prices = super::ticks::subscribe(inst, base).ok();
     let sockets = async {
-        let mut delay = 2;
+        let mut failures = 0u32;
         loop {
             let start = Instant::now();
             let _ = socket(feed, &sender).await;
             if start.elapsed() > Duration::from_secs(30) {
-                delay = 2
+                failures = 0;
             }
-            time::sleep(Duration::from_secs(delay)).await;
-            delay = (delay * 2).min(45);
+            time::sleep(super::recovery::socket_delay(failures)).await;
+            failures = failures.saturating_add(1);
         }
     };
     let fallback = async {

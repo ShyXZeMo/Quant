@@ -58,7 +58,7 @@ pub(super) struct Batch {
     /// 兼容旧版附加交易所列表。新配置使用 data_sources。
     #[serde(default)]
     aggregate_exchanges: Option<crate::exchange::venue::MarketGroup>,
-    /// 独立信号价格、成交量、持仓量。custom.exchanges 只包含选中的交易所。不能与旧版附加列表并用。
+    /// 独立选择信号价格、成交量、持仓量。custom 聚合所有所选市场，priority 按 exchanges 顺序取首个可用市场。不能与旧版附加列表并用。
     data_sources: Option<crate::market::sources::DataSources>,
     /// 普通策略使用工作区逐笔归档时指定数据集 ID，和 signal_source 互斥。
     trade_archive: Option<String>,

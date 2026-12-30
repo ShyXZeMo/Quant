@@ -129,13 +129,14 @@ impl Guards {
         side: Side,
         peers: &[String],
     ) -> Result<()> {
-        let present = self.reconcile(i, mode, &api.pending_stops(peers).await?, Some(side))?;
+        let pending = super::confirm_read("retire_check", || api.pending_stops(peers)).await?;
+        let present = self.reconcile(i, mode, &pending, Some(side))?;
         let old = self.0[side.index()]
             .take()
             .context("已平仓方向缺少保护单记录")?;
         if present {
             api.cancel_protection(i, &old.id).await?;
-            self.verify(api, i, mode, peers).await?;
+            super::confirm_read("retire_verified", || self.verify(api, i, mode, peers)).await?;
         }
         Ok(())
     }

@@ -175,7 +175,7 @@ pub(super) fn scan(
     let mut trigger = crate::market::policy::Trigger::default();
     let base = &data.path;
     if cursor.last == 0 {
-        cursor.prime(p, source.candles, index.start, out)?;
+        cursor.prime(p, source, index.start, out)?;
     }
     let start = cursor.last;
     let mut five = source.candles.partition_point(|v| v[0] <= start as f64);
@@ -272,7 +272,7 @@ pub(super) fn scan(
             while let Some([u, y]) = marks.through(k[0])? {
                 cursor.mark(p, u, y, out)?;
             }
-            cursor.commit(p, *k, out)?;
+            cursor.commit(p, *k, source.interest, out)?;
             five += 1;
         }
         while let Some([u, y]) = marks.through(first)? {
@@ -349,7 +349,7 @@ pub(super) fn scan(
             cursor.mark(p, u, y, out)?;
         }
         if let Some(k) = source.candles.get(five).filter(|k| k[0] == until as f64) {
-            cursor.commit(p, *k, out)?;
+            cursor.commit(p, *k, source.interest, out)?;
         }
         cursor.last = until;
     }

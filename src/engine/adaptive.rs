@@ -73,6 +73,9 @@ fn push<T>(items: &mut VecDeque<T>, value: T, n: usize) {
 }
 
 impl Clock {
+    pub(super) fn discard_pending(&mut self) {
+        self.waiting = None;
+    }
     pub fn new(job: &Job) -> Option<Box<Self>> {
         let cfg = job.strategy.stages.adaptive.as_ref()?;
         let mut clock = Box::<Self>::default();

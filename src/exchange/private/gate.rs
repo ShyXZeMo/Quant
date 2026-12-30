@@ -2,6 +2,7 @@
 //! permissions only as a last resort when no futures record identifies the user.
 mod failure;
 pub(super) use failure::RequestInfo;
+pub(crate) use failure::{GateRejection, gate_rejection};
 
 use super::{
     Snapshot, Venue, amount,

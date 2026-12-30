@@ -7,10 +7,7 @@ use crate::{
     storage::Store,
     strategy::Plan,
     workbench::{
-        accounts::Account,
-        paper::Task,
-        replay::{Research, check_range},
-        tape::Source,
+        accounts::Account, paper::Task, quotes::continuous, replay::Research, tape::Source,
     },
     workspace::Access,
 };
@@ -30,7 +27,7 @@ pub(in crate::workbench) async fn activation_data(
     run.until = anchor;
     let (first, mut data) = run.seed_data(source, plan, contract, None).await?;
     let bars = source.bars(contract, step, step, first, anchor).await?;
-    check_range(&bars, step, first, anchor)?;
+    continuous(&bars, step, first, anchor)?;
     ensure!(
         bars.last().is_some_and(|b| b.ts == anchor),
         "预热缺少最新闭合行情"
@@ -83,8 +80,26 @@ pub(in crate::workbench) async fn start_job(
     {
         anyhow::bail!("{reason}");
     }
-    let instrument = source.instrument(&run.exchange, &run.symbol).await?;
-    let data = activation_data(&mut run, &source, &plan, &instrument).await?;
+    let mut recovery = crate::workbench::recovery::Recovery::new(db, task, &run.exchange);
+    let instrument = recovery
+        .prepare("合约规格", || {
+            source.instrument(&run.exchange, &run.symbol)
+        })
+        .await?;
+    let data = loop {
+        if let Some(data) = recovery
+            .preparing(
+                "策略行情预热",
+                Box::pin(activation_data(&mut run, &source, &plan, &instrument)),
+            )
+            .await?
+        {
+            break data;
+        }
+    };
+    recovery
+        .resume(None, crate::workbench::recovery::now())
+        .await?;
     let mut job = Job {
         format: JOB_FORMAT.into(),
         strategy: plan.strategy,

@@ -8,9 +8,13 @@ enum Scenario {
     Change,
     MarginOnly,
     SingleMargin,
+    SingleLeverage,
     BadMarginReply,
     LeverageOnly,
     Cross,
+    InheritGateCross,
+    PartialGateReadback,
+    InterruptedGateReads,
     OneLeg,
     Both,
     Ready,
@@ -29,6 +33,7 @@ struct Book {
     isolated: bool,
     lever: [u16; 2],
     posts: Vec<String>,
+    level_reads: usize,
 }
 impl Book {
     fn respond(&mut self, req: &reqwest::Request, venue: Venue, case: Scenario) -> Result<Value> {
@@ -38,8 +43,8 @@ impl Book {
         let lev = self.lever;
         let isolated = self.isolated;
         let dual = self.dual;
-        let cross = case == Scenario::Cross;
-        let leg = |i: usize| json!({"contract":name,"mode":if dual {["dual_long","dual_short"][i]}else{"single"},"lever":lev[i].to_string(),"pos_margin_mode":if isolated{"isolated"}else{"cross"}});
+        let cross = matches!(case, Scenario::Cross | Scenario::InheritGateCross);
+        let leg = |i: usize| json!({"contract":name,"mode":if dual {["dual_long","dual_short"][i]}else{"single"},"lever":lev[i].to_string(),"leverage_max":if case==Scenario::OverLimit && i==1{"5"}else{"200"},"pos_margin_mode":if isolated{"isolated"}else{"cross"}});
         let okx = |i: usize| json!({"instId":name,"mgnMode":if cross{"cross"}else{"isolated"},"posSide":if dual&&!cross{["long","short"][i]}else{"net"},"lever":lev[i].to_string()});
         let data = if req.method() == "POST" {
             self.posts.push(path.into());
@@ -75,20 +80,27 @@ impl Book {
                         row
                     }
                 }
+                "/api/v4/futures/usdt/dual_comp/positions/ETH_USDT/leverage" => {
+                    assert!(dual && self.isolated != cross && bytes.is_empty());
+                    assert_eq!(
+                        query,
+                        if cross {
+                            "leverage=0&cross_leverage_limit=8"
+                        } else {
+                            "leverage=8"
+                        }
+                    );
+                    match case {
+                        Scenario::Stale => {}
+                        Scenario::PartialGateReadback => self.lever[0] = 8,
+                        _ => self.lever = [8, 8],
+                    }
+                    json!([{"contract":name,"mode":"dual_short"},{"contract":name,"mode":"dual_long"}])
+                }
                 "/api/v4/futures/usdt/positions/ETH_USDT/set_leverage" => {
-                    assert!(self.isolated != cross && bytes.is_empty());
-                    assert!(query.starts_with(if cross {
-                        "leverage=8&margin_mode=cross"
-                    } else {
-                        "leverage=8&margin_mode=isolated"
-                    }));
-                    let side = usize::from(query.ends_with("dual_short"));
-                    if dual {
-                        assert!(query.contains("dual_side=dual_"));
-                    }
-                    if case != Scenario::Stale {
-                        self.lever[side] = 8;
-                    }
+                    assert!(!dual && self.isolated && bytes.is_empty());
+                    assert_eq!(query, "leverage=8&margin_mode=isolated");
+                    self.lever[0] = 8;
                     json!({"contract":name})
                 }
                 "/api/v3/account/set-leverage" => {
@@ -150,6 +162,11 @@ impl Book {
                 }
                 "/api/v4/futures/usdt/dual_comp/positions/ETH_USDT" => {
                     assert!(dual);
+                    self.level_reads += 1;
+                    // Review, runner comparison, pre-write check, readback.
+                    if case == Scenario::InterruptedGateReads && matches!(self.level_reads, 3 | 5) {
+                        return Err(crate::exchange::private::ReadUnavailable(0).into());
+                    }
                     json!([leg(1), leg(0)])
                 }
                 "/api/v3/account/settings" => {
@@ -201,9 +218,15 @@ async fn check(venue: Venue, case: Scenario) -> Result<()> {
             },
         },
     )?;
-    api.use_margin(&json!({"margin_mode":if case==Scenario::Cross{"crossed"}else{"isolated"}}))?;
+    if case == Scenario::InheritGateCross {
+        api.use_margin(&json!({}))?;
+    } else {
+        api.use_margin(
+            &json!({"margin_mode":if case==Scenario::Cross{"crossed"}else{"isolated"}}),
+        )?;
+    }
     let both = case == Scenario::Both;
-    let dual = case != Scenario::SingleMargin;
+    let dual = !matches!(case, Scenario::SingleMargin | Scenario::SingleLeverage);
     let book = Arc::new(Mutex::new(Book {
         dual: dual && !both,
         isolated: !matches!(
@@ -213,6 +236,7 @@ async fn check(venue: Venue, case: Scenario) -> Result<()> {
                 | Scenario::MarginOnly
                 | Scenario::SingleMargin
                 | Scenario::BadMarginReply
+                | Scenario::InheritGateCross
         ),
         lever: match case {
             Scenario::Ready | Scenario::MarginOnly | Scenario::SingleMargin => [8, 8],
@@ -220,6 +244,7 @@ async fn check(venue: Venue, case: Scenario) -> Result<()> {
             _ => [3, 5],
         },
         posts: vec![],
+        level_reads: 0,
     }));
     let state = book.clone();
     api.fixture = Some(Box::new(move |req| {
@@ -309,15 +334,21 @@ async fn check(venue: Venue, case: Scenario) -> Result<()> {
             Scenario::Change
                 | Scenario::Both
                 | Scenario::Ready
+                | Scenario::InterruptedGateReads
                 | Scenario::Cross
+                | Scenario::InheritGateCross
                 | Scenario::SingleMargin
+                | Scenario::SingleLeverage
                 | Scenario::OneLeg
                 | Scenario::LeverageOnly
                 | Scenario::MarginOnly
         ),
         "{case:?} {venue:?}: {result:?}"
     );
-    if matches!(case, Scenario::Lost | Scenario::Stale) {
+    if matches!(
+        case,
+        Scenario::Lost | Scenario::Stale | Scenario::PartialGateReadback
+    ) {
         assert!(
             runner
                 .prepare_settings("ETH_USDT", to, 8, 10.)
@@ -329,6 +360,9 @@ async fn check(venue: Venue, case: Scenario) -> Result<()> {
         assert!(!task.activate(&db, Some("streaming")).await?);
         if case == Scenario::Expired {
             assert!(error.to_string().contains("180 秒"));
+        }
+        if case == Scenario::OverLimit && venue == Venue::Gate {
+            assert!(error.to_string().contains("上限为 5 倍"));
         }
     } else {
         assert_eq!(phase().await?, ("starting".into(), Some("verified".into())));
@@ -360,17 +394,23 @@ async fn check(venue: Venue, case: Scenario) -> Result<()> {
     let writes = book.lock().unwrap().posts.clone();
     match case {
         Scenario::Change | Scenario::Both => {
-            assert_eq!(
-                writes.len(),
-                2 + usize::from(venue == Venue::Gate) + usize::from(both),
-                "{writes:?}"
-            );
+            assert_eq!(writes.len(), 2 + usize::from(both), "{writes:?}");
             runner.api.verify_leverage("ETH_USDT", 8, to).await?;
         }
         Scenario::LeverageOnly => {
-            assert_eq!(writes.len(), if venue == Venue::Binance { 1 } else { 2 })
+            assert_eq!(
+                writes.len(),
+                if matches!(venue, Venue::Binance | Venue::Gate) {
+                    1
+                } else {
+                    2
+                }
+            )
         }
-        Scenario::OneLeg | Scenario::BadMarginReply | Scenario::SingleMargin => {
+        Scenario::OneLeg
+        | Scenario::BadMarginReply
+        | Scenario::SingleMargin
+        | Scenario::SingleLeverage => {
             assert_eq!(writes.len(), 1)
         }
         Scenario::MarginOnly => {
@@ -379,12 +419,22 @@ async fn check(venue: Venue, case: Scenario) -> Result<()> {
         Scenario::Cross => assert_eq!(
             writes.len(),
             match venue {
-                Venue::Gate => 3,
-                Venue::Binance => 2,
+                Venue::Gate | Venue::Binance => 2,
                 Venue::Bitget | Venue::Okx => 1,
             }
         ),
-        Scenario::Stale => assert_eq!(writes.len(), 2),
+        Scenario::Stale
+        | Scenario::PartialGateReadback
+        | Scenario::InheritGateCross
+        | Scenario::InterruptedGateReads => {
+            if case == Scenario::InterruptedGateReads {
+                assert!(book.lock().unwrap().level_reads >= 7);
+            }
+            assert_eq!(
+                writes,
+                ["/api/v4/futures/usdt/dual_comp/positions/ETH_USDT/leverage"]
+            )
+        }
         Scenario::Lost => assert_eq!(writes.len(), 1),
         _ => assert!(writes.is_empty(), "{case:?} {writes:?}"),
     }
@@ -394,6 +444,26 @@ async fn check(venue: Venue, case: Scenario) -> Result<()> {
             .await?,
         0
     );
+    if case == Scenario::PartialGateReadback {
+        sqlx::query("UPDATE desk_tasks SET state='failed' WHERE id='t'")
+            .execute(&db.app)
+            .await?;
+        let mut failed = task.clone();
+        failed.state = "failed".to_owned();
+        let review = failed
+            .settings_review(&db, "desk")
+            .await
+            .expect("review should be available");
+        assert_eq!(review["target_margin"], "isolated");
+        assert_eq!(review["mode_target"], "dual");
+        assert_eq!(review["target_leverage"], 8);
+        assert_eq!(review["levels_before"][0]["leverage"], 3.);
+        assert_eq!(review["levels_before"][1]["leverage"], 5.);
+        assert!(review.get("account_id").is_none());
+        assert!(failed.settings_review(&db, "other").await.is_none());
+        failed.generation += 1;
+        assert!(failed.settings_review(&db, "desk").await.is_none());
+    }
     db.app.close().await;
     Ok(())
 }
@@ -422,6 +492,11 @@ async fn flat_verified_accounts_require_exact_contract_approval_and_readback() -
     }
     for case in [
         Scenario::SingleMargin,
+        Scenario::SingleLeverage,
+        Scenario::InheritGateCross,
+        Scenario::OverLimit,
+        Scenario::PartialGateReadback,
+        Scenario::InterruptedGateReads,
         Scenario::BadMarginReply,
         Scenario::Expired,
         Scenario::Lost,

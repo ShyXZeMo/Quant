@@ -102,6 +102,12 @@ pub(super) struct Observation<'a> {
 }
 
 impl Clock {
+    pub(super) fn discard_pending(&mut self) {
+        self.forming_signal = None;
+        self.forming_price = None;
+        self.confirm = None;
+        self.screen.discard_pending();
+    }
     pub fn new(job: &Job, plan: &Plan) -> Option<Box<Self>> {
         let bound = plan.components.as_ref()?;
         let mut c = Box::new(Self::default());

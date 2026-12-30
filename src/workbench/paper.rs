@@ -1,8 +1,9 @@
 //! A launch points at a frozen strategy or a completed workspace report.
 //! Durable task state is separate from the immutable report and the ledger.
+use super::recovery::{self, Recovery};
 use super::{
     quotes,
-    replay::{Research, check_range},
+    replay::Research,
     report,
     tape::{self, Source},
     ticks::{CLOSE_LAG_MS, Clock, Event},
@@ -17,7 +18,6 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use std::time::Duration;
-use tokio::time::sleep;
 
 #[derive(Clone, sqlx::FromRow, Serialize)]
 pub struct Task {
@@ -48,6 +48,7 @@ pub(crate) struct ListedTask {
     #[sqlx(flatten)]
     pub task: Task,
     pub strategy_id: Option<String>,
+    pub recovery: Option<sqlx::types::Json<serde_json::Value>>,
     pub summary: Option<sqlx::types::Json<serde_json::Value>>,
 }
 
@@ -205,9 +206,9 @@ impl Task {
         } else {
             super::feeds::Plan::default()
         };
-        // Pin one account's execution once. Avoid copying both broker
-        // futures into the cancellation selector on every worker stack.
-        let execution = Box::pin(plan.scope(self.execute(db)));
+        // Pin the selected task before entering task-local routing. Otherwise
+        // each layer of the cancellation selector moves a complete runner.
+        let execution = plan.scope(Box::pin(self.execute(db)));
         if self.remote {
             let _lease = super::connected::lock(db, self)?;
             if !self.current(db).await? {
@@ -267,13 +268,17 @@ impl Task {
             "账户交易环境已变更"
         );
         let (run, job) = if self.direct {
-            match super::direct::start_job(db, &a, self, &account).await? {
+            match Box::pin(super::direct::start_job(db, &a, self, &account)).await? {
                 (run, Some(job)) => (run, job),
                 (run, None) if run.ordered() => {
-                    return super::dispatch::ordered::execute(db, self, &a, account, run, None)
-                        .await;
+                    return Box::pin(super::dispatch::ordered::execute(
+                        db, self, &a, account, run, None,
+                    ))
+                    .await;
                 }
-                (run, None) => return super::layered::execute(db, self, &a, account, run).await,
+                (run, None) => {
+                    return Box::pin(super::layered::execute(db, self, &a, account, run)).await;
+                }
             }
         } else {
             self.report_job(db, &a).await?
@@ -286,11 +291,19 @@ impl Task {
             "账户平台或合约与任务不符"
         );
         if self.follow && run.ordered() && run.requires_prints() {
-            return super::dispatch::ordered::execute(db, self, &a, account, run, Some(job)).await;
+            return Box::pin(super::dispatch::ordered::execute(
+                db,
+                self,
+                &a,
+                account,
+                run,
+                Some(job),
+            ))
+            .await;
         }
         let name = format!("desk-{}", self.id);
         if account.environment != "paper" {
-            return super::connected::run(db, self, &a, account, job, run).await;
+            return Box::pin(super::connected::run(db, self, &a, account, job, run)).await;
         }
         let trader = Trader::open(db, &self.workspace, &name, &job, false, false).await?;
         if !self.current(db).await? {
@@ -313,7 +326,18 @@ impl Task {
             self.status(db, "finished", None).await?;
             return Ok(());
         }
-        let source = Source::open(db, &a, &run.source)?;
+        Box::pin(self.follow_paper(db, &a, trader, run, job)).await
+    }
+
+    async fn follow_paper(
+        &self,
+        db: &Store,
+        a: &Access,
+        trader: Trader,
+        run: Research,
+        job: Job,
+    ) -> Result<()> {
+        let source = Source::open(db, a, &run.source)?;
         let mut stream = trader.into_stream(job, run.until).await?;
         if matches!(source, Source::Public) {
             stream.use_funding(super::funding::start(&stream.job().instrument))?;
@@ -324,17 +348,21 @@ impl Task {
         if !self.activate(db, notice).await? {
             return Ok(());
         }
-        let mut tries = 0u64;
+        let mut recovery = Recovery::new(db, self, &run.exchange);
+        let public = matches!(source, Source::Public);
         let mut checked = tokio::time::Instant::now();
         loop {
             let cursor = stream.last();
             let event = clock.next(cursor).await?;
+            if let Some((cause, at)) = clock.take_interruption(cursor) {
+                recovery.begin("模拟盘行情", cause, at).await;
+            }
             if checked.elapsed() >= Duration::from_millis(500) || matches!(event, Event::Close) {
                 if !self.current(db).await? {
                     return Ok(());
                 }
                 let current = clock.notice(cursor);
-                if tries == 0 && current != notice {
+                if !recovery.active() && current != notice {
                     notice = current;
                     if !self.feed(db, notice).await? {
                         return Ok(());
@@ -350,6 +378,11 @@ impl Task {
                     continue;
                 }
                 Event::Price(bar, ms) => {
+                    if recovery.active() && recovery::now().abs_diff(ms) < recovery::ENTRY_MS as u64
+                    {
+                        recovery.resume(None, ms).await?;
+                    }
+                    stream.risk_only(public && recovery.blocked(ms, recovery::ENTRY_MS));
                     stream.trade(bar, ms).await?;
                     continue;
                 }
@@ -361,73 +394,89 @@ impl Task {
                 continue;
             }
             let job = stream.job();
-            let input = async {
-                let linked =
-                    super::cross::collect(&source, &job.instrument, &job.strategy, cursor, end);
-                let primary = async {
-                    match source {
-                        Source::Sample => {
-                            Ok(tape::sample(&run.symbol, cursor, end, step as u32).collect())
-                        }
-                        Source::Public if end == cursor + step => {
-                            quotes::closed(&job.instrument, step as u32, cursor)
-                                .await
-                                .map(|b| vec![b])
-                        }
-                        Source::Public => {
-                            quotes::bars(&job.instrument, step as u32, cursor, end).await
-                        }
-                        Source::File { .. } => anyhow::bail!("固定归档不能跟随"),
-                    }
-                };
-                let (bars, rows, interest, signals) = tokio::try_join!(
-                    primary,
-                    linked,
-                    super::interest::next(job, &job.instrument, cursor, end, None),
-                    Box::pin(super::inputs::next(job, cursor, end, None))
-                )?;
-                check_range(&bars, step as u32, cursor, end)?;
-                Ok::<_, anyhow::Error>((bars, rows, interest, signals))
+            let ttl = step.min(30) * 1000;
+            if public && recovery::now() >= (cursor + step) * 1000 + ttl {
+                recovery
+                    .begin("模拟盘收盘", "正在补齐历史收盘", (cursor + step) * 1000)
+                    .await;
             }
-            .await;
-            let bars = match input {
-                Ok((bars, rows, interest, signals)) => {
-                    stream.append_interest(interest)?;
-                    stream.set_cross(rows);
-                    stream.set_signals(signals);
-                    bars
-                }
-                Err(e) if e.is::<quotes::Unpublished>() || quotes::temporary(&e) || tries < 3 => {
-                    tries += 1;
-                    if !self
-                        .status(
-                            db,
-                            "running",
-                            Some(format!(
-                                "等待行情补齐，进度保留在 {}，第 {tries} 次重试。{e:#}",
-                                super::replay::readable(cursor)
-                            )),
-                        )
-                        .await?
-                    {
-                        return Ok(());
-                    }
-                    sleep(Duration::from_secs((2 * tries).min(30))).await;
-                    continue;
-                }
-                Err(e) => return Err(e.context("行情缺口未恢复，停止推进")),
-            };
+            let (bars, rows, interest, signals) = recovery
+                .read(
+                    "模拟盘收盘及策略依赖",
+                    (cursor + step) * 1000,
+                    None,
+                    || async {
+                        let linked = super::cross::collect(
+                            &source,
+                            &job.instrument,
+                            &job.strategy,
+                            cursor,
+                            end,
+                        );
+                        let primary = async {
+                            match source {
+                                Source::Sample => {
+                                    Ok(tape::sample(&run.symbol, cursor, end, step as u32)
+                                        .collect())
+                                }
+                                Source::Public if end == cursor + step => {
+                                    quotes::closed(&job.instrument, step as u32, cursor)
+                                        .await
+                                        .map(|b| vec![b])
+                                }
+                                Source::Public => {
+                                    quotes::bars(&job.instrument, step as u32, cursor, end).await
+                                }
+                                Source::File { .. } => anyhow::bail!("固定归档不能跟随"),
+                            }
+                        };
+                        let (bars, rows, interest, signals) = tokio::try_join!(
+                            primary,
+                            linked,
+                            super::interest::next(job, &job.instrument, cursor, end, None),
+                            Box::pin(super::inputs::next(job, cursor, end, None))
+                        )?;
+                        quotes::continuous(&bars, step as u32, cursor, end)?;
+                        Ok::<_, anyhow::Error>((bars, rows, interest, signals))
+                    },
+                )
+                .await?;
+            stream.append_interest(interest)?;
+            stream.set_cross(rows);
+            stream.set_signals(signals);
+            stream.risk_only(public && recovery.blocked((cursor + step) * 1000, ttl));
             for chunk in bars.chunks(256) {
                 if !self.current(db).await? {
                     return Ok(());
                 }
                 stream.append(chunk).await?;
             }
-            tries = 0;
+            recovery.replayed(bars.len());
+            if recovery.active() && recovery::now() < (stream.last() + step) * 1000 {
+                recovery.resume(None, stream.last() * 1000).await?;
+                clock.discard_pending();
+            }
             notice = clock.notice(stream.last());
-            if !self.feed(db, notice).await? {
+            if !recovery.active() && !self.feed(db, notice).await? {
                 return Ok(());
             }
         }
     }
+}
+
+// Check the future layout without polling a runner or opening a workspace.
+// These used to move several 100 KiB copies through each task-local layer.
+#[test]
+fn worker_stack_does_not_inline_all_market_and_execution_paths() {
+    fn task_size<'a, F: Future>(_: impl FnOnce(&'a Task, &'a Store) -> F) -> usize {
+        std::mem::size_of::<F>()
+    }
+    fn calibration_size<F: Future>(_: impl FnOnce(Store) -> F) -> usize {
+        std::mem::size_of::<F>()
+    }
+    let task = task_size(Task::execute);
+    let dispatch = task_size(Task::run);
+    let calibration = calibration_size(super::calibration::worker);
+    eprintln!("worker futures: task={task} dispatch={dispatch} calibration={calibration}");
+    assert!(task < 49152 && dispatch < 49152 && calibration < 49152);
 }
