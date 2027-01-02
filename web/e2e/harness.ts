@@ -85,6 +85,20 @@ export async function restartFromCompactBackup(summaryOnly = false) {
 export const headers = { 'X-QuantXZeMo': '1' }
 export const password = 'Example-research-26'
 let serial = 0
+// The button also locks while a save is in flight. Wait for the server
+// and the editor to commit the draft before reopening or reloading it.
+export async function saveProfile(page: Page) {
+  const save = page.locator('#save-profile')
+  const pending = page.waitForResponse(
+    (r) => r.request().method() === 'POST' && r.url().endsWith('/profiles/save'),
+  )
+  await save.click()
+  const response = await pending
+  expect(response.ok(), (await response.text()).slice(0, 220)).toBeTruthy()
+  await expect(page.locator('#profile-message')).toContainText('策略与仓位参数已保存')
+  await expect(save).toBeDisabled()
+}
+
 export async function connect(page: Page) {
   await page.addInitScript(() => {
     const get = Storage.prototype.getItem

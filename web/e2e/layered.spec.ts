@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test'
 import { chooseVariant } from './composition'
-import { base, connect, fits, learningRoot, shot, startWorkspace } from './harness'
+import { base, connect, fits, learningRoot, saveProfile, shot, startWorkspace } from './harness'
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { cpSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs'
@@ -1406,8 +1406,7 @@ test('精细分仓源码与动作公式往返，缺数据可保存而回测须�
   await expect(pilot).toHaveValue('2')
   const formula = 'MAX(1,FLOOR(order.principal / order.factor / 10))'
   await pilot.fill(formula)
-  await page.locator('#save-profile').click()
-  await expect(page.locator('#save-profile')).toBeDisabled()
+  await saveProfile(page)
   const rows = await (await page.request.get(base + '/api/desk/profiles')).json()
   const p = rows.factor_profiles.find((r: { id: string }) => r.id === 'Synthetic-Flow')
   expect(p.projection.entry_rules[0].compute.pilot_lots).toBe(formula)

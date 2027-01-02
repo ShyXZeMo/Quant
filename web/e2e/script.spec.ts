@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { readFileSync } from 'node:fs'
-import { base, connect, fits, shot, startWorkspace } from './harness'
+import { base, connect, fits, saveProfile, shot, startWorkspace } from './harness'
 
 startWorkspace()
 
@@ -65,8 +65,7 @@ test('策略源码 · 参数、编译失败、导出、应用与重新打开', a
   await page.locator('#script-apply').click()
   await expect(page.locator('#script-dialog')).toBeHidden()
   await expect(page.locator('#save-profile')).toBeEnabled()
-  await page.locator('#save-profile').click()
-  await expect(page.locator('#save-profile')).toBeDisabled()
+  await saveProfile(page)
   await page.locator('#script-profile').click()
   await expect(status).toContainText('编译通过')
   await expect(source).toHaveValue(/input int fast = 17 range 2 60/)
@@ -172,8 +171,7 @@ test('本金仓位公式通过源码、MCP 校验参数和图形编辑器往返'
   await page.locator('#sizing-method').selectOption('lot_formula')
   await expect(page.locator('#sizing-expression-unit')).toHaveText('张')
   await page.locator('#sizing-expression').fill('FLOOR(principal / 10)')
-  await page.locator('#save-profile').click()
-  await expect(page.locator('#save-profile')).toBeDisabled()
+  await saveProfile(page)
   await page.reload()
   await page.locator('[data-profile-id="CASH-FORMULA"]').first().click()
   await page.locator('#script-profile').click()
