@@ -40,8 +40,8 @@ const QuantSummary=(()=>{
   const {icon,venue}=QuantVisual;
   const platform=QuantDesk.platform;
   const running=t=>t.state==="running";
-  const alert=t=>["reconcile","failed"].includes(t.state);
-  const priority=t=>alert(t)?0:running(t)||t.state==="starting"?1:t.state==="stopped"?2:3;
+  const alert=t=>["reconcile","failed"].includes(displayState(t));
+  const priority=t=>alert(t)?0:running(t)||t.state==="starting"?1:userPaused(t)?2:3;
   const menu=$("account-menu"),header=$("account-heading-button"),box=$("gate-summary");
   const sync=$("gate-refresh"),manage=$("gate-manage");
   let group="all",stamp="",filter="";
@@ -85,10 +85,10 @@ const QuantSummary=(()=>{
   function strategy(a,t,m,v,cb,runLabel){
     const row=button("",()=>{select(a.id);cb.choose(t.job_id,t.id);location.hash="run";},"status-task");
     const title=taskRecord(m,t)?.name||"策略快照 "+t.job_id.slice(-6);
-    row.dataset.state=t.state;row.dataset.task=t.id;
+    row.dataset.state=displayState(t);row.dataset.task=t.id;
     const left=el("span",null,"wallet-strategy"),right=el("span",null,"wallet-task-info");
     left.append(el("strong",title),el("small",t.symbol+(t.remote?" · 策略账本":"")));
-    right.append(el("span",runLabel(t),"task-status"),t.state==="reconcile"?el("span","待核对持仓","wallet-side"):t.state==="starting"?el("span","启动中","wallet-side"):t.state==="failed"&&!v?el("span","查看原因","wallet-side"):position(v));
+    right.append(el("span",runLabel(t),"task-status"),t.state==="reconcile"&&!userPaused(t)?el("span","需核查委托","wallet-side"):t.state==="starting"?el("span","启动中","wallet-side"):t.state==="failed"&&!v?el("span","查看原因","wallet-side"):position(v));
     row.append(left,right,icon("chevron"));row.title=t.error||title+" · 查看执行流水";
     const remove=QuantAccounts.removeButton(t,m,cb,"wallet-task-remove");
     if(!remove)return row;
@@ -211,7 +211,7 @@ const QuantSummary=(()=>{
     const counts=el("div",null,"wallet-counts"),content=document.createDocumentFragment();
     const issues=assigned.filter(alert).length;
     counts.append(metric("交易账户",rows.length,"wallet"),metric("运行中",assigned.filter(running).length,"pulse","active"),
-      metric("已暂停",assigned.filter(t=>t.state==="stopped").length,"pause","paused"),metric("待对账 / 异常",issues,"alert",issues?"alert":""));
+      metric("已暂停",assigned.filter(userPaused).length,"pause","paused"),metric("需处理",issues,"alert",issues?"alert":""));
     content.append(counts);
     const ready=api.filter(a=>fresh(a)&&!checking(a));
     if(api.length>1&&new Set(api.map(a=>a.environment)).size===1&&!state.readOnly){

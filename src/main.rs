@@ -151,6 +151,8 @@ async fn run(cli: Cli) -> Result<()> {
             spec,
             offline: _,
             input,
+            param,
+            factors,
             from,
             until,
             output,
@@ -158,7 +160,23 @@ async fn run(cli: Cli) -> Result<()> {
         } => {
             let summary = if let Some(input) = input {
                 anyhow::ensure!(resume.is_none(), "校准归档不支持增量续算");
-                let bytes = fs::read(&spec)?;
+                let bytes = if cli::script::is_script(&spec) {
+                    let compiled = cli::script::load(&spec, param, factors)?;
+                    anyhow::ensure!(
+                        calibration::selected(&compiled.profile)
+                            || compiled.profile["execution_modules"]
+                                .get("calibrated")
+                                .is_some(),
+                        "普通策略请先用 compile --market 绑定行情任务，再运行 backtest"
+                    );
+                    serde_json::to_vec(&compiled.document())?
+                } else {
+                    anyhow::ensure!(
+                        param.is_empty() && factors.is_none(),
+                        "--param 和 --factors 只用于 QXS 源码"
+                    );
+                    fs::read(&spec)?
+                };
                 let v: serde_json::Value = decode(&bytes)?;
                 let draft = v.get("profile").unwrap_or(&v);
                 if calibration::selected(draft) {
@@ -174,6 +192,10 @@ async fn run(cli: Cli) -> Result<()> {
                     backtest::calibrated::run(&job, &input, &output, |_, _| Ok(()))?
                 }
             } else {
+                anyhow::ensure!(
+                    !cli::script::is_script(&spec),
+                    "精细分仓源码需要 --input 归档目录，普通策略请使用 compile --market 生成行情任务"
+                );
                 let job: Job = read_json(&spec)?;
                 backtest::run(&job, &root, &output, resume.as_deref(), |_, _| Ok(()))?
             };

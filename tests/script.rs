@@ -214,6 +214,75 @@ fn invalid_programs_are_rejected_before_execution() {
 }
 
 #[test]
+fn data_source_changes_retain_script_inputs_and_functions() -> anyhow::Result<()> {
+    let catalog = Catalog::default();
+    let source = format!("{DEMO}# keep this comment\nuse oi_qty\nmarket = oi_qty > 0\n");
+    let compile =
+        |text: &str| script::compile(text, &catalog.indicator_catalog, &Parameters::new());
+    let mut profile = compile(&source)?.editable(&source)?.profile;
+    let sources = json!({"open_interest":{"mode":"custom","exchanges":["binance"]}});
+    profile["data_sources"] = sources.clone();
+    let code = catalog.script_for(&profile)?;
+    assert!(code.contains("# keep this comment"));
+    assert!(code.contains("fn positive(raw)"));
+    let params = Parameters::from([("window".into(), json!(17))]);
+    let edited = script::compile(&code, &catalog.indicator_catalog, &params)?;
+    assert_eq!(edited.profile["data_sources"], sources);
+    assert_eq!(edited.inputs[0].value, json!(17));
+    assert!(
+        edited.profile["rules"]["indicator_library"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == "slow" && row["expression"].as_str().unwrap().contains("17"))
+    );
+    // If logic also changed, the original formula must not reappear.
+    profile["rules"]["risk"]["size"] = json!("9");
+    let regenerated = catalog.script_for(&profile)?;
+    let rebuilt = compile(&regenerated)?;
+    assert_eq!(rebuilt.profile["data_sources"], sources);
+    assert_eq!(rebuilt.profile["rules"]["risk"]["size"], "9");
+    assert!(!regenerated.contains("size = exposure"));
+    Ok(())
+}
+
+#[test]
+fn replace_and_remove_multiline_settings_without_losing_code() -> anyhow::Result<()> {
+    let catalog = Catalog::default();
+    let source = format!(
+        r#"{DEMO}
+module data_sources.price = {{
+  "mode":"custom", // replace the entire declaration
+  "exchanges":["binance"]
+}}
+# keep sizing function and user notes
+module margin_mode = "isolated"
+"#
+    );
+    let compile =
+        |text: &str| script::compile(text, &catalog.indicator_catalog, &Parameters::new());
+    let mut profile = compile(&source)?.editable(&source)?.profile;
+    profile["data_sources"] = json!({"price":{"mode":"custom","exchanges":["gate"]}});
+    profile["margin_mode"] = json!("crossed");
+    let code = catalog.script_for(&profile)?;
+    assert!(code.contains("# keep sizing function and user notes"));
+    assert!(code.contains("input float exposure"));
+    assert!(!code.contains("binance") && !code.contains("isolated"));
+    let mut expected = profile.clone();
+    expected["rules"].as_object_mut().unwrap().remove("qxs");
+    assert_eq!(compile(&code)?.profile, expected);
+    for key in ["data_sources", "margin_mode"] {
+        profile.as_object_mut().unwrap().remove(key);
+        expected.as_object_mut().unwrap().remove(key);
+    }
+    let removed = catalog.script_for(&profile)?;
+    assert!(removed.contains("fn positive(raw)"));
+    assert!(!removed.contains("module data_sources") && !removed.contains("module margin_mode"));
+    assert_eq!(compile(&removed)?.profile, expected);
+    Ok(())
+}
+
+#[test]
 fn factory_profiles_round_trip_including_costs_and_stages() -> anyhow::Result<()> {
     let c = Catalog::default();
     for p in c.factor_profiles.iter().chain(&c.managed_profiles) {
@@ -224,5 +293,43 @@ fn factory_profiles_round_trip_including_costs_and_stages() -> anyhow::Result<()
         let program = script::compile(&source, &c.indicator_catalog, &Parameters::new())?;
         assert_eq!(program.profile["id"], p["id"]);
     }
+    Ok(())
+}
+
+#[test]
+fn code_sizing_and_archived_execution_use_the_correct_plan() -> anyhow::Result<()> {
+    let c = Catalog::default();
+    let build = |code: &str| script::compile(code, &c.indicator_catalog, &Parameters::new());
+    for (keyword, method) in [
+        ("size_principal", "principal"),
+        ("size_equity", "equity"),
+        ("size_lots", "lot_formula"),
+        ("size_notional", "notional_formula"),
+    ] {
+        let text = DEMO.replace(
+            "size = exposure",
+            &format!("{keyword} = IF(side > 0, exposure, 2)"),
+        );
+        let compiled = build(&text)?;
+        assert_eq!(compiled.profile["rules"]["sizing"]["method"], method);
+        let source = c.script_for(&compiled.profile)?;
+        assert_eq!(
+            build(&source)?.profile["rules"]["sizing"],
+            compiled.profile["rules"]["sizing"]
+        );
+        assert!(build(&format!("{text}size = 2\n")).is_err());
+    }
+    let archived: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/calibrated.json"))?;
+    let source = c.script_for(&archived)?;
+    assert!(source.contains("\narchive\n"));
+    let compiled = build(&source)?.editable(&source)?;
+    assert!(compiled.native().is_err());
+    assert_eq!(c.script_for(&compiled.profile)?, source);
+    assert!(!compiled.profile["rules"].is_object());
+    let doc = serde_json::to_vec(&compiled.document())?;
+    quantxzemo::strategy::layers::Profile::from_document(&doc)?.validate()?;
+    assert!(build(&format!("{source}long = 1\n")).is_err());
+    assert!(build(&format!("{source}module projection.context = {{}}\n")).is_err());
     Ok(())
 }

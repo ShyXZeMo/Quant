@@ -41,6 +41,7 @@ function stopPolling(){
   clearTimeout(state.timer);state.timer=0;state.selection++;
 }
 function blankViewer(){
+  ResearchHistory.hide();
   state.toolbar?.cancel();
   state.toolbar?.summary(null);
   stopPolling();state.selected=null;state.job=null;$("status").textContent="待运行";
@@ -50,6 +51,8 @@ function blankViewer(){
   $("fresh").hidden=true;syncButtons();
 }
 function resetWorkspace(){
+  ResearchHistory.reset();
+  state.snapshot=null;
   ResearchFollows.reset();
   state.toolbar?.reset();
   state.scope++;state.listRequest++;state.profiles=[];state.componentSources=[];state.revision=null;state.draft=null;state.jobs=[];state.busy=false;state.savedEntry=null;
@@ -89,6 +92,7 @@ async function read(path){
   }
 }
 function profile(){
+  if($("profile").value===SNAPSHOT)return state.snapshot?.profile;
   return $("profile").value===DRAFT?state.draft:state.profiles.find(p=>p.id===$("profile").value);
 }
 function catalogProfiles(catalog){
@@ -122,7 +126,7 @@ function calibrated(p){
   return p?.execution_modules?!p.execution_modules.context:!!p?.a1_full&&p.a1_full.version!==3;
 }
 function archiveRequired(p){
-  return !!p&&$("profile").value!==DRAFT&&!!state.archiveOnly?.includes(p.id);
+  return !!p&&!pinnedProfile()&&!!state.archiveOnly?.includes(p.id);
 }
 function canFollow(p){
   return QuantDesk.network()!=="archive"&&!!p&&!p.demo_atr&&!calibrated(p)&&!p.projection&&!frozenSource(p)&&!archiveRequired(p);
@@ -298,12 +302,12 @@ function adjustDays(button){
   return true;
 }
 function researchSizingLabel(p,compact=false){
-  if(p?.projection)return "精细分仓";
+  if(p?.projection)return p.projection.allocation?.principal?QuantPrincipal.label(p.projection):"精细分仓";
   if(p?.execution_modules?.calibrated)return "校准分仓";
   const policy=(p?.execution_modules||p?.a1_full||p?.rules||p?.custom_position)?.sizing;
   if(!policy)return "";
   const names={kelly:"预测凯利",fixed:"固定名义金额",margin:"可用保证金比例",ratio:"固定比例",
-    expression:"比例公式",loss:"单笔亏损预算",settled:"结算凯利"};
+    expression:"比例公式",principal:"本金保证金公式",equity:"权益保证金公式",lot_formula:"张数公式",notional_formula:"名义金额公式",loss:"单笔亏损预算",settled:"结算凯利"};
   const title=names[policy.method]||"自定义仓位";
   if(compact)return title;
   const detail={
@@ -366,6 +370,7 @@ function renderProfiles(preferred){
   const select=$("profile"),was=select.value;
   select.replaceChildren();
   if(state.draft)option(select,DRAFT,"当前草稿 · "+state.draft.name);
+  if(state.snapshot)option(select,SNAPSHOT,state.snapshot.label);
   const desired=was||new URLSearchParams(location.search).get("profile")||preferred;
   const visible=QuantDesk.uniqueProfiles(state.profiles,state.equivalents,desired);
   for(const p of visible){
@@ -528,7 +533,7 @@ function updateHint(){
   $("submit").textContent="运行回测";
   if(state.toolbar)state.toolbar.sync();
   const mode=state.followLatest?"按收盘自动回测":state.tail?"按最新收盘倒推区间":"固定起止时间";
-  const version=$("profile").value===DRAFT?"使用当前草稿":"使用已保存版本";
+  const version=$("profile").value===SNAPSHOT?state.snapshot.label:$("profile").value===DRAFT?"使用当前草稿":"使用已保存版本";
   $("hint").textContent=frozenSource(p)?[version,mode,sourceTitle(p)].join(" · "):[version,mode,externalHistory(p)?QuantDesk.platform(researchExchange())+" 公开行情":QuantDesk.label()].join(" · ")+(externalHistory(p)||QuantDesk.network()==="mainnet"?"。跨平台补齐 · "+QuantExecution.backfillLabel(p?.backfill_exchanges)+"，报告注明实际来源。":"。缺失连续行情会中止计算。");
   $("fresh").hidden=!(state.job?.reused_report&&!state.followLatest);syncButtons();
 }

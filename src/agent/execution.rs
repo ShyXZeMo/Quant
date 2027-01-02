@@ -43,7 +43,7 @@ pub(super) struct Launch {
     evaluation_ms: Option<u32>,
     /// 独立设置评估频率和模拟撮合。交易所账户只按真实回执结算。
     runtime: Option<crate::market::policy::Runtime>,
-    /// 账户 ID、账户 revision 与各自参数。实盘务必明确填写 initial_usdt、leverage 及 max_notional_usdt。
+    /// 账户 ID、账户 revision 与各自参数。实盘务必明确填写 initial_usdt、leverage 及 max_notional_usdt。仅策略已明确选择等比且不设名义上限时，传 0 表示确认该模式。
     targets: Vec<Allocation>,
 }
 
@@ -211,12 +211,21 @@ async fn launch(ctx: &Context<'_>, q: Launch, environment: &str) -> Result<Reply
             } else if !variant.aggregate_exchanges.is_empty() {
                 signals.push_str(&format!("，持仓量聚合 {}", variant.market_label()));
             }
+            let ceiling = match p.strategy.risk.max_notional_usdt {
+                Some(cap) => format!("名义上限 {cap} USDT"),
+                None if t.max_notional_usdt == Some(0.)
+                    && variant.profile["projection"]["allocation"]["principal"]["notional"]
+                        == "none" =>
+                {
+                    "按基准本金等比例，不设策略名义上限".to_owned()
+                }
+                None => anyhow::bail!("实盘需要上限"),
+            };
             lines.push(format!(
-                "{}\n分配 {} USDT，{} 倍杠杆，名义上限 {} USDT{fixed}{margin}{signals}",
+                "{}\n分配 {} USDT，{} 倍杠杆，{ceiling}{fixed}{margin}{signals}",
                 label(&a),
                 s.capital,
                 p.strategy.leverage,
-                p.strategy.risk.max_notional_usdt.context("实盘需要上限")?
             ));
         }
     }

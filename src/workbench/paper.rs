@@ -48,6 +48,7 @@ pub(crate) struct ListedTask {
     #[sqlx(flatten)]
     pub task: Task,
     pub strategy_id: Option<String>,
+    pub unresolved_order: bool,
     pub recovery: Option<sqlx::types::Json<serde_json::Value>>,
     pub summary: Option<sqlx::types::Json<serde_json::Value>>,
 }
@@ -69,7 +70,10 @@ pub(crate) async fn listing(db: &Store, a: &Access) -> Result<Vec<ListedTask>> {
                  ORDER BY active DESC, touched DESC, seq DESC
              ) AS attempt FROM candidates
          )
-         SELECT t.*, k.strategy_id, d.summary FROM ranked k
+         SELECT t.*, k.strategy_id, d.summary,
+                (t.state='reconcile' AND EXISTS(SELECT 1 FROM desk_dispatch x
+                   WHERE x.task_id=t.id AND x.state IN ('sending','accepted','unknown'))) AS unresolved_order
+         FROM ranked k
          JOIN desk_tasks t ON t.rowid=k.seq
          LEFT JOIN desk_direct d ON d.id=t.direct_id AND d.workspace=t.workspace
          WHERE (t.state<>'failed' OR k.attempt=1

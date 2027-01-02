@@ -88,6 +88,9 @@ function renderSizingInputs(sizing,locked){
   showSizingField("sizing-source",forecast,locked);
   if(forecast&&source==="history")txt("sizing-method-note","按历史净胜率和净盈亏比分配预算。在线读取同账户、同合约已结算的样本，回测只用已平仓的模拟参考交易。样本不足或优势非正时跳过开仓。新策略可选自定义。");
   const fields=sizing.shared?PositionSizing.fields(sizing.key,source):[];
+  const unit={principal:["初始本金保证金占比","%","例如 IF(side > 0, 5, 3)"],equity:["当前权益保证金占比","%","例如 5"],lot_formula:["目标合约张数","张","例如 FLOOR(principal / 10)"],notional_formula:["目标名义金额","USDT","例如 principal * 0.2"]}[sizing.key]||["可开数量占比公式","%","例如 MIN(25, 100 / MAX(1, capacity))"];
+  txt("sizing-expression-title",unit[0]);txt("sizing-expression-unit",unit[1]);
+  $("sizing-expression").placeholder=unit[2];
   const margin=sizing.key==="margin";
   const visible=fields.filter(k=>algorithmField(k,sizing).id!=="demo-slider");
   $("sizing-parameters").hidden=!visible.length;
@@ -100,12 +103,12 @@ function renderSizingInputs(sizing,locked){
     let issue=invalid?"请输入大于 0 的数值。":"";
     if(active&&key==="expression"&&field.value){
       try{
-        const inputs={price:null,mark:null,entry:null,side:null,equity:null,capacity:null,adds:null};
+        const inputs={principal:null,leverage:null,lot_size:null,price:null,mark:null,entry:null,side:null,equity:null,capacity:null,adds:null};
         for(const d of ruleModel()?.indicator_library||[])for(const k of Object.keys(clockNames))inputs[k+"."+d.id]=null;
         for(const k of Object.keys(scoreVariables))if(decisionEdit||SignalLayers.active(factorEdit,k))inputs[k]=null;
         ruleEvaluate(field.value,inputs);
       }
-      catch(e){issue="请检查比例公式。"+e.message;}
+      catch(e){issue="请检查仓位公式。"+e.message;}
     }
     field.setCustomValidity(issue);
   }
@@ -132,7 +135,7 @@ function renderSizingControls(){
   sizingOptions("execution-family",choices,precise?"precise":edit.route,locked);
   if(precise)sizingOptions("sizing-method",[["layered","分批风险预算"]],"layered",true);
   else sizingOptions("sizing-method",current.choices.map(k=>[k,PositionSizing.methods[k].title]),current.key,locked);
-  txt("sizing-method-note",precise?"按名义上限和风险预算计算首仓与追加。":current.method.help);
+  txt("sizing-method-note",precise?"按下方仓位模块和风险预算计算首仓与追加。":current.method.help);
   const status=$("sizing-constraints");
   const changed=edit.originalRoute!==edit.route;
   const notes=current.note?[current.note]:[];

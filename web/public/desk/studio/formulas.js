@@ -30,7 +30,7 @@ function ruleClocks(m){
   return names;
 }
 const stateNames={price:"成交价",mark:"标记价",entry:"入场价",gain:"有利价差 %",age:"持仓小时",net:"净浮盈 USDT",peak:"峰值 USDT",
-  side:"方向 ±1",equity:"权益 USDT",capacity:"可开数量 · 币",adds:"已加仓次数",deviation:"影线偏离 %"};
+  side:"方向 ±1",equity:"权益 USDT",principal:"初始分配本金",leverage:"杠杆",lot_size:"每手数量",capacity:"可开数量 · 币",adds:"已加仓次数",deviation:"影线偏离 %"};
 const cloneRules=o=>JSON.parse(JSON.stringify(o));
 let factorEdit=null,ruleRequest=null,ruleTimer=null,ruleQuotes={},ruleSeries={},ruleValues={},ruleStamp=0,ruleErrors="",ruleScope="",ruleSpec=null;
 function readFactorDraft(){
@@ -56,8 +56,8 @@ function readFactorDraft(){
   }
   return StrategyComponents.apply(state.performanceForm?applyProfileSettings(p):p);
 }
-function validatedFactor(){
-  StrategyComponents.validate();
+function validatedFactor(options){
+  StrategyComponents.validate(options);
   const row=readFactorDraft();
   if(row.execution_modules){const issue=moduleIssue(row);if(issue)throw Error(issue.message);}
   if(!row.name||row.name.length>64||!/^[-A-Za-z0-9_]{1,48}$/.test(row.id)||row.id==="baseline")throw Error("请填写策略名称和有效 ID。");
@@ -198,7 +198,6 @@ function ruleIssues(m,linked){
   try{checkRuleGroups(m.groups);}catch(e){return [e.message];}
   if(!m.risk&&![5,15,30,60].includes(m.minutes))issues.push("条件因子周期应为 5、15、30 或 60 分钟。");
   if(!Array.isArray(m.indicator_library)||m.indicator_library.length>128)return ["请检查因子列表（最多 128 项）。"];
-  if(m.risk&&!m.indicator_library.length)issues.push("第 2 步至少需要一个因子。");
   for(const d of m.indicator_library){
     if(!/^[A-Za-z_][A-Za-z_0-9]*$/.test(d.id)||ids.has(d.id.toLowerCase())||!d.expression.trim()||!d.name.trim())issues.push("请检查因子名称、唯一 ID 和公式。");
     ids.add(d.id.toLowerCase());
@@ -265,7 +264,7 @@ function factorRefs(id){
     ...SignalLayers.refs(ruleModel()).filter(([d,k])=>d[k]===id).map(([, ,label])=>label),
     ...ruleTerms(ruleModel(),modulesOn()).filter(([,f])=>token.test(f)).map(([k])=>k),
     ...(modulesOn()&&$("formula-scene").value===id?["场景方向"]:[]),
-    ...(activeSizing().shared&&activeSizing().key==="expression"&&token.test($("sizing-expression").value)?["仓位公式"]:[])])];
+    ...(activeSizing().shared&&PositionSizing.parameters[activeSizing().key]?.includes("expression")&&token.test($("sizing-expression").value)?["仓位公式"]:[])])];
 }
 function renameFactor(d,input){
   const name=input.value.trim(),old=d.id;
@@ -280,7 +279,7 @@ function renameFactor(d,input){
   for(const stage of factorEdit?.risk.tighten||[])for(const k of ["when","limit"])stage[k]=replace(stage[k]);
   for(const row of factorEdit?.reductions||[])row.when=replace(row.when);
   if(factorEdit?.sizing?.expression)factorEdit.sizing.expression=replace(factorEdit.sizing.expression);
-  if(activeSizing().shared&&activeSizing().key==="expression")$("sizing-expression").value=replace($("sizing-expression").value);
+  if(activeSizing().shared&&PositionSizing.parameters[activeSizing().key]?.includes("expression"))$("sizing-expression").value=replace($("sizing-expression").value);
   for(const [item,key] of SignalLayers.refs(ruleModel()))if(item[key]===old)item[key]=name;
   if($("formula-scene").value===old){
     $("formula-scene").add(new Option(name,name));$("formula-scene").value=name;
@@ -335,7 +334,7 @@ function ruleFormula(obj,key,title,scope){
   }
   if(ruleModel().events&&["signal","market"].includes(scope))for(const [key,name] of Object.entries(eventLabels))options.push([key,name+" · "+key]);
   const extra=decisionEdit?(scope==="held"?["price","entry","side","gain","age"]:scope==="market"?["price","side"]:["price"]):scope==="wick"?["deviation"]:scope==="market"?["price","mark","side"]:scope==="signal"?["price","mark"]:scope==="entry"?
-    ["price","mark","entry","side","equity","capacity","adds"]:Object.keys(stateNames).filter(k=>!["deviation","capacity"].includes(k));
+    ["price","mark","entry","side","equity","principal","leverage","lot_size","capacity","adds"]:Object.keys(stateNames).filter(k=>!["deviation","capacity","principal","leverage","lot_size"].includes(k));
   for(const id of extra)options.push([id,stateNames[id]+" · "+id]);
   const picker=ruleSelect("插入因子 · "+title,options,"",token=>{
     if(!token)return;

@@ -18,8 +18,8 @@ function renderPositionWorkspace(profile=state.draft){
   const sizing=state.sizing?activeSizing():null;
   txt("position-workspace-mode",(profile.projection?"精细分仓":sizing?PositionSizing.routeTitle(state.sizing):model.heading)+" · "+model.margin);
   const fields=[];
-  if(profile.projection)fields.push(["仓位算法",null,"","分批风险预算"],
-    ["名义仓位上限",null,"",profile.projection.context.cap+" USDT"]);
+  if(profile.projection)fields.push(["仓位算法",null,"",profile.projection.allocation.principal?"按本金等比例开仓":"分批风险预算"],
+    ["分仓设置",null,"",QuantPrincipal.label(profile.projection)]);
   else if(!activeStage&&model.formula)fields.push(["仓位算法","sizing-method","",sizing?.method.title||"比例公式"]);
   else if(!activeStage||proportional||profile.a1_full)
     fields.push(["开仓预算",activeStage?"stage-margin-pct":"demo-slider"," %","沿用模板"]);

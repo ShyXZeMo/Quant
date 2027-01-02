@@ -1,6 +1,9 @@
 //! Time-stamped external decisions, with all model-specific rules in the private profile.
 //! No paths, scripts, weights or defaults for an individual trading strategy.
+mod principal;
 mod rules;
+pub(crate) use principal::Sizing;
+pub use principal::{LotRounding, NotionalLimit, Principal};
 pub(crate) use rules::{Choices, Rules};
 
 use crate::{
@@ -49,6 +52,7 @@ pub struct Market {
     pub contract: String,
     pub venue: String,
     pub interval: u32,
+    #[serde(default)]
     pub cap: f64,
     pub leverage: u16,
     pub tick_size: f64,
@@ -76,6 +80,10 @@ pub struct Costs {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Allocation {
+    /// Optional. Without this module both the serialized profile and sizing
+    /// operations retain their previous meaning.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub principal: Option<Principal>,
     pub pilot: f64,
     pub pilot_risk_share: f64,
     pub pullback: f64,
@@ -133,6 +141,9 @@ pub struct Rule {
     pub when: String,
     #[serde(default)]
     pub set: Changes,
+    /// Optional assignments evaluated at the same instant as the condition.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub compute: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -163,6 +174,17 @@ impl Market {
 }
 
 impl Profile {
+    // Source accompanies the editable archive, never the executable policy.
+    pub(crate) fn from_editable(value: &serde_json::Value) -> Result<Self> {
+        let mut value = value.clone();
+        if let Some(code) = value.as_object_mut().and_then(|o| o.remove("qxs")) {
+            ensure!(
+                code.as_str().is_some_and(|s| s.len() <= 262144),
+                "归档源码无效"
+            );
+        }
+        crate::domain::decode(&serde_json::to_vec(&value)?)
+    }
     /// Workbench exports use the regular envelope. Local producers can emit
     /// the profile directly. Never deserialize an executable extension.
     pub fn from_document(bytes: &[u8]) -> Result<Self> {
@@ -170,7 +192,7 @@ impl Profile {
         #[serde(deny_unknown_fields)]
         struct Export {
             format: String,
-            profile: Profile,
+            profile: serde_json::Value,
         }
         let value: serde_json::Value = crate::domain::decode(bytes)?;
         if value.get("format").is_some() {
@@ -179,9 +201,9 @@ impl Profile {
                 doc.format == "gatequant.profile.v1",
                 "未知的校准策略封装格式"
             );
-            Ok(doc.profile)
+            Self::from_editable(&doc.profile)
         } else {
-            crate::domain::decode(bytes)
+            Self::from_editable(&value)
         }
     }
     pub fn validate(&self) -> Result<()> {
@@ -211,11 +233,9 @@ impl Policy {
     pub(crate) fn compile_for(&self, replay: bool) -> Result<Rules> {
         let m = &self.context;
         m.instrument().validate()?;
+        self.sizing()?;
         ensure!(
-            (1..=86400).contains(&m.interval)
-                && (1..=1000).contains(&m.leverage)
-                && (1e-8..=1e12).contains(&m.cap)
-                && m.cap / m.lot_size < 1e18,
+            (1..=86400).contains(&m.interval) && (1..=1000).contains(&m.leverage),
             "请检查行情周期、杠杆和名义金额上限"
         );
         let s = &self.calibrated;

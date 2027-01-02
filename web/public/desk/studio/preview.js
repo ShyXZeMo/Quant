@@ -197,6 +197,8 @@ function renderRuleFacts(){
   txt("rule-feed-state",ruleErrors||(ready?updated:ruleRequest||ruleTimer?"正在读取行情…":limit?"收盘试算 · "+checkedTime(limit.ts):"等待行情"));
   ruleValues=Object.fromEntries(Object.keys(stateNames).map(k=>[k,null]));
   ruleValues.price=limit?.price??q.last;ruleValues.mark=q.mark_price??ruleValues.price;ruleValues.equity=limit?.capital;
+  ruleValues.principal=limit?.capital;ruleValues.leverage=limit?.leverage;
+  ruleValues.lot_size=contract?contract.lot_size*contract.contract_size:null;
   if(m.events){
     const observation=eventVerdict(m.events);
     for(const key of Object.keys(eventLabels))ruleValues[key]=observation[key]??null;
@@ -267,7 +269,7 @@ function renderFactorSummary(){
   if(draft.projection){
     const {context:x,allocation:a,risk:r,costs}=draft.projection;
     lines[0][1]=x.contract+" · 成交跟随账户 · "+m.minutes+" 分钟 · "+x.interval+" 秒";
-    lines[3][1]=(m.hedge?"双向共享预算":"单向持仓")+" · "+x.leverage+"× · "+x.cap+" USDT 上限 · 首仓 "+a.pilot+"% · "+(a.deep_pullback?"两次":"一次")+"追加 · 止损 "+r.stop_atr+" ATR";
+    lines[3][1]=(m.hedge?"双向共享预算":"单向持仓")+" · "+x.leverage+"× · "+QuantPrincipal.label(draft.projection)+" · 首仓 "+a.pilot+"% · "+(a.deep_pullback?"两次":"一次")+"追加 · 止损 "+r.stop_atr+" ATR";
     lines[4][1]=QuantDesk.platform(x.venue)+" · "+draft.projection.dataset+" · 单边费 "+costs.simulation.fee_bps+" bp · 逐笔撮合";
     lines.splice(4,0,["日内限制",r.daily_losses?"亏损 "+r.daily_losses+" 次":"关闭"]);
   }else lines.splice(4,0,["暂停与预警",performanceSummary(draft)]);

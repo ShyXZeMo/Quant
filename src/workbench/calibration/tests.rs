@@ -774,3 +774,70 @@ async fn ordinary_tape_clocks_never_fill_the_triggering_print() -> anyhow::Resul
     }
     Ok(())
 }
+
+#[test]
+fn qxs_projection_round_trip_and_stage_visibility() -> anyhow::Result<()> {
+    use crate::{strategy::script, workbench::catalog::Catalog};
+    let catalog = Catalog::default();
+    let mut p = profile();
+    p["projection"]["entry_rules"] = json!([{"tag":"weak","when":"volatility < 1","set":{}}]);
+    p["projection"]["pullback_rules"] =
+        json!([{"tag":"reduce_add","when":"AND(weak,adverse_bps>5)","set":{"add_scale":0.1}}]);
+    let mut code = catalog.script_for(&p)?;
+    assert!(code.contains("on entry \"weak\""));
+    assert!(code.contains("on pullback \"reduce_add\""));
+    code.push_str(r#"
+input int riskLimit = 15 range 1 50
+input float cut = 0.5 range 0.1 1
+fn safe(x) = MIN(1, MAX(0, x))
+bind projection.allocation.risk_pct = riskLimit
+module projection.allocation.principal = {"base_usdt":100,"rounding":"exact","scale_budget":true,"scale_targets":true,"notional":"fixed"}
+on entry conservative when AND(weak, volatility < cut) => pilot_lots = 2, plan_share = cut
+on sizing "按波动 when 收缩" when warning => fraction = safe(cut)
+"#);
+    let compile_code = |s: &str| {
+        script::compile(
+            s,
+            &catalog.indicator_catalog,
+            &script::Parameters::from([("riskLimit".into(), json!(20))]),
+        )
+    };
+    let compiled = compile_code(&code)?.editable(&code)?;
+    assert_eq!(compiled.profile["projection"]["allocation"]["risk_pct"], 20);
+    assert_eq!(
+        compiled.profile["projection"]["entry_rules"][1]["set"]["plan_share"],
+        0.5
+    );
+    assert!(
+        !compiled.profile["components"]["sizing"][0]["set"]["fraction"]
+            .as_str()
+            .unwrap()
+            .contains("safe")
+    );
+    assert_eq!(
+        super::compile(&compiled.profile)?
+            .profile
+            .execution_modules
+            .sizing()?
+            .factor,
+        10.
+    );
+    assert!(
+        catalog
+            .script_for(&compiled.profile)?
+            .contains("riskLimit = 20")
+    );
+    for bad in [
+        code.replace("volatility < cut", "adverse_bps < cut"),
+        code.replace("plan_share = cut", "pilot_lots = cut"),
+        code.replace("plan_share = cut", "unknown_action = cut"),
+        code.replace("risk_pct = riskLimit", "wrong_field = riskLimit"),
+        code.replace("risk_pct = riskLimit", "risk_pct = true"),
+        format!("{code}module projection.entry_rules = []\n"),
+        format!("{code}bind projection.allocation.risk_pct = 1\n"),
+        format!("{code}on pullback blocked when weak => pilot_lots = 3\n"),
+    ] {
+        assert!(compile_code(&bad).is_err(), "unexpected success {bad}");
+    }
+    Ok(())
+}

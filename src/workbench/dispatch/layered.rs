@@ -67,13 +67,15 @@ impl Runner<'_> {
             let worst =
                 contract.round_price(flow.quote * (1. + cfg.costs.simulation.friction()), true);
             ensure!(
-                a.value + worst * o.remaining() as f64 * contract.units() <= cfg.context.cap + 1e-6
+                d.sizing
+                    .allows(a.value + worst * o.remaining() as f64 * contract.units())
                     && (!cfg.hedge
-                        || reserved
-                            + (worst - t.reserve.context("增加风险前缺少预留额度")?).max(0.)
-                                * o.remaining() as f64
-                                * contract.units()
-                            <= cfg.context.cap + 1e-6),
+                        || d.sizing.allows(
+                            reserved
+                                + (worst - t.reserve.context("增加风险前缺少预留额度")?).max(0.)
+                                    * o.remaining() as f64
+                                    * contract.units()
+                        )),
                 "实时价格已超过策略名义上限"
             );
             ensure!(

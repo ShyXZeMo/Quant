@@ -11,7 +11,7 @@ function chartSeriesStyle(def,fallback){
 
 function chartTrail(ctx,rows,at,x,y,frame){
   let last=null;
-  ctx.save();ctx.lineWidth=1.3;ctx.lineCap="round";ctx.lineJoin="round";
+  ctx.save();ctx.lineWidth=1.55;ctx.lineCap="round";ctx.lineJoin="round";
   for(const b of rows){
     const value=at(b.ts);
     if(!Number.isFinite(value)){last=null;continue;}
@@ -364,7 +364,7 @@ function createIndicatorChartLayers(pricePanel, redraw, requestHistory, bindNavi
   }
   function trace(ctx,layer,rows,x,y,frame){
     if(layer.style==="trail")return chartTrail(ctx,rows,ts=>at(layer,ts),x,y,frame);
-    ctx.beginPath();ctx.strokeStyle=layer.color;ctx.lineWidth=layer.inDock?2:1.4;
+    ctx.beginPath();ctx.strokeStyle=layer.color;ctx.lineWidth=layer.inDock?2:1.65;
     let last=null;
     for(const b of rows){
       const v=at(layer,b.ts);
@@ -381,7 +381,7 @@ function createIndicatorChartLayers(pricePanel, redraw, requestHistory, bindNavi
       ctx.moveTo(axis.left,6);ctx.lineTo(axis.right,6);ctx.stroke();
     }
     if(!backdrop){
-      ctx.font="10px Consolas, monospace";ctx.fillStyle="#a0a69f";ctx.textAlign="left";
+      ctx.font="11px Consolas, monospace";ctx.fillStyle="#a0a69f";ctx.textAlign="left";
       ctx.fillText(formatter.format(peak),axis.right+6,11);
     }
     if(!peak)return;
@@ -444,7 +444,7 @@ function createIndicatorChartLayers(pricePanel, redraw, requestHistory, bindNavi
           const low=Math.min(...data),high=Math.max(...data),pad=Math.max((high-low)*.08, Math.abs(high)*1e-7,1e-9);
           const vertical=n=>10+(high+pad-n)/(high-low+2*pad)*(height-20);
           if(!layer.inDock){
-            sub.font="10px Consolas, monospace";sub.fillStyle="#a0a69f";sub.textAlign="left";
+            sub.font="11px Consolas, monospace";sub.fillStyle="#a0a69f";sub.textAlign="left";
             for(const n of (high===low?[low]:[high,low])){
               const py=vertical(n);sub.fillText(formatter.format(n),right+6,py);
               sub.beginPath();sub.strokeStyle="#293229";sub.moveTo(left,py);sub.lineTo(right,py);sub.stroke();

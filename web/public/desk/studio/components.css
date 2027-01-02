@@ -35,6 +35,8 @@
 .cmp-field {display:grid;gap:6px;min-width:0;align-content:end}
 .cmp-field.cmp-check {display:flex;gap:8px;align-items:center;flex-direction:row-reverse;justify-content:flex-end}
 .cmp-field.cmp-check input {width:17px;height:17px;accent-color:var(--lime)}
+.cal-grid .cal-principal-check {display:flex;align-items:center;gap:7px}
+.cal-grid .cal-principal-check input {margin:0;width:16px;height:16px;accent-color:var(--lime)}
 .cmp-stage :is(input:not([type=checkbox]),select,textarea) {min-width:0;width:100%;max-width:100%;background:var(--panel);font:13px/1.55 var(--mono);color:var(--ink)}
 .cmp-stage textarea {border-radius:7px;border:1px solid var(--border);padding:10px;resize:vertical}
 .cmp-rule {border-top:1px solid var(--border);min-width:0}
@@ -45,6 +47,7 @@
 .cmp-rule-top>.cmp-field {flex:1 1 180px}
 .cmp-rule-top,.cmp-rule-tools {flex-wrap:wrap}
 .cmp-rule-tools {justify-content:flex-end;gap:5px;align-self:end}
+.cmp-write-tools {display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end}
 .cmp-write {display:grid;align-items:end;gap:10px;grid-template-columns:minmax(120px,1fr) minmax(0,2fr) auto}
 .cmp-summary {border:1px solid var(--border);padding:14px 16px;display:grid;gap:12px}
 .cmp-summary .cmp-top {padding:0}
@@ -60,6 +63,7 @@
   .cmp-body {padding:12px;gap:12px}
   .cmp-stage .cmp-top button {padding:6px}
   .cmp-grid {grid-template-columns:repeat(auto-fit,minmax(min(100%,128px),1fr))}
+  #cmp-principal .cmp-grid {grid-template-columns:minmax(0,1fr)}
   .cmp-write {grid-template-columns:1fr auto}
   .cmp-write .cmp-field {grid-column:1/-1;grid-row:2}
   .cmp-rule summary small {display:block;margin:4px 0 0 16px}

@@ -49,7 +49,7 @@ body.run-workspace {display:flex;flex-direction:column;align-items:stretch;heigh
   #terminal-chart-tools .tc-frames button {padding:3px 4px;min-height:26px}
   #terminal-chart-tools .tc-view-tools {grid-area:2/2;justify-self:end}
   #terminal-chart .tc-readings {gap:12px;scrollbar-width:none}
-  #terminal-chart .tc-marker-legend {font-size:10px}
+  #terminal-chart .tc-marker-legend {font-size:11px}
 }
 @media(min-height:740px){
   @container (width < 550px){
@@ -92,7 +92,7 @@ body.run-workspace {display:flex;flex-direction:column;align-items:stretch;heigh
 .terminal-market .tc-indicator-layers {max-height:30%;min-width:0;display:flex;flex-direction:column;border-radius:0 0 10px 10px}
 .terminal-market .tc-layer-legend {flex:none;padding-block:2px}
 .terminal-market .tc-layer-panes {
-  --pane-height:clamp(40px,6.5dvh,76px);
+  --pane-height:clamp(48px,7.5dvh,88px);
   grid-auto-rows:min(100%,calc(var(--pane-height) + 20px));align-content:start;
   overflow:auto;scrollbar-width:thin;overscroll-behavior:contain;scroll-snap-type:y proximity;
 }
@@ -302,6 +302,14 @@ body.run-workspace {display:flex;flex-direction:column;align-items:stretch;heigh
 .terminal-summary {border-top:1px solid rgba(200,219,193,.16);margin-top:10px;padding-top:8px}
 .terminal-summary:not(:has(#activity-summary>*)) {display:none}
 #terminal-fills #activity-note {min-height:20px;margin:8px 0}
+#activity-source-field {display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;margin-top:8px}
+#activity-source-field label {display:flex;align-items:center;gap:8px;min-width:0;flex:1 1 245px;white-space:nowrap;color:var(--muted);font-size:12px}
+#activity-source-field select {width:100%;flex:1;min-width:0;margin:0;font-size:12px;min-height:30px;padding:5px 6px}
+#activity-version-note:empty {display:none}
+#activity-version-note:not(:empty) {margin:6px 0;color:var(--amber);overflow-wrap:anywhere}
+#terminal-monitor-log {margin:6px 0 10px}
+#terminal-review {border-left:2px solid var(--amber);padding-left:12px;margin:10px 0}
+#terminal-review .form-note {margin-bottom:6px}
 #activity-table {clear:both}
 #terminal-fills .holding-scroll {max-height:clamp(200px,29vh,340px);scrollbar-width:thin;overscroll-behavior-x:contain}
 #terminal-fills .holding-scroll th {background:#283229}
@@ -606,7 +614,7 @@ body.run-workspace {display:flex;flex-direction:column;align-items:stretch;heigh
   .terminal-cfg-details {width:100%;gap:8px}
   .terminal-market .tc-layer-legend {padding-block:0}
   .terminal-market .tc-layer-item:not([hidden]) {display:flex}
-  .terminal-market .tc-layer-legend button {min-height:22px;font-size:11px}
+  .terminal-market .tc-layer-legend button {min-height:24px;font-size:12px}
   .terminal-market .tc-indicator-layers {max-height:25%}
 }
 @media(max-width:530px),(max-height:520px){

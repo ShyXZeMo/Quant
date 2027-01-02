@@ -8,6 +8,10 @@ const isRunView=()=>location.hash==="#run";
 const selectedAccount=()=>!!state.account&&state.account.mode===rt.mode;
 const runStages={data:"数据输入",regime:"市场状态识别",signal:"交易信号",execution:"风险与执行",monitor:"监控与迭代"};
 const stageOrder=Object.keys(runStages);
+// The exchange lock outlives a user pause. Surface actual failures and
+// unsettled sends, and leave the lock in force until exchange verification.
+const userPaused=t=>t?.state==="stopped"||t?.state==="reconcile"&&!t.error&&!t.unresolved_order;
+const displayState=t=>userPaused(t)?"stopped":t?.state;
 function selectLedgerType(type){
   if(!["fills","closed_trades","orders"].includes(type))return;
   for(const button of all("[data-ledger]")){
@@ -51,6 +55,7 @@ function selectDeckTab(tab){
     button.setAttribute("aria-selected",String(selected));button.tabIndex=selected?0:-1;
   }
   if(flow){syncRunStages();if(rt.ready)renderRuntime();}
+  else if(rt.ready)renderLedger();
   window.refreshIntrabarScore?.();
 }
 function selectFlowStep(key){

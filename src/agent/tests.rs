@@ -786,3 +786,136 @@ async fn execution_status_filters_gate_rejections_and_never_exposes_raw_response
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn qxs_compiles_checks_submits_and_recalls_without_rewriting_the_base() -> Result<()> {
+    let (_tmp, db, g) = fixture(Scope::Research).await?;
+    let ctx = Context {
+        db: &db,
+        grant: &g,
+        request: None,
+    };
+    let code = r#"qxs 1
+strategy MCP-QXS "代码试算"
+symbol ETH_USDT
+period 5m
+input float stake = 3 range 1 8
+set leverage = 2
+long = price > 0
+size_principal = IF(side > 0, stake, stake / 2)
+"#;
+    let args = json!({"revision":0,"strategy_id":"MCP-QXS","source":code,"parameters":{"stake":6}});
+    let result = dispatch(&ctx, "strategy_check", args.clone()).await?;
+    assert_eq!(result["sizing"]["method"], "principal");
+    assert_eq!(result["compiled"]["inputs"][0]["value"], 6);
+    assert_eq!(result["saved"], false);
+    let read = json!({"strategy_id":"MCP-QXS","as_source":true});
+    assert!(dispatch(&ctx, "strategy_get", read.clone()).await.is_err());
+    for (field, value) in [
+        ("changes", json!({"/rules/leverage":3})),
+        ("source_revision", json!(0)),
+        ("strategy_id", json!("OTH")),
+        ("parameters", json!({"stake":99})),
+        ("expected_fingerprint", json!("mismatch")),
+    ] {
+        let mut bad = args.clone();
+        bad[field] = value;
+        assert!(
+            dispatch(&ctx, "strategy_check", bad).await.is_err(),
+            "{field}"
+        );
+    }
+    let mut q = batch();
+    q["variants"] = json!([{"strategy_id":"MCP-QXS","source":code,"parameters":{"stake":6},"expected_fingerprint":result["fingerprint"]},
+        {"strategy_id":"MCP-QXS","source":code,"parameters":{"stake":2}}]);
+    let mut bad = q.clone();
+    bad["variants"][1]["parameters"]["stake"] = json!(10);
+    assert!(dispatch(&ctx, "backtest_submit", bad).await.is_err());
+    assert!(db.jobs(ctx.access()).await?.is_empty());
+    let jobs = dispatch(&ctx, "backtest_submit", q).await?;
+    assert_ne!(jobs["jobs"][0]["job_id"], jobs["jobs"][1]["job_id"]);
+    let job = &jobs["jobs"][0];
+    assert_eq!(job["fingerprint"], result["fingerprint"]);
+    let from_job = json!({"strategy_id":"MCP-QXS","as_source":true,"source_job_id":job["job_id"]});
+    let frozen = dispatch(&ctx, "strategy_get", from_job.clone()).await?;
+    assert_eq!(frozen["fingerprint"], result["fingerprint"]);
+    assert_eq!(frozen["inputs"][0]["default"], 6);
+    let restored = dispatch(
+        &ctx,
+        "strategy_check",
+        json!({"revision":0,"strategy_id":"MCP-QXS",
+        "source_job_id":job["job_id"],"expected_fingerprint":result["fingerprint"]}),
+    )
+    .await?;
+    assert_eq!(restored["fingerprint"], result["fingerprint"]);
+    let mut mismatch = from_job;
+    mismatch["strategy_id"] = json!("OTHER");
+    assert!(dispatch(&ctx, "strategy_get", mismatch).await.is_err());
+    assert!(dispatch(&ctx, "strategy_get", read.clone()).await.is_err());
+    let mut save = args.clone();
+    save["target_id"] = json!("MCP-QXS");
+    save["expected_fingerprint"] = result["fingerprint"].clone();
+    let saved = dispatch(&ctx, "strategy_save", save.clone()).await?;
+    assert_eq!(saved["revision"], 1);
+    assert_eq!(saved["fingerprint"], result["fingerprint"]);
+    assert!(dispatch(&ctx, "strategy_save", save).await.is_err());
+    let source = dispatch(&ctx, "strategy_get", read.clone()).await?;
+    assert!(
+        source["source"]
+            .as_str()
+            .unwrap()
+            .contains("stake = 6 range")
+    );
+    assert!(source["next_offset"].is_null());
+    let adjust = json!({"revision":1,"strategy_id":"MCP-QXS","target_id":"MCP-QXS","replace":true,"parameters":{"stake":5}});
+    let updated = dispatch(&ctx, "strategy_save", adjust).await?;
+    assert_eq!(updated["revision"], 2);
+    let mut historic = read.clone();
+    historic["revision"] = json!(1);
+    assert_eq!(
+        dispatch(&ctx, "strategy_get", historic).await?["source"],
+        source["source"]
+    );
+    assert_eq!(
+        dispatch(&ctx, "strategy_get", read).await?["inputs"][0]["default"],
+        5
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn qxs_source_pagination_is_pinned_and_unicode_safe() -> Result<()> {
+    let (_tmp, db, g) = fixture(Scope::Research).await?;
+    let ctx = Context {
+        db: &db,
+        grant: &g,
+        request: None,
+    };
+    let code = format!(
+        "qxs 1\nstrategy SOURCE \"源\"\nsymbol ETH_USDT\nperiod 5m\nlong = 1\n# {}\n",
+        "源码测试".repeat(3600)
+    );
+    dispatch(
+        &ctx,
+        "strategy_save",
+        json!({"revision":0,"strategy_id":"SOURCE","target_id":"SOURCE","source":code}),
+    )
+    .await?;
+    let mut query = json!({"strategy_id":"SOURCE","as_source":true});
+    let a = dispatch(&ctx, "strategy_get", query.clone()).await?;
+    assert_eq!(a["next_offset"], 12000);
+    query["source_offset"] = a["next_offset"].clone();
+    assert!(dispatch(&ctx, "strategy_get", query.clone()).await.is_err());
+    query["revision"] = a["revision"].clone();
+    let b = dispatch(&ctx, "strategy_get", query).await?;
+    assert_eq!(a["source_fingerprint"], b["source_fingerprint"]);
+    assert_eq!(
+        format!(
+            "{}{}",
+            a["source"].as_str().unwrap(),
+            b["source"].as_str().unwrap()
+        ),
+        code
+    );
+    Ok(())
+}

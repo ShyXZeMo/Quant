@@ -250,7 +250,7 @@ function copyStrategyDraft(profile){
 $("copy-profile").addEventListener("click",()=>{
   if(!state.draft)return;
   try{
-    const draft=state.draft.rules?(state.dirty?validatedFactor():getStored(state.draft.id)||state.draft):readDraft();
+    const draft=state.draft.rules?(state.dirty?validatedFactor({requireDataset:false}):getStored(state.draft.id)||state.draft):readDraft();
     copyStrategyDraft(draft);
   }catch(error){a3Message(error.message,true);}
 });
@@ -422,7 +422,8 @@ $("profile-form").addEventListener("submit",async(e)=>{
   e.preventDefault();
   if($("save-profile").disabled||state.profileBusy||!state.profiles||state.profileConflict)return;
   let draft;
-  try{draft=state.draft?.rules?validatedFactor():readDraft();}catch(error){a3Message(error.message,true);return;}
+  // Saving an imported strategy preserves its data reference. Execution still requires a local match.
+  try{draft=state.draft?.rules?validatedFactor({requireDataset:false}):readDraft();}catch(error){a3Message(error.message,true);return;}
   const issue=!draft.rules&&editingIssue(draft);if(issue){showEditingIssue(issue);return;}
   if(state.isNew&&getLibraryProfile(draft.id)){showEditingIssue({node:$(QuantCalibration.is(draft)?"cal-id":"p-id"),message:"该策略 ID 已存在，请更换 ID。"});return;}
   if(!confirmExecutionChange())return;

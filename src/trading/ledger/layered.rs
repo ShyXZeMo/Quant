@@ -140,8 +140,7 @@ impl Book {
         latest["allocation"] = allocations.first().cloned().unwrap_or(Value::Null);
         latest["allocations"] = json!(allocations);
         let (used, risk) = portfolio.exposure(d);
-        latest["shared_budget"] =
-            json!({"notional":used,"cap":d.cfg.context.cap,"reserved_risk":risk});
+        latest["shared_budget"] = json!({"notional":used,"cap":d.sizing.cap,"reserved_risk":risk});
         let pending = portfolio.pending();
         latest["matching"] = json!({"pending":pending.first().map(|(_,t)|t.order.action),
             "orders":pending.iter().map(|(_,t)|&t.order).collect::<Vec<_>>(),"fills":stats.fills,"fallbacks":broker.map(|b|b.fallbacks)});

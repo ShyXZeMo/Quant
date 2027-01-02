@@ -41,7 +41,7 @@
 
 v3 升级备份恢复后，已完成记录的列表和详情会返回 `summary_only=true`。详情中的 `result` 包含期初、期末权益、净盈亏、收益率、胜率、平仓次数、最大回撤和费用等汇总。查询明细前先检查标记。MCP 的 `backtest_results` 和 `backtest_detail` 的 `summary` 区段也提供此标记。
 
-拥有写权限的用户可向 `POST /api/desk/job/rerun` 提交 `{"id":"原任务编号"}`，只接受本人可写工作区内未隐藏的汇总记录。服务使用服务器端保存的原配置创建独立回测，不读取页面上当前选择的策略。接口不会启动自动跟踪或交易。原行情已不可用、接口配置已变或缺少私有归档时需要按提示处理。
+拥有写权限的用户可向 `POST /api/desk/job/rerun` 提交 `{"id":"原任务编号"}`，支持当前工作区未隐藏的完整报告和已完成汇总。服务用保存的请求重跑原策略、期间和资金设置，保留原报告。接口不会启动自动跟踪或交易。相同请求如果正在排队或计算，返回已有任务。原行情不可用、接口配置已变或缺少私有归档时需要按提示处理。
 
 ## 软件更新
 
@@ -85,12 +85,15 @@ v3 升级备份恢复后，已完成记录的列表和详情会返回 `summary_o
 | GET /follows | 列出当前工作区持续更新和暂停的任务，列表字段 follows。只读，不会创建任务 |
 | GET /follow?id=ID | 返回 follow。首轮完成后另含动态结果 job，job.follow_id 等于 ID，job.id 固定这次读取的收盘时刻，供依据分页查询 |
 | POST /follow/control | 传 id 和 action。pause 暂停续算，resume 沿用原进度，首轮失败或取消后重试会返回新的 id。save 返回固定回测报告 id |
-| GET /jobs?offset=0 | 每页 8 条，列表字段 research_jobs |
+| GET /jobs?offset=0 | 每页 8 条，返回 `research_jobs` 和 `has_more`。全历史筛选先于分页。支持 `q` 空格分词、`status`（active、queued、running、done、failed、cancelled）、`strategy_id` 和完整快照指纹 `version` |
+| GET /job/versions?id=ID | 从该报告解析策略 ID，返回本工作区这个策略所有可见、已完成回测的版本、时间区间及任务编号。以 `strategy_fingerprint` 分组。它是冻结策略 JSON 的 SHA-256，`revision` 是当时的整库版本，独立草稿可能为空 |
+| POST /job/restore-profile | 传 `id` 和当前整库 `revision`。只恢复报告中同 ID 的策略，原版本和其他策略保留。无变化时返回 `unchanged=true`，整库版本冲突返回 409。需要写权限 |
 | GET /job/status?id=ID、/job?id=ID | 分别返回轻量进度和完整报告，工作台的完成状态为 done。`public_history` 表示回测使用公开行情，适用于普通报告和使用公开行情的因子报告。工作区快照与公开回测可以有相同的 `source`，查看逐笔时应依据此标志和当前行情选择。result.replacements 列明跨平台补行情的交易所、交易对、UTC 秒区间、采样与根数。`spot: true` 表示现货，缺省为永续。10 秒永续补齐的 `aggregation` 为 `trades` 时使用逐笔原始时间并核对分钟线，为 `active_seconds` 时使用已确认的连续秒线并跳过无成交秒定价。旧版补齐和常规同周期行情省略该字段。直接任务的 /job 返回策略快照，状态为 direct |
 | GET /job/timeline?id=ID&stream=S&after=N | 读取当前回测已提交的 K 线和模拟成交增量。S 来自 `market.preview.replay.id`，N 首次为 0 |
 | GET /job/evidence?id=ID&before=N | 从信号序号 N 往前读取至多 100 条，下一次用返回的 before，0 表示已到起点 |
 | GET /job/signals?id=ID&start=T1&end=T2 | 从报告提取已记录的图表标记。按收盘秒 T1 < ts ≤ T2 查询，单次不超过 31 天及 50,000 个候选，包含方向、判断、价格和委托标记 |
-| POST /jobs/cancel、/jobs/delete | 传 id。删除将已结束的记录从工作台隐藏，正在运行或待对账的任务所引用的依据不可移除 |
+| POST /jobs/cancel、/jobs/delete | 传 `id`。删除也可传 `ids` 列表，一次最多 100 个不同编号。仅隐藏已结束记录，保留账本。仍在排队、运行、自动跟踪或被未释放交易任务使用的报告不能移除。任一失败时整批撤销 |
+| GET /runner/history?strategy_id=ID | 列出工作区中该策略各版本的历史任务。加 `task_id` 查具体流水，继续加 `before` 取更早流水。支持直接运行与从回测启动的账本。移除任务卡片或隐藏回测不销毁原始交易账本。此接口只读 |
 | GET /accounts | 当前工作区的账户和 runner_online。owner_confirmation 表示当前所有者可核对实盘任务，不代表已授权。live_enabled 是旧部署标记，不作为启动依据。密钥和凭据引用不返回 |
 | POST /accounts/save | label、exchange、environment。编辑须带 id、revision。外部凭据只接受对应环境的 credentials 对象，包含 key、secret 和平台要求的 passphrase |
 | POST /accounts/remove、/accounts/verify | id、revision。核验会调用外部账户接口 |

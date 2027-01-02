@@ -5,6 +5,8 @@ const state={session:null,profiles:[],revision:null,draft:null,jobs:[],selected:
   selection:0,listRequest:0,scope:0,timer:0,busy:false,tail:null,followLatest:false,draftListener:null,savedEntry:null,
   section:null,routeHash:null,tester:false,orders:null,moreJobs:false,listing:false};
 const DRAFT="__research_draft__";
+const SNAPSHOT="snapshot:report";
+const pinnedProfile=()=>[DRAFT,SNAPSHOT].includes($("profile").value);
 const active=job=>job?.status==="queued"||job?.status==="running";
 const titles={queued:"排队中",running:"运行中",done:"已完成",cancelled:"已取消",failed:"失败"};
 const day=86400000;

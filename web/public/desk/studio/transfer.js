@@ -63,11 +63,17 @@ function initStrategyExchange(){
         (p.indicator_library?.length||0)+" 个因子输出"].join("  ·  "),"form-note"));
       txt("import-note","将由工作台校验配置和指标依赖。保存只新增策略，不启用、不覆盖已有策略，同名的不同公式将独立保存。");
     }
-    if(!executionPlan(p)&&PositionSizing.config(p))host.append(el("p",PositionSizing.describe(PositionSizing.config(p)),"form-note"));
+    const policy=QuantPrincipal.policy(p);
+    if(policy?.allocation?.principal){
+      const q=QuantPrincipal.quote(policy,policy.costs.simulation.capital);
+      txt("import-kind","精细分仓 · 按本金等比例开仓");
+      host.append(el("p",q.error||q.summary,"form-note"));
+      if(p.projection)host.append(el("p","策略文件保留行情与模型的引用。回测和运行需要当前工作区存在对应数据源。","form-note"));
+    }else if(!executionPlan(p)&&PositionSizing.config(p))host.append(el("p",PositionSizing.describe(PositionSizing.config(p)),"form-note"));
     const details=el("details");details.append(el("summary","检查完整配置"),el("pre",JSON.stringify(strategyFile(p).profile,null,2),"studio-formula"));host.append(details);
     feedback(id!==p.id?"原 ID 已占用或不可用，已建议新 ID "+id+"。":"");dialog.scrollTop=0;
   }
-  initQxsEditor(profile=>{open();preview({study:true,profile});});
+  initQxsEditor(profile=>{open();preview({study:!!profile.rules,profile});});
   async function parse(text){
     const turn=++reading;
     try{
@@ -92,7 +98,7 @@ function initStrategyExchange(){
   $("export-profile").onclick=()=>{
     try{
       if(state.draft?.rules){
-        const row=state.dirty?validatedFactor():getStored(state.draft.id)||state.draft;
+        const row=state.dirty?validatedFactor({requireDataset:false}):getStored(state.draft.id)||state.draft;
         downloadStrategy(row.id,strategyFile(row));return;
       }
       const profile=state.dirty?readDraft():getStored(state.draft.id)||state.draft;

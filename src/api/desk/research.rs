@@ -20,14 +20,12 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+mod history;
+pub(super) use history::{list, restore, versions};
+
 #[derive(Deserialize)]
 pub(super) struct Id {
     id: String,
-}
-#[derive(Deserialize)]
-pub(super) struct Page {
-    #[serde(default)]
-    offset: u32,
 }
 
 fn view(row: JobRow, meta: &Research) -> Value {
@@ -66,6 +64,7 @@ fn view(row: JobRow, meta: &Research) -> Value {
     json!({"id":row.id,"name":row.name,"status":status,"summary_only":row.summary_only,"created_at":row.created,"completed_at":row.finished,
         "started_at":row.started,"completed_bars":row.done,"total_bars":row.total,"market":row.market,"progress":progress,"error":row.error,"cancellable":active,"external":false,
         "exchange":meta.exchange,"start":meta.start,"end":meta.end,"symbol":meta.symbol,"profile":meta.profile,"source":meta.source,
+        "profile_id":meta.profile["id"],"revision":meta.revision,"strategy_fingerprint":report::strategy_fingerprint(&meta.profile),
         "public_history":meta.uses_public_history() || meta.binance_daily(),
         "market_sources":meta.market_sources.as_ref().map(|m|m.label()),
         "sample_seconds":meta.sample_seconds,"trade_archive":meta.trade_archive(),"signal_source":meta.signal_source,"data_sources":meta.data_sources,"resolved_sources":meta.source_summary(),"aggregate_exchanges":meta.aggregate_exchanges,"runtime":meta.runtime,"playback":meta.playback,"research_settings":meta.research_settings,"rolling_snapshot":meta.rolling_snapshot,
@@ -73,26 +72,16 @@ fn view(row: JobRow, meta: &Research) -> Value {
 }
 
 pub(super) async fn recent(db: &Store, a: &Access, offset: u32) -> Result<Vec<Value>> {
-    let rows:Vec<(String,String)>=sqlx::query_as("SELECT j.id,d.metadata FROM desk_runs d JOIN jobs j ON j.id=d.job_id AND j.workspace=d.workspace
-        WHERE d.workspace=? AND d.hidden=0 ORDER BY j.created DESC,j.rowid DESC LIMIT 8 OFFSET ?")
-        .bind(&a.workspace).bind(offset).fetch_all(&db.app).await?;
-    let mut data = vec![];
-    for (id, metadata) in rows {
-        let Some(row) = db.job(a, &id).await? else {
-            continue;
-        };
-        data.push(view(row, &report::decode(&metadata)?));
-    }
-    Ok(data)
-}
-pub(super) async fn list(
-    State(db): State<Store>,
-    Extension(a): Extension<Access>,
-    Query(page): Query<Page>,
-) -> Api<Json<Value>> {
-    Ok(Json(
-        json!({"research_jobs":recent(&db,&a,page.offset).await?}),
-    ))
+    Ok(history::page(
+        db,
+        a,
+        &history::Page {
+            offset,
+            ..Default::default()
+        },
+    )
+    .await?
+    .0)
 }
 
 async fn metadata(db: &Store, a: &Access, id: &str) -> Api<Research> {
@@ -310,7 +299,7 @@ pub(super) async fn submit(
     let id = db.reserve_research(&a, &data, reuse).await?;
     Ok(Json(load(&db, &a, &id).await?))
 }
-/// Use the server-side request saved with this summary. A newly selected
+/// Use the server-side request saved with this report. A newly selected
 /// strategy revision, chart or account must not change a historical rerun.
 pub(super) async fn rerun(
     State(db): State<Store>,
@@ -325,8 +314,8 @@ pub(super) async fn rerun(
     }
     let run = metadata(&db, &a, &q.id).await?;
     let row = db.job(&a, &q.id).await?.ok_or_else(Failure::missing)?;
-    if !row.summary_only {
-        return Err(anyhow::anyhow!("请选择从升级备份恢复的历史汇总").into());
+    if row.status != "completed" {
+        return Err(anyhow::anyhow!("请选择已完成的回测或历史汇总").into());
     }
     crate::workbench::feeds::Plan::pinned(&db, &run, false).await?;
     let id = db.reserve_research(&a, &run, false).await?;
@@ -351,45 +340,73 @@ pub(super) async fn cancel(
     }
     Ok(Json(load(&db, &a, &q.id).await?))
 }
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub(super) enum Delete {
+    One { id: String },
+    Many { ids: Vec<String> },
+}
 pub(super) async fn remove(
     State(db): State<Store>,
     Extension(a): Extension<Access>,
-    Json(q): Json<Id>,
+    Json(q): Json<Delete>,
 ) -> Api<Json<Value>> {
-    let Some(row) = db.job(&a, &q.id).await? else {
-        return Err(Failure::missing());
+    if !a.can_write() {
+        return Err(Failure(
+            axum::http::StatusCode::FORBIDDEN,
+            "当前工作区为只读".into(),
+        ));
+    }
+    let (ids, single) = match q {
+        Delete::One { id } => (vec![id], true),
+        Delete::Many { ids } => (ids, false),
     };
-    let finished = !matches!(row.status.as_str(), "running" | "queued");
-    check_finished(finished)?;
+    if !(1..=100).contains(&ids.len())
+        || ids.iter().collect::<std::collections::HashSet<_>>().len() != ids.len()
+    {
+        return Err(anyhow::anyhow!("请勾选 1 至 100 份不同的回测记录").into());
+    }
     let _guard = db.write_guard()?;
     let mut tx = db
         .app
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(anyhow::Error::from)?;
-    let following: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM desk_follows WHERE seed=? AND workspace=? AND enabled=1)",
-    )
-    .bind(&q.id)
-    .bind(&a.workspace)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(anyhow::Error::from)?;
-    if following {
-        return Err(anyhow::anyhow!("请先暂停对应的自动回测").into());
-    }
-    let result =
-        sqlx::query("UPDATE desk_runs SET hidden=1 WHERE workspace=? AND job_id=? AND hidden=0 AND NOT EXISTS(SELECT 1 FROM desk_tasks p WHERE p.job_id=desk_runs.job_id AND p.state IN ('starting','running','reconcile'))")
+    for id in &ids {
+        let status: String=sqlx::query_scalar(
+        "SELECT j.status FROM desk_runs d JOIN jobs j ON j.workspace=d.workspace AND j.id=d.job_id
+         WHERE d.workspace=? AND d.job_id=? AND d.hidden=0")
+        .bind(&a.workspace).bind(id).fetch_optional(&mut *tx).await.map_err(anyhow::Error::from)?
+        .ok_or_else(Failure::missing)?;
+        check_finished(!matches!(status.as_str(), "running" | "queued"))?;
+        let following: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM desk_follows WHERE seed=? AND workspace=? AND enabled=1)",
+        )
+        .bind(id)
+        .bind(&a.workspace)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(anyhow::Error::from)?;
+        if following {
+            return Err(anyhow::anyhow!("请先暂停对应的自动回测").into());
+        }
+        let result =
+        sqlx::query("UPDATE desk_runs SET hidden=1 WHERE workspace=? AND job_id=? AND hidden=0 AND NOT EXISTS(SELECT 1 FROM desk_tasks p WHERE p.workspace=desk_runs.workspace AND p.job_id=desk_runs.job_id AND p.state IN ('starting','running','reconcile'))")
             .bind(&a.workspace)
-            .bind(&q.id)
+            .bind(id)
             .execute(&mut *tx)
             .await
             .map_err(anyhow::Error::from)?;
-    if result.rows_affected() != 1 {
-        return Err(Failure::missing());
+        if result.rows_affected() != 1 {
+            return Err(anyhow::anyhow!("该回测仍有关联的交易任务，请先处理任务").into());
+        }
     }
     tx.commit().await.map_err(anyhow::Error::from)?;
-    Ok(Json(json!({"deleted":q.id})))
+    Ok(Json(if single {
+        json!({"deleted":ids[0]})
+    } else {
+        json!({"deleted":ids})
+    }))
 }
 fn check_finished(finished: bool) -> Result<()> {
     ensure!(finished, "请先停止正在运行的回测");

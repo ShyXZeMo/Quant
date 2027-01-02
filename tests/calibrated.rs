@@ -668,3 +668,51 @@ async fn imported_signals_survive_queue_completion_and_restore() -> Result<()> {
     assert!(!bad.exists());
     Ok(())
 }
+
+#[test]
+fn code_actions_size_the_pilot_from_the_current_signal_and_respect_the_ceiling() {
+    // Leg deltas are signed increases/reductions in absolute lots on both sides.
+    for (side, expected) in [(-1, 2), (1, 3)] {
+        let mut c = Case::new(side);
+        let first = &mut c.p.execution_modules.entry_rules[0];
+        first.set.pilot_lots = None;
+        first.compute.insert(
+            "pilot_lots".into(),
+            "IF(side > 0, FLOOR(order.principal/order.quote*0.3), order.leverage-1)".into(),
+        );
+        first.compute.insert(
+            "plan_share".into(),
+            "MIN(1, order.equity/order.principal)".into(),
+        );
+        first.when = "AND(edge > 0, order.mark == order.quote)".into();
+        c.full();
+        assert_eq!(changes(&c.rows()[0]), [expected, -expected]);
+        let raw = serde_json::to_value(&c.p).unwrap();
+        let catalog = quantxzemo::workbench::catalog::Catalog::default();
+        let source = catalog.script_for(&raw).unwrap();
+        assert!(source.contains("pilot_lots := IF("));
+    }
+}
+
+#[test]
+fn code_actions_reject_unavailable_fields_conflicts_and_unknown_outputs() {
+    for (field, formula) in [
+        ("pilot_lots", "side"),        // duplicate
+        ("plan_share", "adverse_bps"), // available only at pullback
+        ("plan_share", "future_exit"),
+        ("plan_share", "1.5"), // outside budget
+        ("plan_share", "1/0"),
+        ("notional_limit", "1"),
+    ] {
+        let mut p = fixture();
+        p.execution_modules.entry_rules[0]
+            .compute
+            .insert(field.into(), formula.into());
+        assert!(p.validate().is_err(), "{field} {formula}");
+    }
+    let mut p = fixture();
+    p.execution_modules.pullback_rules[0]
+        .compute
+        .insert("pilot_lots".into(), "1".into());
+    assert!(p.validate().is_err());
+}

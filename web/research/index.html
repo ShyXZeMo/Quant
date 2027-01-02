@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="/desk/shell/style.css">
   <link rel="stylesheet" href="/desk/research/research.css">
   <link rel="stylesheet" href="/desk/research/intraday-replay.css">
+  <link rel="stylesheet" href="/desk/charts/float.css">
   <link rel="stylesheet" href="/desk/research/research-layout.css">
   <link rel="stylesheet" href="/desk/research/research-prints.css">
   <link rel="stylesheet" href="/desk/research/research-toolbar.css">
@@ -20,9 +21,11 @@
     <script defer src="/desk/agent.js"></script>
   <script defer src="/desk/live.js"></script>
   <script defer src="/desk/execution.js"></script>
+  <script defer src="/desk/principal.js"></script>
   <script defer src="/desk/sources.js"></script>
   <script defer src="/desk/evidence.js"></script>
   <script defer src="/desk/research/live-window.js"></script>
+  <script defer src="/desk/charts/float.js"></script>
   <script defer src="/desk/research/intraday-replay.js"></script>
   <script defer src="/desk/research/research-prints.js"></script>
   <script defer src="/desk/research/research-orders.js"></script>
@@ -34,6 +37,7 @@
   <script defer src="/desk/research/analysis.js"></script>
   <script defer src="/desk/research/follows.js"></script>
   <script defer src="/desk/research/progress.js"></script>
+  <script defer src="/desk/research/history.js"></script>
   <script defer src="/desk/research/research.js"></script>
   <link rel="apple-touch-icon" href="/quantxzemo.png">
   <link rel="icon" href="/favicon.ico" type="image/x-icon" sizes="16x16 32x32 48x48 64x64">
@@ -152,12 +156,20 @@
         <div class="panel-head">
           <h2><span class="heading-mark"></span>回测记录 <small id="history-count"></small></h2>
           <div class="history-filters">
-            <input type="search" id="history-query" placeholder="搜索策略、合约或日期" aria-label="搜索已加载的记录" autocomplete="off">
+            <input type="search" id="history-query" placeholder="策略、版本、合约或日期" aria-label="搜索所有回测记录" maxlength="128" autocomplete="off">
             <select id="history-status" aria-label="任务状态">
               <option value="">所有状态</option><option value="done">已完成</option>
               <option value="active">运行中 / 排队中</option><option value="failed">失败</option><option value="cancelled">已取消</option>
             </select>
           </div>
+        </div>
+        <div id="history-tools">
+          <button id="history-scope" type="button" class="text-link" hidden></button>
+          <span id="history-bulk" hidden>
+            <label><input id="history-all" type="checkbox"> 全选已加载</label>
+            <button id="history-remove" class="job-delete" type="button" disabled>删除所选</button>
+          </span>
+          <span id="history-alert" role="status"></span>
         </div>
         <div id="history" class="jobs"></div>
         <button id="more-jobs" type="button" class="button secondary" hidden>加载更早记录</button>
@@ -261,6 +273,7 @@
       </form>
       <div class="bt-notices">
         <span id="date-range"></span>
+        <span id="bt-principal" hidden role="status"></span>
         <span id="chart-sync-note" role="status"></span>
       </div>
     </section>
@@ -419,6 +432,18 @@
             </div>
             <span id="status" class="micro-tag" aria-live="polite">待运行</span>
           </div>
+          <section id="report-versions" aria-label="同策略回测版本" hidden>
+            <div>
+              <select id="snapshot-version" aria-label="切换策略版本"></select>
+              <select id="snapshot-run" aria-label="选择该版本的回测"></select>
+            </div>
+            <div>
+              <button type="button" id="snapshot-records" class="text-link">同策略记录</button>
+              <button type="button" id="snapshot-rerun" class="text-link">按原配置重跑</button>
+              <button type="button" id="snapshot-restore" class="text-link">恢复此版策略</button>
+            </div>
+            <small id="snapshot-note" role="status"></small>
+          </section>
           <div id="result" class="result-content"></div>
           <section id="report-orders" aria-label="回测订单明细" hidden>
             <section id="print-view" aria-label="市场逐笔成交" hidden>

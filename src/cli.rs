@@ -102,9 +102,15 @@ pub enum Command {
         spec: PathBuf,
         #[arg(long)]
         offline: bool,
-        /// 私有逐笔归档目录。指定时 spec 为工作台校准策略 JSON
+        /// 私有逐笔归档目录。指定时 spec 可为精细分仓 QXS 源码或策略 JSON
         #[arg(long)]
         input: Option<PathBuf>,
+        /// 覆盖 QXS 输入，name=value，可重复指定
+        #[arg(long, requires = "input")]
+        param: Vec<String>,
+        /// QXS 使用的因子库快照
+        #[arg(long, requires = "input")]
+        factors: Option<PathBuf>,
         /// UTC 秒，默认使用归档完整范围
         #[arg(long, requires = "input")]
         from: Option<i64>,

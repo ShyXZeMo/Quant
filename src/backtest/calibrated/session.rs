@@ -265,7 +265,7 @@ impl Session<'_> {
             if event.at >= self.until || p.path.open() == 0 {
                 break;
             }
-            let n = p.path.reduction(event.cumulative)?;
+            let n = p.path.reduction(&self.d, event.cumulative)?;
             if n == 0 {
                 continue;
             }

@@ -1623,13 +1623,27 @@ window.GateIntraday=(()=>{
       }
     }
     const orderPrice=new Intl.NumberFormat("zh-CN",{minimumFractionDigits:2,maximumFractionDigits:20});
-    let displayedOrder=null;
-    function orderCard(hit){
+    let displayedOrder=null,hideOrder=0;
+    const floatOrder=chartFloat(ui["order-tip"],"回放成交数据窗",{
+      start:()=>{clearTimeout(hideOrder);hideOrder=0;},
+      leave:e=>{if(e.relatedTarget!==ui.chart)orderCard(null,true);},
+      escape:()=>{hover=null;orderCard(null);}
+    });
+    floatOrder.grip.onpointerenter=()=>{clearTimeout(hideOrder);hideOrder=0;};
+    function orderCard(hit,allowCrossing=false){
       const panel=ui["order-tip"];
       if(!hit){
-        if(displayedOrder){panel.hidden=true;panel.replaceChildren();displayedOrder=null;}
+        if(displayedOrder&&allowCrossing){
+          if(!hideOrder&&!floatOrder.dragging&&!floatOrder.grip.matches(":hover,:focus-visible")){
+            hideOrder=setTimeout(()=>orderCard(null),420);
+          }
+          return;
+        }
+        clearTimeout(hideOrder);hideOrder=0;
+        if(displayedOrder){floatOrder.cancel();panel.hidden=true;panel.replaceChildren(floatOrder.grip);displayedOrder=null;}
         return;
       }
+      clearTimeout(hideOrder);hideOrder=0;
       const {main,rows,boxes}=hit,{fill,buy}=main,box=boxes[0];
       const count=rows.length,position=rows.indexOf(main)+1;
       const w=ui.chart.clientWidth,h=ui.chart.clientHeight,right=plot.right;
@@ -1662,7 +1676,7 @@ window.GateIntraday=(()=>{
         }
         if(count>1)add("点击标记切换",position+" / "+count+" 笔");
         panel.dataset.side=buy?"buy":"sell";
-        panel.replaceChildren(...lines);panel.hidden=false;
+        panel.replaceChildren(floatOrder.grip,...lines);panel.hidden=false;
       }else if(displayedOrder.x===box.x&&displayedOrder.y===box.y&&displayedOrder.w===w&&displayedOrder.h===h&&displayedOrder.right===right)return;
       displayedOrder={fill,feed,count,position,x:box.x,y:box.y,w,h,right};
       // As on the trading screen, keep the marker reachable on either side of the card.
@@ -1670,8 +1684,7 @@ window.GateIntraday=(()=>{
       const after=box.x+box.w+5,before=box.x-5-width,beside=after+width<=w-6||before>=6;
       const tx=beside?(after+width<=right-4||before<6?after:before):box.x+(box.w-width)/2;
       const ty=beside?box.y+(box.h-height)/2:box.y>h/2?box.y-height-5:box.y+box.h+5;
-      panel.style.left=Math.round(clamp(tx,6,w-width-6))+"px";
-      panel.style.top=Math.round(clamp(ty,4,h-height-4))+"px";
+      floatOrder.place(tx,ty,6,4,w-width-6,h-height-4);
     }
     function orderLabel({fill,buy}){
       if(orderExit(fill)){
@@ -1799,7 +1812,7 @@ window.GateIntraday=(()=>{
       const step=barStep();
       const {depths,ma,from,to}=analysis,start=Math.max(0,Math.floor(left)),stop=Math.min(n,Math.ceil(left+span));
       const up="#5bd6ac",down="#ff827f",ink="#c7d1cd",muted="#91a09a",grid="#25312c",accent="#c4f75a";
-      const mono='12px Consolas, "SFMono-Regular", monospace';
+      const mono='13px Consolas, "SFMono-Regular", monospace';
       ctx.font=mono;ctx.textBaseline="middle";ctx.lineWidth=1;
       const axis=Math.max(66,Math.ceil(ctx.measureText(price(bars[start].close)).width)+16);
       const right=w-axis,x0=8,dx=(right-x0)/span,x=i=>x0+(i-left+.5)*dx;
@@ -2027,7 +2040,7 @@ window.GateIntraday=(()=>{
       }
       if(groups.length)markOrders(groups,occupied,{label,bottom,hovered:orderHover?.main.index});
       const hit=!mode&&!drag&&(orderAt(hover)??(pinned&&orderHits.find(o=>o.main===pinned)));
-      orderCard(hit);
+      orderCard(hit,!drag&&!mode&&!listReview&&!!feed);
       for(const a of marks)dot(x(a.index),y(a.price),"#92bfff",6);
       ctx.restore();
       if(stop===n&&(!hit||Math.abs(y(bars[n-1].close)-hit.py)>=18)){
@@ -2243,7 +2256,10 @@ window.GateIntraday=(()=>{
       else left=drag.left;
       drag=null;hover=null;ui.chart.style.cursor="";paint();
     };
-    ui.chart.onpointerleave=()=>{if(!drag){hover=null;ui.chart.style.cursor="";paint();}};
+    ui.chart.onpointerleave=e=>{
+      if(drag||floatOrder.contains(e.relatedTarget))return;
+      hover=null;ui.chart.style.cursor="";paint();
+    };
     ui.chart.ondblclick=()=>{if(!mode)ui.fit.click();};
     for(const name of ["pick","range","fib"])ui[name].onclick=()=>{
       tool(mode===name?"":name);ui.chart.focus({preventScroll:true});

@@ -147,6 +147,47 @@ async function installDraft(page: Page, base: string) {
   await page.locator('#cmp-binding .cmp-switch').click()
 }
 
+export async function checkPrincipal(page: Page, base: string) {
+  await installDraft(page, base)
+  await page.locator('[data-strategy-step="4"]').click()
+  await page.locator('[data-risk-tab=size]').click()
+  const card = page.locator('#cmp-principal')
+  const field = (name: string) => card.locator('[data-component-key=' + name + ']')
+  const snapshot = () => page.evaluate(() => readDraft())
+  const original = await snapshot()
+  await card.locator('.cmp-switch').click()
+  await expect(card).toHaveAttribute('data-enabled', 'true')
+  if (!(await field('base_usdt').isVisible())) await card.locator('.cmp-open').click()
+  await field('base_usdt').fill('10')
+  await field('rounding').selectOption('down')
+  await field('notional').selectOption('none')
+  await field('scale_targets').uncheck()
+  await expect(card).toContainText('不设策略名义上限')
+  expect(await snapshot()).toMatchObject({
+    projection: {
+      context: { cap: 0 },
+      allocation: {
+        principal: {
+          base_usdt: 10,
+          rounding: 'down',
+          notional: 'none',
+          scale_budget: true,
+          scale_targets: false,
+        },
+      },
+    },
+  })
+  await card.scrollIntoViewIfNeeded()
+  await shot(page, 'principal-component')
+  await field('notional').selectOption('scaled')
+  await field('rounding').selectOption('exact')
+  expect(await snapshot()).toMatchObject({
+    projection: { allocation: { principal: { rounding: 'exact', notional: 'scaled' } } },
+  })
+  await card.locator('.cmp-switch').click()
+  expect(await snapshot()).toEqual(original)
+}
+
 export async function checkSourcePreparation(page: Page, base: string) {
   await installDraft(page, base)
   const draft = await page.evaluate(() => readDraft())

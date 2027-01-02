@@ -23,7 +23,17 @@ use std::collections::HashSet;
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Variant {
+    /// 给出 source 时等于源码中的 strategy ID，可以尚未保存。
     strategy_id: String,
+    /// 完整 QXS 1 源码。临时编译为本次快照，不修改策略库。禁止同时传 changes。
+    source: Option<String>,
+    /// 取一次可见回测的原策略快照，执行成本等可单独设置。
+    source_job_id: Option<String>,
+    /// 临时覆盖 QXS 的 input，支持同一脚本提交不同参数。
+    #[serde(default)]
+    parameters: crate::strategy::script::Parameters,
+    /// 可选，要求编译结果与 strategy_check 返回的 fingerprint 一致。
+    expected_fingerprint: Option<String>,
     /// 临时修改，例如 {"/rules/leverage":2}，不写入策略库。
     #[serde(default)]
     changes: Changes,
@@ -60,6 +70,9 @@ pub(super) struct Batch {
     aggregate_exchanges: Option<crate::exchange::venue::MarketGroup>,
     /// 独立选择信号价格、成交量、持仓量。custom 聚合所有所选市场，priority 按 exchanges 顺序取首个可用市场。不能与旧版附加列表并用。
     data_sources: Option<crate::market::sources::DataSources>,
+    /// 仅精细分仓，固定工作区的原始归档，不改用更新的公开行情。
+    #[serde(default)]
+    workspace_snapshot: bool,
     /// 普通策略使用工作区逐笔归档时指定数据集 ID，和 signal_source 互斥。
     trade_archive: Option<String>,
     /// 历史采样为 1、5、10、30、60 或 300 秒。缺少逐笔数据时返回估算标记。
@@ -78,15 +91,14 @@ impl Batch {
         &self,
         tape: &Source,
         now: i64,
-        catalog: &Catalog,
+        profiles: &[Value],
         library: &Value,
     ) -> Result<(String, String, u32)> {
         let mut first = 0;
         let mut last = now;
         let mut grid = 1u32;
         let mut preferred = 60;
-        for item in &self.variants {
-            let p = catalog.find(&item.strategy_id).context("未找到策略")?;
+        for p in profiles {
             let id = self
                 .trade_archive
                 .as_deref()
@@ -197,15 +209,40 @@ pub(super) async fn submit(ctx: &Context<'_>, q: Batch) -> Result<Value> {
     };
     let now = Utc::now().timestamp() - if q.follow { follow::PUBLISH_DELAY } else { 0 };
     let library = crate::workbench::calibration::library(ctx.db, &ctx.access().workspace);
-    let (start, end, step) = q.window(&tape, now, &c, &library)?;
+    ensure!(
+        !q.workspace_snapshot
+            || (!q.follow
+                && !q.require_daily
+                && q.signal_source.is_none()
+                && q.trade_archive.is_none()
+                && q.source == "public"),
+        "原始快照请使用 public，不能与其他行情或自动回测混用"
+    );
+    let mut profiles = Vec::with_capacity(q.variants.len());
+    for (i, v) in q.variants.iter().enumerate() {
+        let snapshot = catalog::snapshot(ctx, &v.strategy_id, v.source_job_id.as_deref()).await?;
+        let (p, _) = catalog::build(
+            &c,
+            &v.strategy_id,
+            v.source.as_deref(),
+            snapshot.as_ref().map(|r| &r.profile),
+            &v.parameters,
+            &v.changes,
+        )
+        .with_context(|| format!("第 {} 个策略编译失败", i + 1))?;
+        if let Some(expected) = &v.expected_fingerprint {
+            ensure!(
+                *expected == crate::domain::fingerprint(&p)?,
+                "第 {} 个策略与预期指纹不一致",
+                i + 1
+            );
+        }
+        profiles.push(p);
+    }
+    let (start, end, step) = q.window(&tape, now, &profiles, &library)?;
     let mut runs = Vec::with_capacity(q.variants.len());
 
-    for (i, v) in q.variants.into_iter().enumerate() {
-        let profile = catalog::edit(
-            c.find(&v.strategy_id)
-                .with_context(|| format!("找不到第 {} 个策略", i + 1))?,
-            &v.changes,
-        )?;
+    for (i, (v, profile)) in q.variants.into_iter().zip(profiles).enumerate() {
         let symbol = q
             .symbol
             .clone()
@@ -227,6 +264,7 @@ pub(super) async fn submit(ctx: &Context<'_>, q: Batch) -> Result<Value> {
             exchange: q.exchange.clone(),
             revision: Some(c.revision),
             profile: Some(profile),
+            workspace_snapshot: q.workspace_snapshot,
             research_settings: v.settings,
             sample_seconds: Some(step),
             runtime: q.runtime,
@@ -285,7 +323,7 @@ pub(super) async fn submit(ctx: &Context<'_>, q: Batch) -> Result<Value> {
         .reserve_group(ctx.access(), &runs, true, purpose)
         .await?;
     let jobs:Vec<_>=result.into_iter().zip(&runs).enumerate().map(|(index,((id,created),run))|
-        json!({"index":index,"job_id":id,"strategy_id":run.profile["id"],"symbol":run.symbol,"exchange":run.exchange,"source":run.source,"signal_source":run.signal_source,"backfill_exchanges":run.profile.get("backfill_exchanges"),"data_sources":run.data_sources,"resolved_sources":run.source_summary(),"aggregate_exchanges":run.aggregate_exchanges,"trade_archive":run.trade_archive(),"sample_seconds":run.sample_seconds,"playback":run.playback,"created":created})).collect();
+        json!({"index":index,"job_id":id,"strategy_id":run.profile["id"],"fingerprint":crate::workbench::report::strategy_fingerprint(&run.profile),"symbol":run.symbol,"exchange":run.exchange,"source":run.source,"signal_source":run.signal_source,"backfill_exchanges":run.profile.get("backfill_exchanges"),"data_sources":run.data_sources,"resolved_sources":run.source_summary(),"aggregate_exchanges":run.aggregate_exchanges,"trade_archive":run.trade_archive(),"sample_seconds":run.sample_seconds,"playback":run.playback,"created":created})).collect();
     Ok(
         json!({"revision":c.revision,"source":runs[0].source,"exchange":runs[0].exchange,"start":runs[0].start,"end":runs[0].end,"timezone":"UTC",
         "sample_seconds":runs[0].sample_seconds,"requested_seconds":step,"follow":q.follow,"jobs":jobs,"next":"backtest_results"}),

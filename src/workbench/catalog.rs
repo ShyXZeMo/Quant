@@ -316,7 +316,7 @@ impl Catalog {
             if let Some((rev, time, ref data)) = newer
                 && profile.as_ref().is_none_or(|p| !same_version(p, data))
             {
-                entries.push(json!({"revision":rev, "created":time, "name":data["name"]}));
+                entries.push(json!({"revision":rev, "created":time, "name":data["name"],"strategy_fingerprint":super::report::strategy_fingerprint(data)}));
             }
             newer = profile.map(|p| (revision, created, p));
             oldest = revision;
@@ -325,10 +325,10 @@ impl Catalog {
         if let Some((revision, created, data)) = newer
             && (oldest > 1 || factory.is_none_or(|p| !same_version(p, &data)))
         {
-            entries.push(json!({"revision":revision, "created":created, "name":data["name"], "boundary":oldest > 1}));
+            entries.push(json!({"revision":revision, "created":created, "name":data["name"], "boundary":oldest > 1,"strategy_fingerprint":super::report::strategy_fingerprint(&data)}));
         }
         if let Some(data) = factory {
-            entries.push(json!({"revision":0, "name":data["name"]}));
+            entries.push(json!({"revision":0, "name":data["name"],"strategy_fingerprint":super::report::strategy_fingerprint(data)}));
         }
         Ok(entries)
     }

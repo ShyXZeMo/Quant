@@ -48,10 +48,10 @@ impl Allocation {
         if let Some(n) = self.leverage.filter(|v| *v != strategy.leverage) {
             s.leverage = Some(n);
         }
-        if let Some(n) = self
-            .max_notional_usdt
-            .filter(|v| Some(*v) != strategy.risk.max_notional_usdt)
-        {
+        if let Some(n) = self.max_notional_usdt.filter(|v| {
+            Some(*v) != strategy.risk.max_notional_usdt
+                || variant.profile["projection"]["allocation"]["principal"]["notional"] == "scaled"
+        }) {
             s.max_notional_usdt = Some(n);
         }
         if let Some(n) = self.fixed_notional_usdt {

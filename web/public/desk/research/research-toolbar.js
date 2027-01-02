@@ -32,6 +32,7 @@ window.ResearchToolbar=(()=>{
       QuantBasis.reset();
       state.defaults={};state.followLatest=false;
       for(const field of Object.values(inputs))field.value="";
+      $("bt-principal").hidden=true;
       status("自动匹配");
     }
     function visibility(){
@@ -54,8 +55,19 @@ window.ResearchToolbar=(()=>{
         field.title=field.disabled?"该策略按固定规则计算，不支持调整":
           (key==="leverage"?"模拟杠杆，1 至 200 倍 · 策略默认 ":"历史期初权益，单位 USDT · 回测默认 ")+defaults[key];
       }
+      previewPrincipal();
+    }
+    function previewPrincipal(){
+      const q=QuantPrincipal.quote(QuantPrincipal.policy(profile()),inputs.initial_usdt.valueAsNumber);
+      const summary=$("bt-principal");
+      summary.hidden=!q;
+      summary.textContent=q?.error||q?.summary||"";
+      summary.classList.toggle("negative",!!q?.error);
+      return q?.error;
     }
     function settings(){
+      const issue=previewPrincipal();
+      if(issue)throw Error(issue);
       const result={};
       for(const [key,field] of Object.entries(inputs)){
         if(field.disabled)continue;
@@ -72,9 +84,9 @@ window.ResearchToolbar=(()=>{
     }
     function sync(){
       const p=profile(),pos=p?.custom_position||p?.rules||p?.a1_full;
-      const wallet=p?.projection||p?.execution_modules?.calibrated?{initial_usdt:replaySettings(p).costs.simulation.capital,leverage:replaySettings(p).context.leverage}:state.defaults?.[p?.id]??{
+      const wallet=p?.projection||p?.execution_modules?.calibrated?{initial_usdt:replaySettings(p).costs.simulation.capital,leverage:replaySettings(p).context.leverage}:(pinnedProfile()?null:state.defaults?.[p?.id])??{
         initial_usdt:10,
-        leverage:pos?.leverage??null
+        leverage:p?.execution_modules?.context?.leverage??pos?.leverage??null
       };
       const key=JSON.stringify([$("profile").value,p?.id,wallet]);
       if(source!==key){
@@ -90,6 +102,7 @@ window.ResearchToolbar=(()=>{
       visibility();
     }
     function summary(job){
+      if(!job)ResearchHistory.hide();
       box.replaceChildren();
       box.hidden=!job||!!job.atr_study||!!job.signal_replay;
       if(box.hidden)return;
@@ -134,18 +147,28 @@ window.ResearchToolbar=(()=>{
       if(restoreJob===job.id&&job.profile&&!job.atr_study&&!job.signal_replay){
         restoreJob=null;
         const saved=state.profiles.find(p=>p.id===job.profile.id);
-        if(saved){
-          $("profile").value=saved.id;
+        const pinned=job.strategy_fingerprint&&!job.follow_id&&(!saved||JSON.stringify(saved)!==JSON.stringify(job.profile));
+        const active=pinned?job.profile:saved;
+        if(active){
+          const select=$("profile");
+          select.querySelector('option[value="'+SNAPSHOT+'"]')?.remove();
+          state.snapshot=null;
+          if(pinned){
+            const label="回测快照 #"+job.strategy_fingerprint.slice(0,10)+" · "+active.name;
+            state.snapshot={profile:structuredClone(active),label};
+            option(select,SNAPSHOT,label);
+          }
+          select.value=pinned?SNAPSHOT:active.id;
           state.followLatest=false;
-          syncContract(saved);
+          syncContract(active);
           setExchange(job.exchange);
           useMarketAndDates(job.symbol,job.start,job.end,job.sample_seconds,job);
           updateHint();
-          restoreSettings({initial_usdt:job.result?.capital,...job.research_settings});
+          restoreSettings({initial_usdt:job.result?.capital,leverage:job.result?.leverage,...job.research_settings});
           if(!$("research-win-rate").disabled)
             $("research-win-rate").value=job.profile.custom_position?.kelly?.win_rate_pct??"";
-          QuantBasis.sync(saved);
-          notice.textContent=job.follow_id?"":"正在查看任务的策略快照。更改参数后使用当前保存的策略版本。";
+          QuantBasis.sync(active);
+          notice.textContent=pinned?"已调入回测快照。调整参数仍使用此版，策略库与运行任务不变。":"";
         }else notice.textContent="此任务的策略已不在策略库中。调整工具栏将切换到当前所选策略。";
       }
       summary(job);
@@ -265,6 +288,7 @@ window.ResearchToolbar=(()=>{
       matchSelection();
     }
     function input(field){
+      if(field===inputs.initial_usdt)previewPrincipal();
       if(field===inputs.leverage||field===inputs.initial_usdt){
         const key=field===inputs.leverage?"leverage":"initial_usdt";
         field.dataset.custom=String(Number(field.value)!==defaults[key]);

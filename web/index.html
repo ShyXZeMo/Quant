@@ -7,6 +7,7 @@
     <title>QuantXZeMo · 永续合约终端</title>
     <link rel="stylesheet" href="/desk/shell/style.css" />
     <link rel="stylesheet" href="/desk/charts/terminal-chart.css" />
+    <link rel="stylesheet" href="/desk/charts/float.css" />
     <link rel="stylesheet" href="/desk/runtime/terminal.css" />
     <link rel="stylesheet" href="/desk/studio/calibrated.css" />
     <link rel="stylesheet" href="/desk/studio/components.css" />
@@ -19,11 +20,13 @@
     <script defer src="/desk/agent.js"></script>
     <script defer src="/desk/live.js"></script>
     <script defer src="/desk/execution.js"></script>
+    <script defer src="/desk/principal.js"></script>
     <script defer src="/desk/sources.js"></script>
     <script defer src="/desk/runtime/runtime.js"></script>
     <script defer src="/desk/evidence.js"></script>
     <script defer src="/desk/charts/indicator-chart.js"></script>
     <script defer src="/desk/charts/direction-preview.js"></script>
+    <script defer src="/desk/charts/float.js"></script>
     <script defer src="/desk/charts/terminal-chart.js"></script>
     <script defer src="/desk/studio/confirmation-equivalence.js"></script>
     <script defer src="/desk/studio/strategy-editor.js"></script>
@@ -67,6 +70,7 @@
     <script defer src="/desk/runtime/position-mode.js"></script>
     <script defer src="/desk/runtime/launch.js"></script>
     <script defer src="/desk/runtime/terminal.js"></script>
+    <script defer src="/desk/runtime/history.js"></script>
     <script defer src="/desk/runtime/flow.js"></script>
     <script defer src="/desk/runtime/panels.js"></script>
     <link rel="apple-touch-icon" href="/quantxzemo.png" />
@@ -843,12 +847,6 @@
               </div>
             </div>
             <p id="terminal-feedback" class="terminal-note" role="status"></p>
-            <p id="terminal-advice" class="terminal-note" role="status"></p>
-            <p id="terminal-financing" class="terminal-note" role="status"></p>
-            <details id="terminal-recovery" hidden>
-              <summary></summary>
-              <ol></ol>
-            </details>
           </section>
           <div class="terminal-dock">
             <div id="terminal-dock-indicator" hidden aria-hidden="true"></div>
@@ -1046,10 +1044,6 @@
                       <details class="terminal-filters">
                         <summary>筛选</summary>
                         <div class="ledger-controls">
-                          <label id="activity-source-field" hidden>
-                            流水来源
-                            <select id="activity-source"></select>
-                          </label>
                           <label>
                             合约
                             <input
@@ -1074,6 +1068,18 @@
                         </div>
                       </details>
                     </div>
+                    <div id="activity-source-field" hidden>
+                      <label>
+                        策略版本
+                        <select id="activity-version"></select>
+                      </label>
+                      <label>
+                        交易账本
+                        <select id="activity-source"></select>
+                      </label>
+                      <button type="button" class="text-link" id="activity-current">回到当前任务</button>
+                    </div>
+                    <p id="activity-version-note" class="form-note" role="status"></p>
                     <p id="activity-note" class="form-note" role="status"></p>
                     <div id="activity-close-checks" hidden></div>
                     <div id="activity-table"></div>
@@ -1136,6 +1142,24 @@
                             aria-labelledby="run-node-monitor"
                             hidden
                           >
+                            <div id="terminal-monitor-log">
+                              <p id="terminal-advice" class="terminal-note" role="status"></p>
+                              <p id="terminal-financing" class="terminal-note" role="status"></p>
+                              <details id="terminal-recovery" hidden>
+                                <summary></summary>
+                                <ol></ol>
+                              </details>
+                              <div id="terminal-review" hidden>
+                                <p id="terminal-pause-note" class="form-note"></p>
+                                <button
+                                  id="terminal-review-confirm"
+                                  type="button"
+                                  class="button secondary"
+                                >
+                                  核验仓位与委托并结束
+                                </button>
+                              </div>
+                            </div>
                             <button type="button" id="terminal-open-fills" class="text-link">
                               查看近期成交
                             </button>
@@ -1945,8 +1969,8 @@
                             />
                           </label>
                           <label id="sizing-expression-label" hidden>
-                            可开数量占比公式
-                            <small>%</small>
+                            <span id="sizing-expression-title">可开数量占比公式</span>
+                            <small id="sizing-expression-unit">%</small>
                             <input
                               id="sizing-expression"
                               type="text"
@@ -3007,6 +3031,15 @@
         <button type="button" id="script-restore" class="text-link">还原草稿源码</button>
         <button type="button" id="script-download" class="text-link">下载 .qxs</button>
         <button type="button" id="script-json" class="text-link" disabled>下载策略 JSON</button>
+        <button
+          type="button"
+          id="script-mcp"
+          class="text-link"
+          disabled
+          title="复制 strategy_check 参数，包含源码与策略库版本"
+        >
+          复制 MCP 校验参数
+        </button>
       </div>
       <div class="script-grid">
         <div class="script-editor">
@@ -3026,6 +3059,7 @@
           <h3>编译结果</h3>
           <p id="script-message" role="status" aria-live="polite"></p>
           <dl id="script-summary"></dl>
+          <div id="script-jumps" aria-label="定位源码阶段" hidden></div>
           <section id="script-inputs" hidden>
             <h3>输入参数</h3>
             <div id="script-params"></div>
@@ -3052,6 +3086,25 @@
               <code>long = up &amp;&amp; C &gt; avg</code>
               <code>exit_long = gain &gt;= 3</code>
               <code>stop_long = 2</code>
+              <p>基础仓位公式选一种。前两种按保证金百分比计算，张数和名义金额直接指定目标。</p>
+              <code>size_principal = IF(side &gt; 0, 3, 2)</code>
+              <code>size_equity = 2</code>
+              <code>size_lots = FLOOR(principal / 10)</code>
+              <code>size_notional = principal * 0.2</code>
+              <p>精细分仓可用 bind 连接模块参数，on 按顺序定义规则。先定义相关模块和所需输入。</p>
+              <code>input float riskPct = 10 range 1 30</code>
+              <code>bind projection.allocation.risk_pct = riskPct</code>
+              <code>on entry small when warning =&gt; plan_share = 0.2</code>
+              <code>
+                on entry scaled when small =&gt; pilot_lots := MAX(1, FLOOR(order.principal /
+                order.factor / 5))
+              </code>
+              <p>
+                分仓的张数填写基准手数。order.equity 等变量取首仓计划生成时的读数，追加阶段可用
+                adverse_bps。
+              </p>
+              <code>on pullback hold when small =&gt; add_scale = 0</code>
+              <code>on protect "盈利保护" when net &gt; 2 =&gt; close = 1</code>
               <code>reduce gain &gt; 4 =&gt; 30</code>
               <code>let top = QUANTILE(C, 96, 0.9)</code>
               <code>let once = THROTTLE(up, 86400, 1, 14400)</code>

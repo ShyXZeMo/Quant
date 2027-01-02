@@ -557,6 +557,12 @@ impl Projection {
         out["backfill_exchanges"] = run.profile["backfill_exchanges"].clone();
         out["max_notional_usdt"] = json!(job.strategy.risk.max_notional_usdt);
         out["sizing"] = json!(job.strategy.sizing);
+        if let Some(bound) = &job.strategy.calibrated
+            && let Some(module) = bound.policy.allocation.principal
+        {
+            out["sizing"] =
+                json!({"method":"layered","principal":module,"resolved":bound.policy.sizing()?});
+        }
         out["simulation"] = json!(job.simulation);
         out["summary_csv"] = json!(format!(
             "期初资金,期末权益,收益率百分比,最大回撤百分比,平仓笔数,盈利笔数,手续费,资金费\r\n{},{},{},{},{},{},{},{}",
@@ -571,6 +577,15 @@ impl Projection {
         ));
         Ok(out)
     }
+}
+
+/// A library revision also changes when another strategy is edited. Identify
+/// the frozen strategy independently of the account, dates, or market replay.
+pub fn strategy_fingerprint(profile: &Value) -> Option<String> {
+    profile
+        .is_object()
+        .then(|| crate::domain::fingerprint(profile).ok())
+        .flatten()
 }
 
 pub fn decode(metadata: &str) -> Result<Research> {

@@ -129,6 +129,20 @@ pub enum Sizing {
     Expression {
         expression: String,
     },
+    /// Percentage of the assigned starting capital used for initial margin.
+    Principal {
+        expression: String,
+    },
+    /// Percentage of current marked equity used for initial margin.
+    Equity {
+        expression: String,
+    },
+    LotFormula {
+        expression: String,
+    },
+    NotionalFormula {
+        expression: String,
+    },
     Loss {
         max_loss_pct: f64,
     },

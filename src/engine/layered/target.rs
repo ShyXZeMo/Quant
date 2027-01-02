@@ -67,7 +67,7 @@ impl Passive {
             return Ok(None);
         }
         let p = &d.cfg.protection;
-        let cash_goal = if pilot { p.pilot_net } else { p.added_net };
+        let cash_goal = (if pilot { p.pilot_net } else { p.added_net }) * d.sizing.target_factor;
         let relax_at =
             (pilot && p.relax_secs > 0 && cash_goal > 0.).then_some(at + f64::from(p.relax_secs));
         Ok(Some(Self {

@@ -8,6 +8,10 @@ const PositionSizing=(()=>{
     fixed:{title:"固定名义金额",help:"按每笔目标合约价值换算张数。保证金预算不足时跳过，金额不随胜率改变。"},
     ratio:{title:"固定比例",help:"按该方向可开数量的固定百分比计算。分仓风险预算和合约限额仍会限制数量。"},
     expression:{title:"比例公式",help:"公式输出可开数量的百分比。可引用权益、开仓价和指标，结果须大于 0 且不超过 100。"},
+    principal:{title:"本金保证金公式",help:"输出初始分配本金的百分比，再乘杠杆。不随盈亏滚动，每次都受当前可用额度和风控约束。"},
+    equity:{title:"权益保证金公式",help:"输出当前权益的百分比，再乘杠杆。权益随盈亏变化，实际张数受可用额度和风控约束。"},
+    lot_formula:{title:"张数公式",help:"直接计算目标合约张数，向下取整。不足一张不下单。可用 principal、lot_size、leverage 和已配置的因子。"},
+    notional_formula:{title:"名义金额公式",help:"输出合约价值，单位 USDT。按成交参考价与合约面值向下换算张数，不再乘杠杆。"},
     cap:{title:"固定名义上限",help:"首仓、追加和多空两侧共用整笔名义上限。实际数量受分配比例和可用保证金限制。"},
     margin:{title:"可用保证金比例",help:"以可用保证金和权益的较小值计算预算，整笔计划仍受名义上限约束。"},
     budget:{title:"保证金预算",help:"按可用保证金预算和合约杠杆计算开仓数量。"},
@@ -17,13 +21,14 @@ const PositionSizing=(()=>{
   };
   const parameters={
     kelly:["fraction","win_rate_pct","reward_risk"],fixed:["notional_usdt"],margin:["pct"],
+    principal:["expression"],equity:["expression"],lot_formula:["expression"],notional_formula:["expression"],
     ratio:["pct"],expression:["expression"],loss:["max_loss_pct"],settled:["fraction","min_trades"]
   };
   const sharedHelp={
     kelly:"按预测净胜率、净盈亏比与凯利系数分配预算。仅影响仓位，不改变止盈止损。预期优势非正时跳过。",
     fixed:"按目标合约价值计算数量，仍受可开额度及风控上限约束。",
     margin:"以可用保证金和权益中较小的一项乘以预算比例，再按合约杠杆计算仓位。",
-    expression:"公式返回可开数量百分比。可用 equity、price、mark、entry、side、capacity、adds 和已配置的因子。",
+    expression:"公式返回可开数量百分比。可用 principal、equity、leverage、lot_size、price、mark、entry、side、capacity、adds 和已配置的因子。",
     settled:"在线使用同账户、同合约、原执行策略的结算记录。回测只用区间内已平仓的参考交易。样本不足时跳过开仓。"
   };
   const families={
@@ -53,7 +58,7 @@ const PositionSizing=(()=>{
       fixed:()=>"目标 "+value(sizing.notional_usdt)+" USDT",
       margin:()=>pct(sizing.pct),
       ratio:()=>"可开数量的 "+pct(sizing.pct),
-      expression:()=>sizing.expression||"待填写",
+      ...Object.fromEntries(["expression","principal","equity","lot_formula","notional_formula"].map(k=>[k,()=>sizing.expression||"待填写"])),
       loss:()=>"权益的 "+pct(sizing.max_loss_pct),
       settled:()=>"系数 "+pct(sizing.fraction*100)+" · 至少 "+value(sizing.min_trades)+" 笔"
     };

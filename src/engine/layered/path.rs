@@ -145,7 +145,7 @@ impl Basket {
                 "分仓成交数量或档位异常"
             );
             ensure!(
-                self.value + value <= d.cfg.context.cap + 1e-6,
+                d.sizing.allows(self.value + value),
                 "成交名义金额已经越过配置上限，停止执行"
             );
             self.value += value;
@@ -276,15 +276,14 @@ impl Basket {
         limit.refresh(d, held, bar[0], settled)?;
         Ok(limit.executable(d, side, previous, bar).then_some(*limit))
     }
-    pub fn reduction(&mut self, units: i64) -> Result<i64> {
+    pub fn reduction(&mut self, d: &Decisions<'_>, units: i64) -> Result<i64> {
         ensure!(
             units > 0 && units <= self.reference.units,
             "参照退出数量无效"
         );
         self.releasing = true;
         self.limit = None;
-        let total =
-            (i128::from(units) * i128::from(self.bought) / i128::from(self.reference.units)) as i64;
+        let total = d.sizing.release(self.bought, units, self.reference.units);
         ensure!(total >= self.sold, "参照退出数量倒退");
         Ok(total - self.sold)
     }

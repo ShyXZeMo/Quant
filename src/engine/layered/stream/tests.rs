@@ -71,7 +71,71 @@ fn copy(f: &Flow) -> Flow {
 
 #[test]
 fn same_plan_and_fills_for_both_directions_and_brokers() {
-    let c = policy();
+    check_fills(policy(), 1);
+}
+
+#[test]
+fn fractional_principal_does_not_forget_the_first_unit_or_round_above_add_limit() {
+    use crate::engine::layered::Reserve;
+    use crate::strategy::layers::{LotRounding, NotionalLimit, Principal};
+    let mut c = policy();
+    c.allocation.principal = Some(Principal {
+        base_usdt: 1000.,
+        rounding: LotRounding::Down,
+        notional: NotionalLimit::Scaled,
+        scale_targets: true,
+        scale_budget: true,
+    });
+    c.costs.simulation.capital = 1500.;
+    c.allocation.pilot = 10.;
+    let Edge::Admit(r) = admit(1, 1, T) else {
+        panic!()
+    };
+    let d = Decisions::new(&c).unwrap();
+    let mut plan = d.pilot(&r.entry, 1500., 0.).unwrap().unwrap();
+    assert_eq!(plan.first, 1);
+    plan.choices.add_multiple = Some(2.);
+    let reserve = Reserve {
+        quote: 98.,
+        mark: 98.,
+        stop: 88.,
+        equity: 1500.,
+        held_lots: 1,
+        value: 100.,
+        pilot_price: 100.,
+        funding: 0.,
+    };
+    assert_eq!(d.addition(&plan, &r.entry, &reserve, false), 2);
+    let mut restored: crate::engine::layered::Plan =
+        serde_json::from_slice(&serde_json::to_vec(&plan).unwrap()).unwrap();
+    restored.choices.add_multiple = Some(1.);
+    assert_eq!(d.addition(&restored, &r.entry, &reserve, false), 1);
+    restored.choices.add_multiple = Some(0.);
+    assert_eq!(d.addition(&restored, &r.entry, &reserve, false), 0);
+    c.costs.simulation.capital = 500.;
+    let d = Decisions::new(&c).unwrap();
+    assert!(d.pilot(&r.entry, 500., 0.).unwrap().is_none());
+}
+
+#[test]
+fn principal_preserves_buy_add_and_reduce_units_on_both_brokers() {
+    use crate::strategy::layers::{LotRounding, NotionalLimit, Principal};
+    let mut c = policy();
+    c.allocation.principal = Some(Principal {
+        base_usdt: 1000.,
+        rounding: LotRounding::Exact,
+        notional: NotionalLimit::Scaled,
+        scale_targets: true,
+        scale_budget: true,
+    });
+    c.costs.simulation.capital = 3000.;
+    check_fills(c.clone(), 3);
+    c.context.cap = 0.;
+    c.allocation.principal.as_mut().unwrap().notional = NotionalLimit::None;
+    check_fills(c, 3);
+}
+
+fn check_fills(c: Policy, k: i64) {
     let d = Decisions::new(&c).unwrap();
     for side in [1, -1] {
         let mut f = fresh(&d);
@@ -117,7 +181,7 @@ fn same_plan_and_fills_for_both_directions_and_brokers() {
                 sizes.push(order.lots * if order.action.increase() { 1 } else { -1 });
             }
         }
-        assert_eq!(sizes, [4, 3, 2, -3, -6]);
+        assert_eq!(sizes, [4, 3, 2, -3, -6].map(|v| v * k));
         assert!(f.active.is_none());
         assert_eq!((f.stats.completed, f.stats.fills), (1, 5));
     }

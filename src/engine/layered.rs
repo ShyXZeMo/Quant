@@ -75,6 +75,7 @@ impl Entry {
 #[derive(Clone)]
 pub(crate) struct Decisions<'a> {
     pub cfg: &'a Policy,
+    pub sizing: crate::strategy::layers::Sizing,
     pub rules: std::sync::Arc<Rules>,
     room: Option<stream::Room>,
     pub risk_only: bool,
@@ -93,6 +94,10 @@ pub(crate) struct Decisions<'a> {
 pub(crate) struct Plan {
     pub lots: i64,
     pub first: i64,
+    // A downward-rounded first fill does not identify its reference lot
+    // count. Keep it only where the conversion would otherwise lose it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    first_units: Option<i64>,
     pub budget: f64,
     pub choices: Choices,
 }
@@ -140,6 +145,7 @@ impl<'a> Decisions<'a> {
         let costs = &cfg.costs.simulation;
         Ok(Self {
             cfg,
+            sizing: cfg.sizing()?,
             rules: cfg.compile_for(replay)?.into(),
             room: None,
             risk_only: false,
@@ -165,34 +171,55 @@ impl<'a> Decisions<'a> {
             // This is the total ceiling for this leg. Existing cost is
             // deducted once, in addition(), after the shared ceiling.
             let free = (room.equity - room.margin).max(0.);
-            return (self.cfg.context.cap - room.occupied)
+            return (self.sizing.cap.unwrap_or(f64::INFINITY) - room.occupied)
                 .max(0.)
                 .min(free / (self.margin + self.fee * (2. + self.margin)));
         }
         let free = equity.min(equity - used).max(0.);
-        self.cfg
-            .context
+        self.sizing
             .cap
+            .unwrap_or(f64::INFINITY)
             .min(free / self.margin)
             .min(free / (self.margin + self.fee * (2. + self.margin)))
     }
 
     pub fn pilot(&self, e: &Entry, equity: f64, age: f64) -> Result<Option<Plan>> {
-        let choices = self
-            .rules
-            .entry(self.cfg, f64::from(e.side), age, e.atr, &e.features)?;
+        let choices = self.rules.entry(
+            self.cfg,
+            f64::from(e.side),
+            age,
+            e.atr,
+            &e.features,
+            [
+                self.cfg.costs.simulation.capital,
+                equity,
+                f64::from(self.cfg.context.leverage),
+                self.lot,
+                e.quote,
+                e.mark,
+                self.sizing.factor,
+            ],
+        )?;
         let a = &self.cfg.allocation;
         let r = &self.cfg.risk;
         let hi = self
             .room
             .map_or(e.quote.max(e.mark), |s| s.price.max(e.quote).max(e.mark))
             * (1. + r.price_pad);
-        let available = lots(self.cfg.context.cap / hi / self.lot);
-        ensure!(available <= 1_000_000_000_000, "名义金额超过可表示的手数");
+        let batch = self.lot * self.sizing.factor;
+        // A bounded plan keeps the original planning ceiling. With no
+        // notional ceiling only current collateral net of fees is available.
+        let cap = self.sizing.cap.unwrap_or_else(|| self.capacity(equity, 0.));
+        let available = lots(cap / hi / batch);
+        ensure!(
+            available <= 1_000_000_000_000 && self.sizing.lots(available) <= 1_000_000_000_000,
+            "名义金额超过可表示的手数"
+        );
         let total = ((available as f64 * choices.plan_share + 1e-8).floor() as i64).min(available);
-        let budget = self
-            .room
-            .map_or_else(|| a.budget.min(equity * a.risk_pct * 0.01), |s| s.budget);
+        let budget = self.room.map_or_else(
+            || self.sizing.budget.min(equity * a.risk_pct * 0.01),
+            |s| s.budget,
+        );
         // The venue stop is not visible until the independent entry is filled.
         let distance = (r.stop_atr * e.atr).clamp(hi * r.stop_min, hi * r.stop_max);
         let exit = (hi + distance) * (1. + self.spread) * (1. + self.slippage)
@@ -200,9 +227,9 @@ impl<'a> Decisions<'a> {
         let risk = exit - hi + self.fee * (exit + hi) + r.pilot_buffer * hi;
         let within_budget = if let Some(room) = self.room {
             let per_unit = risk.max(room.entry_risk).max(r.min_loss_per_unit);
-            lots((budget - room.risk) / (per_unit * self.lot))
+            lots((budget - room.risk) / (per_unit * batch))
         } else {
-            lots(budget / (risk * self.lot))
+            lots(budget / (risk * batch))
         };
         if within_budget == 0 || total == 0 {
             return Ok(None);
@@ -213,10 +240,10 @@ impl<'a> Decisions<'a> {
             .min(i64::from(choices.pilot_lots))
             .min(total);
         if let Some(s) = self.room {
-            first = first.min(lots(
-                self.capacity(equity, 0.) / (s.limit.max(hi) * self.lot),
-            ));
+            first = first.min(lots(self.capacity(equity, 0.) / (s.limit.max(hi) * batch)));
         }
+        let first_units = (self.sizing.factor.fract() != 0.).then_some(first);
+        let first = self.sizing.lots(first);
         if first == 0
             || first as f64 * hi * self.lot
                 > self.capacity(equity, 0.) + if self.room.is_some() { 1e-8 } else { 0. }
@@ -224,8 +251,9 @@ impl<'a> Decisions<'a> {
             return Ok(None);
         }
         Ok(Some(Plan {
-            lots: total,
+            lots: self.sizing.lots(total),
             first,
+            first_units,
             budget,
             choices,
         }))
@@ -246,11 +274,12 @@ impl<'a> Decisions<'a> {
         let qty = q.held_lots as f64 * self.lot;
         let equity = q.equity - q.value * self.fee - q.funding + d * (qty * market - q.value);
         let available = self.capacity(equity, qty * market * (self.margin + self.fee));
+        let batch = self.lot * self.sizing.factor;
         let hi = q.quote.max(market) * (1. + r.room_pad);
         let room = if let Some(s) = self.room {
-            lots((available - q.value.max(qty * market)) / (s.limit.max(hi) * self.lot))
+            lots((available - q.value.max(qty * market)) / (s.limit.max(hi) * batch))
         } else {
-            lots((available - q.value) / (hi * self.lot))
+            lots((available - q.value) / (hi * batch))
         };
         let exit = self.execution_price(q.stop, -d);
         let spent = d * (q.value - qty * exit)
@@ -269,17 +298,37 @@ impl<'a> Decisions<'a> {
                 unit_risk.max(s.entry_risk),
             )
         });
-        let risk_lots = lots((budget - spent) / (r.min_loss_per_unit.max(risk) * self.lot));
-        let mut n = (plan.lots - q.held_lots).max(0).min(room).min(risk_lots);
+        let risk_lots = lots((budget - spent) / (r.min_loss_per_unit.max(risk) * batch));
+        let remaining = (plan.lots - q.held_lots).max(0);
+        // If e.g. 1.5 lots are rounded to one, a remaining one lot can
+        // still accommodate that last unit. Actual lots are clamped below.
+        let unfilled = if plan.first_units.is_some() {
+            (remaining as f64 / self.sizing.factor).ceil() as i64
+        } else {
+            self.sizing.units(remaining)
+        };
+        let mut n = unfilled.min(room).min(risk_lots);
         let c = &plan.choices;
         if deep {
-            return n.min(i64::from(c.deep_lots));
+            return self
+                .sizing
+                .lots(n.min(i64::from(c.deep_lots)))
+                .min(remaining);
         }
         n = n.min(i64::from(c.add_lots));
+        let mut limit = remaining;
         if let Some(mult) = c.add_multiple {
-            n = n.min((plan.first as f64 * mult).floor() as i64);
+            let first = plan
+                .first_units
+                .unwrap_or_else(|| self.sizing.units(plan.first));
+            n = n.min((first as f64 * mult).floor() as i64);
+            if plan.first_units.is_some() {
+                limit = limit.min((plan.first as f64 * mult).floor() as i64);
+            }
         }
         // A scale trims an eligible order. A hard zero cap forbids it entirely.
-        n.min(((n as f64 * c.add_scale).floor() as i64).max(1))
+        self.sizing
+            .lots(n.min(((n as f64 * c.add_scale).floor() as i64).max(1)))
+            .min(limit)
     }
 }

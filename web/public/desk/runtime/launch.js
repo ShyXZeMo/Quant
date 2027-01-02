@@ -53,7 +53,8 @@ const QuantLaunch=(()=>{
     const peers=tasks.filter(t=>t.remote&&t.symbol!==symbol);
     const amount=peers.reduce((sum,t)=>sum+(t.isolation?.budget||0),0);
     let reason="";
-    if(tasks.some(t=>t.symbol===symbol))reason="该合约已有运行中或待对账任务";
+    const existing=tasks.find(t=>t.symbol===symbol);
+    if(existing)reason=existing.state==="reconcile"?"该合约仍被占用，请到监控与迭代核验仓位和委托":"该合约已有运行中的任务";
     else if(!local()&&peers.length){
       if(marginCode(a.exchange)!=="isolated"||peers.some(t=>!t.isolation||!(t.isolation.budget>0)))
         reason="不同合约同时运行须全部使用逐仓";
@@ -117,6 +118,17 @@ const QuantLaunch=(()=>{
     let reading=false,conflict=false,overBudget=false,insufficient=false,invalidFields=false;
     for(const item of targets){
       const {leverage,check,range,limits,waiting}=item;
+      if(item.principal){
+        const q=QuantPrincipal.quote(item.principal,item.capital.valueAsNumber);
+        const msg=q.error||q.summary;
+        item.principalNote.textContent=msg;
+        item.principalNote.classList.toggle("conflict",!!q.error);
+        if(q.error&&check.checked&&!issues.includes(q.error))issues.push(q.error);
+        if(!q.error){
+          item.cap.max=String(q.ceiling??1e12);
+          item.cap.placeholder=q.ceiling==null?"不设上限":String(Number(q.ceiling.toPrecision(12)));
+        }
+      }
       if(checkBalance(item))overBudget=true;
       if(check.checked&&item.funds&&Number(item.capital.max)<Number(item.capital.min))insufficient=true;
       if(item.fixed)item.fixed.max=String(item.cap.valueAsNumber>0?Math.min(Number(item.cap.max),item.cap.valueAsNumber):Number(item.cap.max));
@@ -255,10 +267,19 @@ const QuantLaunch=(()=>{
     const budget=!local()&&!resume()&&!direct()?r.strategy_capital??r.capital:r.capital;
     const capital=number(box,local()?"期初资金 · USDT":"资金预算 · USDT",budget,0.01,1e12);
     const leverage=number(box,"杠杆 · 倍",r.leverage,1,200,1);
-    const cap=number(box,"名义上限 · USDT",r.max_notional_usdt,0.01,r.max_notional_usdt??1e12,"any",false);
-    const fixed=r.sizing?.method==="fixed"?number(box,"每笔金额 · USDT",r.sizing.notional_usdt,0.01,1e12):null;
+    const config=QuantPrincipal.policy(detail.profile);
+    const principal=config?.allocation?.principal?config:null;
+    const initialCap=principal&&!resume()?detail.research_settings?.max_notional_usdt||null:r.max_notional_usdt;
+    const cap=number(box,principal?"本次名义上限 · USDT":"名义上限 · USDT",initialCap,0.01,r.max_notional_usdt??1e12,"any",false);
+    const fixed=!principal&&r.sizing?.method==="fixed"?number(box,"每笔金额 · USDT",r.sizing.notional_usdt,0.01,1e12):null;
     if(fixed)box.classList.add("has-fixed");
     const item={a,check,capital,leverage,cap,fixed,accountInfo,note:el("p",null,"batch-result")};
+    if(principal){
+      item.principal=principal;
+      item.principalNote=el("small",null,"batch-signal-market");
+      text.append(item.principalNote);
+      cap.title="留空沿用等比模块。填写金额仅用于进一步限制本次名义上限。";
+    }
     if(!local()&&!reason){
       if(fresh)positionInfo(item);
       const funds=el("span","","batch-funds");
@@ -581,6 +602,7 @@ const QuantLaunch=(()=>{
         const setting=local()?"":" · "+marginName(item.a.exchange);
         line.append(el("span",QuantDesk.platform(item.a.exchange)+" · "+item.a.label+setting),
           el("b",(local()?"期初资金 ":"预算 ")+item.capital.value+" USDT · "+item.leverage.value+"×"+(item.cap.value?" · 名义上限 "+item.cap.value+" USDT":"")+(item.fixed?" · 每笔 "+item.fixed.value+" USDT":"")));
+        if(item.principalNote)line.append(el("small",item.principalNote.textContent));
         const {peers,amount}=reservations(item.a);
         if(!local()&&peers.length)line.append(el("small","并行逐仓 · "+peers.map(t=>t.symbol).join("、")+" 已分配 "+Number(amount.toFixed(8))+" USDT"));
         const signal=item.accountInfo.parentElement.querySelector(".batch-signal-market");

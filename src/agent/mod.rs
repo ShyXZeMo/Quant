@@ -167,16 +167,16 @@ async fn status(ctx: &Context<'_>, _: Empty) -> Result<Value> {
 registry! {
     "workspace_status",Empty,Read,Shared,false,false,status,"查看当前部署、账号、工作区和权限。";
     "strategy_list",catalog::Search,Read,Shared,false,false,catalog::list,"列出可选策略及当前版本 revision，可按 D2、ETH 等筛选。";
-    "strategy_get",catalog::Read,Read,Shared,false,false,catalog::get,"读取已保存的策略公式、指标及风控参数，支持历史版本和 JSON Pointer。";
+    "strategy_get",catalog::Read,Read,Shared,false,false,catalog::get,"读取已保存的策略，支持历史 revision 和 JSON Pointer。as_source=true 返回可编译的 QXS 源码与参数。";
     "strategy_versions",Empty,Read,Shared,false,false,catalog::versions,"最近 30 个策略库版本，可按 revision 找回历史配置。";
-    "strategy_check",catalog::Draft,Read,Shared,false,false,catalog::check,"编译并检查策略草稿，支持添加可选模块，传 null 移除。返回实际杠杆、仓位及预热期，不写入。";
-    "strategy_save",catalog::Draft,Research,Owner,true,false,catalog::save,"保存为新策略或显式更新同一 ID。用不同的 target_id 保存副本。保留历史，不启动执行。";
+    "strategy_check",catalog::Draft,Read,Shared,false,false,catalog::check,"只读编译 QXS source、parameters 或 JSON changes。支持精细分仓和按本金等比，返回实际杠杆、仓位、指纹及预热期。";
+    "strategy_save",catalog::Draft,Research,Owner,true,false,catalog::save,"保存 QXS source、parameters 或 JSON changes。target_id 另存或显式更新同一 ID。保留版本，不启动执行。";
     "strategy_delete",catalog::Delete,Research,Owner,true,false,catalog::delete,"用户明确要求时按精确 ID 批量删除非默认策略，任一冲突则整批取消。保留历史、回测和账本，返回可恢复的 source_revision。";
     "indicator_list",catalog::Search,Read,Shared,false,false,catalog::indicators,"查询共享指标库公式。每个因子策略自带的 indicator_library 由 strategy_get 读取。";
     "indicator_save",catalog::Indicator,Research,Owner,true,false,catalog::save_indicator,"校验并保存共享指标，pane 为 price 或 separate。不会覆盖因子策略内部的独立公式。";
     "market_archives",market::Archives,Read,Shared,false,false,market::archives,"列出工作区可用归档、合约、采样周期和覆盖时间。";
     "market_candles",market::Candles,Read,Shared,false,true,market::candles,"读取指定交易所、示例或归档的已收盘 OHLCV。时间戳为 UTC 收盘秒，检查 complete 判断缺口。";
-    "backtest_submit",research::Batch,Research,Owner,false,true,research::submit,"按相同时间边界提交多策略、多参数后台回测。复用相同任务。只做研究，不启动交易。";
+    "backtest_submit",research::Batch,Research,Owner,false,true,research::submit,"按相同时间边界提交多策略后台回测。variants 可直接带 QXS source 和 parameters，无需先保存。不启动交易。";
     "backtest_results",reports::Results,Read,Shared,false,false,reports::results,"批量查询回测进度、收益、回撤、手续费、逐笔覆盖和估算标识。比较前核对行情和评估设置。未提供 ID 则查最近记录。";
     "backtest_detail",reports::Detail,Read,Shared,false,false,reports::detail,"查任务的冻结配置、汇总、信号证据、成交、逐日盈亏或币安 1 分钟日档逐次入场独立核算。返回 before 为 0 表示到头。";
     "backtest_cancel",research::Id,Research,Owner,true,false,research::cancel,"取消指定排队或运行中的回测，不删除历史，不停止交易策略。";

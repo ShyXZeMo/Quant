@@ -61,7 +61,7 @@ const ResearchFollows=(()=>{
       if(row.ready)add("保存报告","save",()=>change(row,"save"));
       if(!compact&&!row.enabled&&(row.ready||stopped(row))){
         add("移除","remove",()=>{
-          if(window.confirm("移除此自动回测和首轮记录？已单独保存的报告将保留。"))removeJob(row.id);
+          ResearchHistory.remove([row.id],"移除此自动回测和首轮记录？已单独保存的报告将保留。");
         });
       }
     }

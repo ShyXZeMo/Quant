@@ -67,6 +67,7 @@ function workDiff(before,after,expand=false){
     range_multiple:"振幅倍数",volume_multiple:"量能倍数",growth:"波动增幅",impulse_atr:"突破幅度 · ATR",retreat_atr:"回撤幅度 · ATR",timeout:"等待上限 · 秒",hold_secs:"持续时间 · 秒",lanes:"并行观察数",min_secs:"最短时长 · 秒",buffer:"缓冲",budget:"预算",
     allow:"允许开仓",close:"平仓",kind:"类型",context:"合约参数",interval:"归档周期 · 秒",tick_size:"价格步长",lot_size:"每手数量",venue:"交易所",cap:"名义上限 · USDT",sample_closes:"评估主周期收盘",price_buffer_bps:"价格缓冲 · bp",
     costs:"回测成本",simulation:"模拟参数",capital:"初始资金 · USDT",fee_bps:"单边费率 · bp",slippage_bps:"单边滑点 · bp",spread_bps:"点差 · bp",maintenance_bps:"维持保证金 · bp",latency_secs:"委托延迟 · 秒",limit_buffer_bps:"限价缓冲 · bp",fill_window_secs:"成交窗口 · 秒",allow_open_fallback:"首价估算",
+    principal:"按本金等比例开仓",base_usdt:"基准本金 USDT",rounding:"手数取整",scale_budget:"风险金额上限同比变化",scale_targets:"保护净额同比变化",
     pilot:"首仓占比 %",pilot_risk_share:"首仓风险占比",pullback:"首次回踩",deep_pullback:"二次回踩",delay_secs:"等待 · 秒",lookback_secs:"回看 · 秒",risk_pct:"单笔风险 %",entry_rules:"首仓条件",pullback_rules:"追加条件",
     daily_losses:"单日亏损限制",price_pad:"价格缓冲",room_pad:"保证金余量",stop_atr:"止损 ATR",stop_min:"最小止损距离",stop_max:"最大止损距离",pilot_buffer:"首仓缓冲",add_buffer:"追加缓冲",min_loss_per_unit:"最小单位损失",max_basis:"最大基差",min_stop_gap:"最小止损间距",min_atr_gap:"最小间距 · ATR",
     pilot_bps:"首仓目标 · bp",add_bps:"首次追加 · bp",deep_bps:"二次追加 · bp",min_net_bps:"最低净收益 · bp",pilot_net:"首仓净额 · USDT",relax_secs:"放宽时间 · 秒",added_net:"追加后净额 · USDT",

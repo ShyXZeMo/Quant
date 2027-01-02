@@ -22,6 +22,7 @@ const ComponentLibrary=(()=>{
     return Array.isArray(value)?value.length>0:!!value;
   }
   const runtime={
+    principal:{title:"仓位 · 按本金等比例开仓",target:"principal",keys:[]},
     signalClock:{title:"信号 · 实时参照与退出",target:"reference",keys:["reference","sample_closes","max_open_delay_secs","price_buffer_bps","extension","training_rules"]},
     matching:{title:"撮合 · 分仓与净收益保护",target:"limits",keys:["allocation","risk","protection","costs","entry_rules","pullback_rules"]},
     fineStop:{title:"止损 · 波动范围与余量",target:"distance",keys:["risk"]},
@@ -51,9 +52,13 @@ const ComponentLibrary=(()=>{
       else result[key]=structuredClone(preset[key]);
     }
     if(stage==="matching")own.cap=m.cap;
+    if(stage==="principal"){
+      result.allocation.principal=structuredClone(preset.allocation.principal);
+      own.cap=m.cap;
+    }
     return result;
   }
-  const uses=(rows,pattern)=>(rows||[]).some(r=>[r.when,...Object.values(r.set)].some(v=>pattern.test(String(v))));
+  const uses=(rows,pattern)=>(rows||[]).some(r=>[r.when,...Object.values(r.set||{}),...Object.values(r.compute||{})].some(v=>pattern.test(String(v))));
   // The same input catalogue powers the copy preview, dependency traversal
   // and local validation. Never read names or descriptions as expressions.
   function requires(key,c,p){
@@ -162,6 +167,7 @@ const ComponentLibrary=(()=>{
         if(!factorEdit)continue;
         if(!modulesOn()&&profile.projection?.context.contract===factorEdit.contract){
           for(const stage of ["signalClock","matching","execution"])add({stage,profile});
+          if(profile.projection.allocation.principal)add({stage:"principal",profile});
         }
         for(const [stage] of RecipeLibrary.entries(profile))add({stage,profile});
       }
@@ -187,6 +193,7 @@ const ComponentLibrary=(()=>{
     return {out,target,extra:added.length?" · 同时添加 "+added.join("、"):""};
   }
   function help(stage,hideMode){
+    if(stage==="principal")return "复制等比方式、基准本金和名义上限，沿用当前策略的风险金额、保护净额与信号。";
     if(stage==="execution")return "替换逐笔数据源、参照和撮合配置，关闭后台更新。";
     if(stage==="matching")return "替换分批预算、保护与成本。先核对金额和手数。";
     if(stage==="signalClock")return "应用参照持仓与退出规则，保留分批和预算。";
@@ -276,7 +283,7 @@ const ComponentLibrary=(()=>{
     const cards=steps.filter(([, ,id])=>$("cmp-"+id));
     group("当前配置",current);
     const advanced=[["binding","数据 · 逐笔行情"],["costs","数据 · 采样与精度"],["position","仓位 · 持仓模式"],
-      ["limits","仓位 · 开仓与风险预算"],["layers","追加 · 分批追加"],["distance","止损 · 止损与余量"],
+      ["principal","仓位 · 按本金等比例开仓"],["limits","仓位 · 开仓与风险预算"],["layers","追加 · 分批追加"],["distance","止损 · 止损与余量"],
       ["net-target","止盈 · 分仓净收益保护"],["reference","退出 · 持仓参照"],["loss-limit","风控 · 日内保护"],["cost","回测 · 成本"]];
     group("执行参数",advanced.filter(([id])=>$("cmp-"+id)&&!(id==="cost"&&!p)));
     group("已启用的组件",cards.filter(([key])=>configured(c,key)).map(([,title,id])=>[id,title]));

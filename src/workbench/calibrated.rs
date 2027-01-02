@@ -13,7 +13,7 @@ pub(crate) fn selected(p: &Value) -> bool {
 }
 
 pub(crate) fn parse(p: &Value) -> Result<Profile> {
-    let profile: Profile = crate::domain::decode(&serde_json::to_vec(p)?)?;
+    let profile = Profile::from_editable(p)?;
     profile.validate()?;
     Ok(profile)
 }
@@ -72,9 +72,22 @@ pub(crate) fn overrides(p: &mut Profile, settings: &Settings) -> Result<()> {
         cfg.context.leverage = leverage;
     }
     if let Some(cap) = settings.max_notional_usdt {
-        ensure!(cap <= cfg.context.cap, "回测名义金额不能超过策略上限");
+        let ceiling = cfg.sizing()?.cap;
+        if cap == 0. && ceiling.is_none() {
+            // Explicit acknowledgement of the configured no-ceiling mode.
+            // A zero can never clear a strategy limit.
+            return Ok(());
+        }
+        ensure!(
+            cap > 0. && ceiling.is_none_or(|v| cap <= v),
+            "名义金额必须为正数且不能超过策略上限"
+        );
         cfg.context.cap = cap;
+        if let Some(module) = &mut cfg.allocation.principal {
+            module.notional = crate::strategy::layers::NotionalLimit::Fixed;
+        }
     }
+    cfg.sizing()?;
     Ok(())
 }
 

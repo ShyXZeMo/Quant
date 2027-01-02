@@ -12,6 +12,28 @@
 
 `QX1.` 开头的内容等同一次性验证码。5 分钟内有效，重新复制会作废先前未兑换的信息。兑换前保持网页登录状态。切勿粘贴到聊天、命令行、工具参数或工单。误发时立即作废并检查授权列表。退出网页不会撤销已兑换的连接，丢失设备时应在站点撤销授权。
 
+## 通过 MCP 编写策略
+
+先用 `workspace_status` 核实服务器、账号和权限，再从 `strategy_list` 读取当前策略库的 `revision`。确认服务器返回的 `tools/list` 包含 `strategy_get.as_source` 和 `strategy_check.source`。旧服务器没有这些字段时，更新客户端无法令旧服务端编译新语法。源码是 UTF-8 的 [QXS 1](qxs.md)，在工作台编译成功后也可直接点击「复制 MCP 校验参数」。
+
+1. 读已有源码时向 `strategy_get` 传 `strategy_id`、`as_source: true`。可选 `revision` 读取旧策略库，或用 `source_job_id` 指定同一策略的可见回测。若返回 `next_offset`，后续请求保持相同的查询和响应中的 `revision`，将 `source_offset` 设为 `next_offset`。按顺序拼接 `source` 直到 `next_offset` 为 null，并核对各页的 `source_fingerprint` 相同。每页最多 12,000 个字符。
+2. 校验源码时向 `strategy_check` 传当前库版本、源码和输入。下例中的版本号 0 只适用于新库。省略 `source` 可对已有脚本改 `parameters`。还可以用 `source_revision` 选历史库，或用 `source_job_id` 选回测版本。三种来源互斥。源码或参数模式不能同时传 `changes`。
+3. 仅回测时将相同的 `strategy_id`、`source` 和 `parameters` 放进 `backtest_submit.variants[]`，并把校验返回的 `fingerprint` 填入该项 `expected_fingerprint`。顶层 `source` 仍指定行情。先校验整批，最多 32 组。需要复用工作区固定行情的精细分仓策略可用 `source: "public"` 和 `workspace_snapshot: true`，不可同时设自动跟随、其他行情或交易归档。
+4. 保存时用 `strategy_save`，传与校验时一致的目标 ID、名字、参数、来源、当前库版本和预期指纹。创建或另存须提供 `target_id`。更新原 ID 还要显式传 `replace: true`。版本冲突时重读策略库。不会自动启用策略、切换交易账户或改写正在运行的版本。
+5. 用 `backtest_detail` 的 `section: "profile"` 查看策略和回测覆盖设置。回调所用的 `source_job_id` 只复制冻结策略，研究专用的 `settings`、日期和行情另传。回测报告 `fingerprint` 标识策略快照，成交复现还需相同的输入、成本、撮合与市场数据。
+
+下面是可直接用于新库 `strategy_check` 的独立例子。使用 `strategy_save` 时增加上一步返回的 `expected_fingerprint`。校验不会写库。
+
+```json
+{
+  "revision": 0,
+  "strategy_id": "CODE-PCT",
+  "target_id": "CODE-PCT",
+  "source": "qxs 1\nstrategy CODE-PCT \"本金比例示例\"\nsymbol ETH_USDT\nperiod 15m\ninput float stake = 3 range 0.1 10\nset leverage = 2\nplot trend = EMA(close, 20)\nlong = price > cur.trend\nexit_long = price < cur.trend\nsize_principal = stake\nstop_long = 2\n",
+  "parameters": {"stake": 5}
+}
+```
+
 ## 按 ID 清理策略
 
 在本人工作区先用 `strategy_list` 核对名称、合约、默认策略和当前 `revision`。用户明确指定删除范围后，`strategy_delete` 接收该版本和 `strategy_ids` 数组，每批 1 至 32 个精确 ID，成功后只新增一个策略库版本。若目标包含默认策略、系统基线、重复或不存在的 ID、在用或待对账的策略，或提交前版本已变化，整批取消。只读和共享连接不提供删除操作。

@@ -419,6 +419,83 @@ def isolation(api, alice, bob):
     return client, owner
 
 
+def source_strategies(api, other):
+    user = api.login("Coder")
+    token = api.grant(user, "research")
+    tools = api.tools(token)
+    for tool, field in [
+        ("strategy_get", "as_source"),
+        ("strategy_check", "parameters"),
+        ("strategy_save", "source"),
+        ("backtest_submit", "workspace_snapshot"),
+    ]:
+        assert field in tools[tool]["inputSchema"]["properties"]
+    code = """qxs 1
+strategy CODE-PCT "按初始本金分配"
+symbol ETH_USDT
+period 5m
+input float stake = 3 range 1 8
+set leverage = 2
+long = price > 0
+size_principal = IF(side > 0, stake, stake / 2)
+"""
+    key = {"strategy_id": "CODE-PCT"}
+    variant = dict(key, source=code, parameters={"stake": 6})
+    draft = dict(variant, revision=0)
+    checked = api.call(token, "strategy_check", draft)
+    assert checked["saved"] is False
+    assert checked["compiled"]["inputs"][0]["value"] == 6
+    variant["expected_fingerprint"] = checked["fingerprint"]
+    batch = {
+        "revision": 0,
+        "source": "sample",
+        "start": "2026-01-01",
+        "end": "2026-01-02",
+        "variants": [variant],
+    }
+    api.call(token, "backtest_submit", dict(batch, workspace_snapshot=True), denied=True)
+    job = api.call(token, "backtest_submit", batch)["jobs"][0]
+    assert job["fingerprint"] == checked["fingerprint"]
+    query = dict(key, as_source=True)
+    api.call(token, "strategy_get", query, denied=True)
+    frozen = dict(key, source_job_id=job["job_id"])
+    api.call(other, "strategy_get", dict(frozen, as_source=True), denied=True)
+    api.call(token, "strategy_get", dict(frozen, strategy_id="D2-1"), denied=True)
+    snapshot = api.call(token, "strategy_get", dict(frozen, as_source=True))
+    assert "stake = 6 range" in snapshot["source"]
+    assert snapshot["fingerprint"] == checked["fingerprint"]
+    save = dict(
+        frozen,
+        revision=0,
+        target_id=key["strategy_id"],
+        expected_fingerprint=checked["fingerprint"],
+    )
+    assert api.call(token, "strategy_save", save)["revision"] == 1
+    api.call(token, "strategy_save", save, denied=True)
+    stored = api.call(token, "strategy_get", query)
+    assert stored["source"] == snapshot["source"]
+    updated = api.call(token, "strategy_check", dict(key, revision=1, parameters={"stake": 2}))
+    assert updated["compiled"]["inputs"][0]["value"] == 2
+    assert updated["fingerprint"] != checked["fingerprint"]
+    assert api.call(token, "strategy_get", query)["source"] == stored["source"]
+    print("PASS source, parameters, unsaved backtest, isolated job recall, save and revision guard")
+    # A separate market picker edit must not flatten stake into a constant.
+    changed = dict(
+        key,
+        revision=1,
+        target_id=key["strategy_id"],
+        replace=True,
+        changes={"/data_sources": {"price": {"mode": "custom", "exchanges": ["binance"]}}},
+    )
+    assert api.call(token, "strategy_save", changed)["revision"] == 2
+    with_market = api.call(token, "strategy_get", dict(query, revision=2))
+    assert "stake = 6 range" in with_market["source"] and "binance" in with_market["source"]
+    resized = api.call(token, "strategy_check", dict(key, revision=2, parameters={"stake": 3}))
+    assert resized["compiled"]["inputs"][0]["value"] == 3
+    assert api.call(token, "strategy_get", dict(query, revision=1))["source"] == stored["source"]
+    print("PASS parameter overrides and version recall after changing market source")
+
+
 def check(binary, web):
     with tempfile.TemporaryDirectory(prefix="qx-remote-") as tmp:
         data = Path(tmp) / "main"
@@ -431,6 +508,7 @@ def check(binary, web):
             bob = api.login("Bob")
             credentials(api, alice, data)
             client, owner = isolation(api, alice, bob)
+            source_strategies(api, owner)
             profile = api.call(owner, "get_profile")
         # Even an identical data directory must not accept another issuer's
         # credentials when its public deployment address changes.

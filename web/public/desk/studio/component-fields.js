@@ -108,16 +108,18 @@ const ComponentFields=(()=>{
       });
       head.append(node("strong",null,heading+" · "+rules.length),add);
       group.append(head,note("按顺序判断，同一行的赋值同时生效。可用 "+inputs.join("、")+"。"));
+      if(numeric)group.append(note("分仓动作可填数值或公式。公式里的回踩用小数表示，例如 0.01 为 1%。张数须为整数，按本金等比时填基准手数。order.* 是制定首仓计划时的数据。"));
       for(const [index,row] of rules.entries()){
+        const values=()=>({...row.set,...(numeric?row.compute:null)});
         const key=id+"-rule-"+index,box=node("details","cmp-rule");
         box.open=expanded.has(key);
         box.ontoggle=()=>{if(box.isConnected){if(box.open)expanded.add(key);else expanded.delete(key);}};
         const summary=node("summary"),title=node("strong"),brief=node("small");
         const caption=()=>{
           title.textContent=String(index+1).padStart(2,"0")+"　"+(numeric?row.tag:row.name);
-          brief.textContent=Object.entries(row.set).map(([k,val])=>{
+          brief.textContent=Object.entries(values()).map(([k,val])=>{
             if(!numeric)return actions[k]||k;
-            if(k==="pullback")return "回踩 "+Number((val*100).toPrecision(9))+"%";
+            if(k==="pullback"&&typeof val==="number")return "回踩 "+Number((val*100).toPrecision(9))+"%";
             return (actions[k]||k)+" "+val;
           }).join(" · ")||"记录条件";
         };
@@ -132,19 +134,33 @@ const ComponentFields=(()=>{
         const expr=node("textarea");expr.value=row.when;expr.rows=2;expr.required=true;expr.spellcheck=false;
         expr.oninput=()=>{row.when=expr.value;};
         box.append(summary,top,label("满足条件",expr));
-        const extra=outputs.filter(k=>!Object.hasOwn(row.set,k));
-        for(const k of Object.keys(row.set)){
+        const fields=values();
+        const extra=outputs.filter(k=>!Object.hasOwn(fields,k));
+        for(const k of Object.keys(fields)){
+          const formula=numeric&&Object.hasOwn(row.compute||{},k);
+          const dest=formula?row.compute:row.set;
+          const remove=()=>{delete dest[k];if(formula&&!Object.keys(dest).length)delete row.compute;};
           const action=node("div","cmp-write");
           const select=ruleSelect("输出字段",[k,...extra].map(v=>[v,actions[v]?actions[v]+" · "+v:v]),k,value=>{
             if(k===value)return;
-            row.set[value]=row.set[k];delete row.set[k];refresh();
+            dest[value]=dest[k];remove();refresh();
           });
-          const percent=numeric&&k==="pullback";
-          action.append(select,input(row.set,k,percent?"回踩 · %":numeric?"数值":"赋值公式",{text:!numeric,scale:percent?100:1,after:caption}),
-            button("移除",()=>{delete row.set[k];refresh();},"cmp-delete"));
+          const percent=numeric&&!formula&&k==="pullback";
+          const field=input(dest,k,percent?"回踩 · %":!numeric||formula?"赋值公式":"数值",{text:!numeric||formula,scale:percent?100:1,after:caption});
+          const rowTools=node("div","cmp-write-tools");
+          if(numeric)rowTools.append(button(formula?"改用数值":"改用公式",()=>{
+            if(formula){
+              const n=Number(dest[k]);
+              if(!Number.isFinite(n)&&!confirm("切换到数值后需要重新填写此项，继续吗？"))return;
+              (row.set??={})[k]=Number.isFinite(n)?n:null;
+            }else (row.compute??={})[k]=String(dest[k]??"");
+            remove();refresh();
+          }));
+          rowTools.append(button("移除",()=>{remove();refresh();},"cmp-delete"));
+          action.append(select,field,rowTools);
           box.append(action);
         }
-        if(extra.length)box.append(button("＋ 添加输出",()=>{row.set[extra[0]]=numeric?1:"0";refresh();}));
+        if(extra.length)box.append(button("＋ 添加输出",()=>{(row.set??={})[extra[0]]=numeric?1:"0";refresh();}));
         group.append(box);
       }
       return group;

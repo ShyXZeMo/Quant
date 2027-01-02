@@ -3,6 +3,7 @@
 // Optional market binding for the same factor conditions and rule programs.
 // The repository contains generic starter values, never a user's strategy.
 const ComponentExecution=(()=>{
+  const previousCaps=new WeakMap();
   const integer={integer:true,min:0},positive={min:0},percent={scale:100,min:0,max:100};
   function create(source,base){
     const leverage=base.leverage||1;
@@ -26,7 +27,7 @@ const ComponentExecution=(()=>{
     const {size,allocation,stop,take,exit,performance,data}=slots;
     const costFields=cfg=>fields(cfg,[["capital","初始资金 · USDT",positive],["fee_bps","单边费率 · bp",positive],
       ["spread_bps","完整点差 · bp",positive],["slippage_bps","单边滑点 · bp",positive],["maintenance_bps","维持保证金 · bp",positive]]);
-    const featureNames=["side","loss_age_secs","atr",...available];
+    const featureNames=["side","loss_age_secs","atr",...available,"order.principal","order.equity","order.quote","order.mark","order.lot_size","order.leverage","order.factor"];
     const addKeys=["add_lots","add_multiple","add_scale","deep_lots","add_bps","deep_bps"];
     const bookNames="now age side entry mid quote gain stop risk goal origin atr bias momentum change location activity adx growth dmi channel fee slip carry last_signal trimmed tick period".split(" ");
     const outputs=["target","close","reduce","alarm","guard","scale",...(r.memory||[])];
@@ -47,8 +48,37 @@ const ComponentExecution=(()=>{
       toggle(p.costs,"allow_open_fallback","模拟成交不足时允许首价估算"),
       note("逐笔或 K 线撮合在回测和模拟时选择。交易所账户按实际回执结算。")
     ]));
-    size.append(panel("limits","开仓与风险预算","名义上限 "+context.cap+" USDT · 单笔风险 "+a.risk_pct+"%",()=>[
-      grid(input(context,"cap","名义上限 · USDT",positive),input(a,"pilot","首仓占比 · %",positive)),
+    const principal=a.principal;
+    function capMode(mode){
+      if(mode==="none"){
+        if(context.cap>0)previousCaps.set(context,context.cap);
+        context.cap=0;
+      }else if(!context.cap)context.cap=previousCaps.get(context)??null;
+    }
+    size.append(panel("principal","按本金等比例开仓",principal?QuantPrincipal.label(p):"按分配本金缩放整批手数，可独立设置预算、保护净额和名义上限",()=>{
+      const preview=note("");
+      function update(){
+        const q=QuantPrincipal.quote(p,sim.capital);
+        preview.textContent=q.error||"以 "+sim.capital+" USDT 回测 · "+q.summary;
+        preview.classList.toggle("cmp-warn",!!q.error);
+      }
+      update();
+      return [
+        grid(input(principal,"base_usdt","基准本金 · USDT",{min:1e-8,max:1e12,after:update}),
+          ui.choice(principal,"rounding","手数取整",[["exact","精确等比（本金为整数倍）"],["down","按实际手数向下取整"]],update),
+          ui.choice(principal,"notional","名义上限方式",[["fixed","保留固定金额"],["scaled","随分配本金等比"],["none","不设策略名义上限"]],mode=>{
+            capMode(mode);ui.refresh("principal");
+          })),
+        grid(toggle(principal,"scale_budget","风险金额上限同比变化",update),toggle(principal,"scale_targets","保护净额同比变化",update)),
+        preview,note("首仓、追加和减仓按基准策略的手数换算。分配本金在每次启动时确定，持仓期间不跟随钱包余额变动。"),
+        principal.notional==="none"&&note("当前不设固定名义上限。下单仍受风险预算、可用保证金和交易所限制。",true)
+      ];
+    },!!principal,on=>{
+      if(on)a.principal=QuantPrincipal.defaults(p);
+      else{delete a.principal;capMode("fixed");}
+    }));
+    size.append(panel("limits","开仓与风险预算",QuantPrincipal.label(p)+" · 单笔风险 "+a.risk_pct+"%",()=>[
+      grid(principal?.notional!=="none"&&input(context,"cap",principal?.notional==="scaled"?"基准名义上限 · USDT":"名义上限 · USDT",{min:1e-8}),input(a,"pilot","首仓占比 · %",positive)),
       fields(a,[["pilot_risk_share","首仓风险占比 · %",percent],["risk_pct","单笔风险 · %",{min:0,max:100}],["budget","风险金额上限 · USDT",positive]]),
       ruleBlock("plan","首仓条件",p.entry_rules,featureNames,["plan_share","pilot_lots","pullback","pilot_bps",...addKeys],true)
     ]));

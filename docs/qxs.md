@@ -1,6 +1,6 @@
 # QXS 1 量化策略语言
 
-QuantXZeMo 0.4.0 的工作台、命令行和回测器共用 Rust 编译器。脚本写在 UTF-8 的 `.qxs` 文件里。编译会检查输入参数、依赖关系、读取时点、持仓变量的适用阶段和资金规则，生成工作台可编辑的因子快照。用户代码没有文件、网络、主机命令或直接操作交易账户的接口。
+QuantXZeMo 的工作台、命令行和回测器共用 Rust 编译器。脚本写在 UTF-8 的 `.qxs` 文件里。编译会检查输入参数、依赖关系、读取时点、持仓变量的适用阶段和资金规则，生成工作台可编辑的因子快照。用户代码没有文件、网络、主机命令或直接操作交易账户的接口。
 
 ## 在工作台试跑
 
@@ -9,7 +9,7 @@ QuantXZeMo 0.4.0 的工作台、命令行和回测器共用 Rust 编译器。脚
 3. 「应用到草稿」仅修改当前同 ID 草稿。需要保留原策略时选「导入为副本」。源码和策略 JSON 都可单独下载。「导入策略」也接受这两种文件，冲突 ID 按副本处理。
 4. 选择匹配的行情再回测。在普通回测中选择 Binance 时，符合条件的 BTC 或 ETH 收盘策略自动使用[历史日档](workbench.md#币安历史日档)。包含合约和行情的完整任务可用 `quantxzemo backtest --offline --spec example.job.json --output result` 运行。只编译、保存或导入均不会启动模拟或实盘任务。
 
-保存时冻结所有已用公式及依赖。修改因子库只影响以后编译的 `use`。脚本原文随可编辑快照保存在 `rules.qxs`，运行时使用已校验的规则。如果可视化改动或因子库更新使原文失效，重新导出时会从当前快照重建等价源码，必要时把因子展开成本地定义。此时原注释、函数或参数范围可能丢失。导出器会重新编译并核对执行计划与成本，发现差异就停止导出。
+保存时冻结所有已用公式及依赖。修改因子库只影响以后编译的 `use`。脚本原文随可编辑快照保存在 `rules.qxs`，运行时使用已校验的规则。仅更改行情来源、保证金模式或表现风控时，导出器会尝试只更新相应的 `module` 声明，重新编译并逐字段核对快照，保留函数、输入参数与其他注释。若修改涉及被 `bind` 绑定的模块，或其他可视化改动或因子库更新使原文失效，重新导出时会从当前快照重建等价源码，必要时把因子展开成本地定义。此时原注释、函数或参数范围可能丢失。导出器会重新编译并核对执行计划与成本，发现差异就停止导出。
 
 ## 一份可编译的策略
 
@@ -136,9 +136,84 @@ short 1 = rsi14 < 45
 - `set timing = close` 在收盘时决策，`intrabar` 使用盘中样本。`set first = true` 每主周期限制首次触发。`confirm_samples` 控制连续确认，`hedge max_adds leverage warmup clean_warmup percentage_budget` 分别设置双向、追加、杠杆、预热及预算。
 - `set risk.` 后可接 `max_notional_usdt long_share_pct take_roe_pct breakeven_pct trailing_points_pct max_holding_secs daily_loss_pct loss_limit cooldown_secs exit_on_opposite trailing`。
 - `set replay.` 后可接 `capital_usdt fee_per_side_pct slippage_per_side_pct spread_full_pct maintenance_pct normalized start_month end_month`。费率 `0.04` 表示 0.04%。工作台发起回测时可单独覆盖初始资金等请求参数，精确核对应使用冻结任务。
-- `module 名称 = JSON` 用于 `allocation execution sizing scores events reductions components execution_modules performance_risk margin_mode bitget_margin_mode`。值沿用已有组件的 JSON 结构并通过执行计划校验。不要同时定义 `reduce` 和 `module reductions`。参照 [ETH 联动示例](../config/strategies/ETH-A1.qxs) 与 [多周期示例](../config/strategies/D2-1.qxs)。
+- `module 名称 = JSON` 用于 `allocation execution sizing scores events reductions components projection execution_modules data_sources aggregate_exchanges backfill_exchanges performance_risk margin_mode bitget_margin_mode`。值沿用已有组件的 JSON 结构并通过执行计划校验。不要同时定义 `reduce` 和 `module reductions`。参照 [ETH 联动示例](../config/strategies/ETH-A1.qxs) 与 [多周期示例](../config/strategies/D2-1.qxs)。
 
 源码上限 256 KiB、4,096 行、1,024 条语句，最多 64 个输入、64 个函数、128 个输出、2,048 个共享计算节点。单条表达式和展开结果最多 512 个 ASCII 字符、96 个节点。指标累计窗口预热上限 4,096 根，窗口总容量上限 262,144 项。额外周期、状态和用户显式预热会增加执行所需时间。长期状态续算应保存检查点。
+
+## 用代码决定仓位
+
+普通策略可以直接把一条仓位语句写进源码。下面四种写法互斥，也不能与 `size` 或 `module sizing` 同时声明。
+
+| 语句 | 返回单位 | 示例 |
+| --- | --- | --- |
+| `size_principal` | 启动分配本金的保证金百分数 | `size_principal = IF(side > 0, 5, 2.5)` |
+| `size_equity` | 下单时权益的保证金百分数 | `size_equity = 2` |
+| `size_lots` | 合约张数 | `size_lots = FLOOR(principal / 10)` |
+| `size_notional` | 名义金额，USDT | `size_notional = MIN(principal * 2, 500)` |
+
+仓位公式可读取 `principal`、`equity`、`leverage`、`lot_size`、`side`、`entry`、`adds`、`capacity`。其中 `lot_size` 是每张对应的标的数量。百分数 5 表示 5%。分配本金 1,000 USDT、2 倍杠杆和 5% 对应的目标保证金是 50 USDT，目标名义金额为 100 USDT。计算要考虑下单价格、合约面值和剩余容量，向下取到整张。余额不足一张时跳过。百分数的正值上限为 100。已有的 `size` 仍按下单容量的百分数计算。
+
+在带有 `projection` 的精细分仓里，`size` 可被参考模型使用。实际分仓由 `projection.allocation`、风控和阶段动作控制。不要再叠加上表的普通仓位语句。
+
+### 为精细分仓绑定输入
+
+从已有精细分仓策略导出源码后，可在 `projection.allocation` 对象内添加以下字段，保留其他必填字段。选择 `none` 时还需将 `projection.context.cap` 设为 0。
+
+```json
+"principal": {
+  "base_usdt": 10,
+  "rounding": "exact",
+  "notional": "none",
+  "scale_budget": true,
+  "scale_targets": true
+}
+```
+
+把初始分配本金除以基准本金得到倍数 K。每轮先算基准手数，再换算首仓、追加和减仓。K 在当前运行期间保持不变。浮盈、浮亏或钱包划转不重置 K。权益风险比例仍按当时权益计算。风险预算上限和净收益保护金额分别通过两个开关选择是否乘 K。首仓风险份额使用 0 至 1 的比例，单笔权益风险比例使用百分数。实际分配还可能被命中的规则、剩余保证金和交易所限制压低。
+
+- `exact` 要求 K 为正整数。`down` 可以用非整数倍数，按实际整张向下取整，低于最小张数的仓位不会强行开仓。
+- `fixed` 使用原名义上限，`scaled` 使用原上限乘 K，`none` 取消策略固定上限。没有声明 `principal` 的旧策略沿用原有逻辑。
+- `bind` 只能更新已经声明的数值或布尔字段，可用从 0 开始的数组下标。字符串、对象和数组请直接编辑相应的 `module`。不能重复定义同一字段。下面的例子要替换现有同名语句。把 `bind` 放在被绑定的模块之后。
+
+```qxs
+input float capitalUSDT = 10 range 0.01 1000000
+input float riskPct = 25 range 0.01 100
+input bool scaleBudget = true
+set replay.capital_usdt = capitalUSDT
+# 此处保留原有 projection.costs 和 projection.allocation 定义
+bind projection.costs.simulation.capital = capitalUSDT
+bind projection.allocation.risk_pct = riskPct
+bind projection.allocation.principal.scale_budget = scaleBudget
+```
+
+### 编写信号与执行阶段
+
+编辑器中的阶段按钮可以跳到第一条对应语句。下表给出每组规则所属的配置路径。在同一阶段按书写顺序执行，不能再用 `module` 重复定义同一组规则。每个阶段只有执行路径实际启用时才生效。修改训练与特征定义后应重新检查数据及模型兼容性。
+
+| 阶段 | 配置路径 | 主要用途 |
+| --- | --- | --- |
+| `on screen` | `components.screen.rules` | 方向、回踩深度与等待 |
+| `on train` | `projection.training_rules` | 训练样本信号 |
+| `on target` | `projection.reference.target` | 调整参考目标 |
+| `on quote` | `projection.reference.quote` | 逐笔保护与退出 |
+| `on candle` | `projection.reference.candle` | K 线收盘判断 |
+| `on sizing` | `components.sizing` | 分配与目标调整 |
+| `on entry` | `projection.entry_rules` | 首仓上限、分配与追加计划 |
+| `on pullback` | `projection.pullback_rules` | 回踩时调整追加 |
+| `on protect` | `components.protection` | 持仓保护与减仓 |
+
+下面是可以替换进已有分仓策略的片段。首仓与追加支持 `=` 写入数值或参数，用 `:=` 明确表示运行时公式。也可以只写 `=> tag` 供后续规则检查。其他阶段用 `=` 写入公式。一个阶段内同一条规则不能重复写一个字段。后续匹配的分仓规则可以覆盖先前同名字段。
+
+```qxs
+on entry "small_long" when side > 0 => plan_share = 0.5, pilot_lots := MAX(1, FLOOR(order.principal / order.factor / 5))
+on pullback "halt_add" when AND(small_long, adverse_bps > 80) => add_scale = 0
+```
+
+首仓和追加可读 `side`、`loss_age_secs`、`atr`、策略特征与已经判断过的规则标签。另有首仓计划确定时的 `order.principal`、`order.equity`、`order.leverage`、`order.lot_size`、`order.quote`、`order.mark`、`order.factor`。只有追加阶段能用 `adverse_bps`。不启用等比时 `order.factor` 为 1。开启等比时，手数限制写基准张数，避免重复乘 K。
+
+首仓可写 `plan_share`、`pilot_lots`、`pullback`、`pilot_bps` 和追加字段。追加可写 `add_lots`、`add_multiple`、`add_scale`、`deep_lots`、`add_bps`、`deep_bps`。张数上限须为整数，`pilot_lots` 至少为 1，追加张数可为 0。回踩距离是小数比例，如 0.008 表示 0.8%。`_bps` 是基点。深层字段需要先启用深层回踩。变量越界、重复赋值、无法求值或计算结果违反字段限制时会报错。
+
+用 `archive` 声明的历史归档策略只能调整既有信号之后的执行规则。分仓路径对应 `execution_modules`，只支持 `on entry` 与 `on pullback`。不允许改写历史输入或由此直接启动实时交易。旧只读模板可先在工作台转换为支持的可编辑策略。通过 MCP 读取和验证源码的参数见 [MCP 使用说明](mcp-setup.md#通过-mcp-编写策略)。
 
 ## 命令行
 
@@ -151,6 +226,13 @@ short 1 = rsi14 < 45
 .\QuantXZeMo.exe source --file edited.json --output reopened.qxs
 .\QuantXZeMo.exe compile --file current.qxs --native --output native.json
 .\QuantXZeMo.exe compile --file current.qxs --factors config/factors.json --output custom.json
+```
+
+精细分仓可直接用 `.qxs` 读取本地逐笔归档。示例假定已备好匹配的市场和模型目录，脚本中已声明 `capitalUSDT`。可选的 `--from`、`--until` 使用 UTC 秒，区间左闭右开。
+
+```powershell
+.\QuantXZeMo.exe backtest --offline --input .\market --spec .\strategy.qxs --param capitalUSDT=1000 --output .\report-1000
+.\QuantXZeMo.exe verify --report .\report-1000
 ```
 
 `compile` 默认输出 `gatequant.profile.v1` 工作台文件。`--native` 只输出引擎策略与模拟配置。`--market` 从现有完整任务取出行情与合约配置，重新绑定脚本的策略和成本，再校验完整任务。这个过程会清除旧任务的凯利基准，不会生成缺失的行情。

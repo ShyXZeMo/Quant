@@ -98,7 +98,7 @@ pub(super) async fn results(ctx: &Context<'_>, q: Results) -> Result<Value> {
                 "fees":s.fees,"funding":s.funding,"unrealized":s.unrealized,"open_at_end":result["open_at_end"],
                 "liquidations":s.maintenance_calls,"tape_sha256":s.tape_sha256,"strategy_sha256":s.strategy_sha256})
         });
-        items.push(json!({"job_id":row.id,"summary_only":row.summary_only,"strategy_id":run.profile["id"],"revision":run.revision,
+        items.push(json!({"job_id":row.id,"summary_only":row.summary_only,"strategy_id":run.profile["id"],"revision":run.revision,"fingerprint":report::strategy_fingerprint(&run.profile),
             "source":run.source,"exchange":run.exchange,"symbol":run.symbol,"start":run.start,
             "end":run.end,"sample_seconds":run.sample_seconds,"signal_source":run.signal_source,"backfill_exchanges":run.profile.get("backfill_exchanges"),"data_sources":run.data_sources,"resolved_sources":run.source_summary(),"aggregate_exchanges":run.aggregate_exchanges,"runtime":run.runtime,
             "market_sources":run.market_sources.as_ref().map(|m|m.label()),
@@ -165,7 +165,7 @@ pub(super) async fn detail(ctx: &Context<'_>, q: Detail) -> Result<Value> {
     let run = research::run(ctx, &q.job_id).await?;
     if matches!(q.section, Section::Profile) {
         return Ok(
-            json!({"profile":run.profile,"revision":run.revision,"settings":run.research_settings,
+            json!({"profile":run.profile,"revision":run.revision,"fingerprint":report::strategy_fingerprint(&run.profile),"settings":run.research_settings,
             "sample_seconds":run.sample_seconds,"signal_source":run.signal_source,"backfill_exchanges":run.profile.get("backfill_exchanges"),"data_sources":run.data_sources,"resolved_sources":run.source_summary(),"aggregate_exchanges":run.aggregate_exchanges,
             "market_sources":run.market_sources.as_ref().map(|m|m.label()),
             "runtime":run.runtime,"trade_archive":run.trade_archive(),"playback":run.playback,

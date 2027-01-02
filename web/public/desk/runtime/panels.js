@@ -4,7 +4,7 @@ const QuantTerminal = (()=>{
   const E=QuantEvidence;
   const {facts,num,clock,dir}=E;
   const preparation={warming:"准备行情",aligning:"对齐行情",checking:"核对设置",adjusting:"修改设置",verifying:"复核设置",verified:"复核通过"};
-  const runLabel=t=>({reconcile:"待对账",starting:preparation[t?.feed_state]||(t?.direct||t?.remote?"启动中":"回放中"),running:t?.feed_state==="recovering"?"行情恢复中":t?.remote?"运行中":t?.follow?"跟随中":"回放中",finished:"已核对",stopped:"已暂停",failed:"运行异常"})[t?.state]||"待启动";
+  const runLabel=t=>({reconcile:"需核查委托",starting:preparation[t?.feed_state]||(t?.direct||t?.remote?"启动中":"回放中"),running:t?.feed_state==="recovering"?"行情恢复中":t?.remote?"运行中":t?.follow?"跟随中":"回放中",finished:"已核对",stopped:"已暂停",failed:"运行异常"})[displayState(t)]||"待启动";
   const environment=m=>QuantAccounts.modes[m.account?.environment]||(m.task?.remote?"交易所账户":"本地模拟");
   const getSignals=m=>{
     const signals=new Map();
@@ -31,6 +31,7 @@ const QuantTerminal = (()=>{
   const latest=m=>getSignals(m)[0];
   let callbacks,strategyKey="",railKey="",menuKey="",settingsKey="",renderKey="",feedback="";
   function reset(){
+    QuantLedgerHistory.reset();
     railKey=menuKey=settingsKey=renderKey=feedback="";
     $("qx-run-follow").value="fixed";
     txt("terminal-feedback","");
@@ -59,7 +60,15 @@ const QuantTerminal = (()=>{
     $("qx-run-follow").onchange=()=>QuantRun.render();
     const action=()=>{
       toggle(false);feedback="";
+      if(QuantRun.view().task?.state==="reconcile"){
+        jumpRunStep("monitor");
+        $("terminal-review").scrollIntoView({block:"nearest"});return;
+      }
       cb.control($("qx-run-follow").value==="follow");
+    };
+    $("terminal-review-confirm").onclick=()=>{
+      const current=QuantRun.view().task;
+      if(current?.state==="reconcile"&&$("terminal-review").dataset.task===current.id+"/"+current.generation)cb.control();
     };
     $("terminal-task-control").onclick=$("qx-run-confirm").onclick=action;
     $("account-heading-button").onclick=()=>{
@@ -79,7 +88,7 @@ const QuantTerminal = (()=>{
     document.addEventListener("keydown",e=>{if(e.key==="Escape")dismiss(e);});
   }
   function rail(m){
-    const stamp=JSON.stringify([m.id,m.busy,m.runnerOnline,m.task?.id,m.accounts,QuantAccounts.current(),m.profile?.id,m.directRuns.map(r=>r.id),m.reports,m.tasks.map(t=>[t.id,t.generation,t.state,t.feed_state,t.error]),state.profiles?.revision]);
+    const stamp=JSON.stringify([m.id,m.busy,m.runnerOnline,m.task?.id,m.accounts,QuantAccounts.current(),m.profile?.id,m.directRuns.map(r=>r.id),m.reports,m.tasks.map(t=>[t.id,t.generation,t.state,t.feed_state,t.error,t.unresolved_order]),state.profiles?.revision]);
     if(stamp===railKey)return;
     railKey=stamp;
     QuantAccounts.rail(m,callbacks,runLabel);
@@ -138,13 +147,24 @@ const QuantTerminal = (()=>{
     if(!canFollow||m.active||t?.follow)follow.value=t?.follow||!m.id?"follow":"fixed";
     follow.options[1].textContent=m.job?.direct||!m.id?"从启动时刻跟随行情":"回放后跟随行情";
     follow.disabled=t?.follow||m.active||!r||m.busy||!canFollow;
-    const label=t?.state==="reconcile"?"核对并结束":m.active?t?.remote?"停止交易所任务":"停止模拟任务":m.job?.direct?"继续运行":t?.remote||t&&!m.account||!t&&r&&m.accounts.length?"选择执行账户":!m.id?"启动策略":!r?"读取回测中":follow.value==="follow"?"回放后跟随行情":t?.state==="finished"?"复核模拟账本":"启动模拟回放";
+    const review=t?.state==="reconcile";
+    const label=review?(userPaused(t)?"查看暂停状态":"查看委托异常"):m.active?t?.remote?"停止交易所任务":"停止模拟任务":m.job?.direct?"继续运行":t?.remote||t&&!m.account||!t&&r&&m.accounts.length?"选择执行账户":!m.id?"启动策略":!r?"读取回测中":follow.value==="follow"?"回放后跟随行情":t?.state==="finished"?"复核模拟账本":"启动模拟回放";
     const main=$("terminal-task-control");
     main.disabled=m.busy||!p||m.runnerOnline===null||state.readOnly||!!m.id&&!r||(m.disabled||m.runnerOnline===false)&&!m.active&&t?.state!=="reconcile";
     main.setAttribute("aria-label",label);main.title=label;
     main.classList.toggle("launch-cta",!t||t.state==="stopped"||t.state==="failed");
     main.textContent=main.classList.contains("launch-cta")?(t?.state==="stopped"?"继续运行":!m.id?"启动策略":m.job?.direct?"重新运行":"使用回测"):"";main.classList.toggle("danger",m.active);
     $("qx-run-confirm").disabled=main.disabled;txt("qx-run-confirm",label);
+    $("terminal-review").hidden=!review;
+    $("terminal-review").dataset.task=review?t.id+"/"+t.generation:"";
+    $("terminal-review-confirm").disabled=main.disabled;
+    if(review){
+      main.classList.add("launch-cta");main.textContent=label;
+      const outstanding=t.unresolved_order||m.activity?.view?.pending;
+      const held=m.activity?.view?.long_lots||m.activity?.view?.short_lots||m.activity?.legs?.some(l=>l.position?.lots);
+      txt("terminal-pause-note",(outstanding?"有委托回执需要核查。":held?"任务账本仍有仓位。":"")+
+        "已停止发送新委托。暂停不会平仓或撤销保护单。核验交易所仓位和委托后才能释放任务占用。");
+    }
     $("qx-run-report").disabled=m.busy||!m.reports.length;
     const opts=JSON.stringify([m.id,m.reports]);
     if(opts!==menuKey){
@@ -152,7 +172,7 @@ const QuantTerminal = (()=>{
       const select=$("qx-run-report");
       select.replaceChildren();
       if(!m.id||m.job?.direct)select.add(new Option(m.job?.direct?"直接启动的任务":"直接运行当前策略",""));
-      for(const row of m.reports)select.add(new Option((row.matches_current?"":"历史快照 · ")+row.name+" · "+QuantDesk.platform(row.exchange)+" · "+E.source(row.source)+" · "+shortDate(row.end+"Z")+" · "+row.sample_seconds+"s",row.id));
+      for(const row of m.reports)select.add(new Option((row.matches_current?"":"历史快照 · ")+row.name+(row.strategy_fingerprint?" · #"+row.strategy_fingerprint.slice(0,10):"")+" · "+QuantDesk.platform(row.exchange)+" · "+E.source(row.source)+" · "+shortDate(row.end+"Z")+" · "+row.sample_seconds+"s",row.id));
       select.value=m.job?.direct?"":m.id||"";
     }
     $("qx-run-original").hidden=!m.id||!!m.job?.direct;
@@ -174,10 +194,10 @@ const QuantTerminal = (()=>{
       if(!r)box.append(note("选择账户和资金预算即可启动，也可以在上方选择已有回测。"));
       else{
         const info=t?.remote?"仅从启动时刻跟随新行情。停止不会自动平仓或撤销保护单。":t?"停止后保留仓位和账本，继续时不会重复撮合。":"每个账户按自己的平台和参数核对回测依据。";
-        box.append(note("策略快照 "+(r.fingerprint||m.id).slice(0,12)+" · "+(t?environment(m)+" · ":"")+info));
+        box.append(note("策略快照 #"+(m.job.strategy_fingerprint||r.fingerprint||m.id).slice(0,10)+(m.job.revision==null?"":" · 库 v"+m.job.revision)+" · "+(t?environment(m)+" · ":"")+info));
       }
     }
-    const warning=t?.error||(m.disabled?"此工作区已禁用执行。":m.runnerOnline===false?"执行端离线，账本显示最后一次同步。":mismatch?"当前图表与任务行情不同，请在参数中切换行情。":"");
+    const warning=(t?.state!=="stopped"&&t?.error)||(t?.unresolved_order?"有委托回执尚未确认，请到监控与迭代核查。":m.disabled?"此工作区已禁用执行。":m.runnerOnline===false?"执行端离线，账本显示最后一次同步。":mismatch?"当前图表与任务行情不同，请在参数中切换行情。":"");
     txt("terminal-feedback",warning||feedback);
     recoveryLog(t);
     const advice=t?.diagnostic;
@@ -495,6 +515,7 @@ const QuantTerminal = (()=>{
       positions(m),t?.error?note(t.error):note(t?.remote?environment(m)+" · 任务账本按已确认回执计算。账户快照见交易总览。":t?.state==="finished"?"模拟现金、成交次数和多空手数与原始回测一致。":t?"本地模拟任务不向交易所发单。":"请选择执行账户并核对回测。"));
   }
   function ledger(m){
+    m=QuantLedgerHistory.model(m);
     const r=m.job?.result,rows=steps(m),real=!!m.activity;
     const fills=m.activity?rows.flatMap(s=>s.fills).map(f=>({...f,ts:f.at,qty:f.units,pnl:f.trade_net??f.realized,closed:f.trade_net!=null})):m.task?[]:r?.order_fills||[];
     const filter=f=>(!m.side||f.side===m.side)&&(!m.filterSymbol||m.filterSymbol===m.symbol);

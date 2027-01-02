@@ -7,6 +7,7 @@ function initQxsEditor(copyProfile) {
   const lines=$("script-numbers"),summary=$("script-summary"),params=$("script-params");
   const apply=$("script-apply"),copy=$("script-copy"),compile=$("script-compile");
   const search=$("script-search"),outputs=$("script-outputs"),json=$("script-json");
+  const mcp=$("script-mcp"),jumps=$("script-jumps");
   const example=[
     "qxs 1",'strategy CROSS-DEMO "快慢均线交叉"',"symbol ETH_USDT","period 15m","",
     "input int fast = 12 range 2 60","input int slow = 26 range 3 200",
@@ -27,8 +28,8 @@ function initQxsEditor(copyProfile) {
   }
   const paint=$("script-paint");
   const keywords=new Set(("qxs strategy symbol period input int float bool range require const as fn use let state plot group all any count score "+
-    "set module market long short exit_long exit_short size stop_long stop_short take_long take_short activation giveback wick tighten reduce").split(" "));
-  const fields=new Set("OPEN HIGH LOW CLOSE VOLUME O H L C V VOL TR TIME BAR_INDEX OI OPEN_INTEREST MARK_PRICE FUNDING_BPS SELF TRUE FALSE".split(" "));
+    "set module bind on when archive entry screen sizing pullback train protect target quote candle market long short exit_long exit_short size size_principal size_equity size_notional size_lots stop_long stop_short take_long take_short activation giveback wick tighten reduce").split(" "));
+  const fields=new Set("OPEN HIGH LOW CLOSE VOLUME O H L C V VOL TR TIME BAR_INDEX OI OPEN_INTEREST MARK_PRICE FUNDING_BPS SELF TRUE FALSE PRINCIPAL EQUITY LEVERAGE LOT_SIZE CAPACITY".split(" "));
   function syncPaint(){
     lines.scrollTop=code.scrollTop;
     if(paint.hidden)return;
@@ -72,11 +73,26 @@ function initQxsEditor(copyProfile) {
   function gutters(){
     const count=code.value.split("\n").length;
     lines.textContent=Array.from({length:Math.min(count,4096)},(_,i)=>i+1).join("\n");
+    const groups=new Map();
+    const labels={screen:"信号筛选",train:"训练规则",target:"参照目标",quote:"逐笔判断",candle:"收盘判断",entry:"首仓",sizing:"分配",pullback:"追加",protect:"持仓保护"};
+    for(const [index,row] of code.value.split("\n",4096).entries()){
+      const [k,sub]=row.trim().split(/\s+/,2);
+      const label=k==="on"&&Object.hasOwn(labels,sub)?labels[sub]:k==="input"?"参数":k==="bind"?"绑定":
+        /^(plot|let|use|state)$/.test(k)?"因子":/^(long|short|market)$/.test(k)?"入场":
+        /^(exit_long|exit_short|reduce|tighten)$/.test(k)?"退出":k.startsWith("size")?"仓位":
+        k==="module"&&/^(projection|execution_modules)\.allocation$/.test(sub)?"分仓预算":null;
+      if(label&&!groups.has(label))groups.set(label,index+1);
+    }
+    jumps.replaceChildren();jumps.hidden=!groups.size;
+    for(const [name,n] of groups){
+      const b=el("button",name);b.type="button";b.title="定位第 "+n+" 行";
+      b.onclick=()=>focusLine(n);jumps.append(b);
+    }
     highlight();syncPaint();location();
   }
   function reset(text,keepParams=false){
     turn++;request?.abort();request=null;result=null;
-    json.disabled=apply.disabled=copy.disabled=true;compile.disabled=!code.value.trim();
+    mcp.disabled=json.disabled=apply.disabled=copy.disabled=true;compile.disabled=!code.value.trim();
     summary.replaceChildren();
     if(!keepParams){params.replaceChildren();$("script-inputs").hidden=true;}
     status(text);gutters();
@@ -144,18 +160,25 @@ function initQxsEditor(copyProfile) {
   }
   function show(reply){
     result=reply;
-    const {inspection:i,profile:p}=reply,r=p.rules;
+    const {inspection:i,profile:p}=reply,r=p.rules,policy=QuantPrincipal.policy(p),archive=!!p.execution_modules?.calibrated;
+    const precise=p.projection||archive,method=PositionSizing.config(p);
+    const phases=code.value.match(/^\s*on\s+/gm)?.length||0;
     const uses=i.open_interest_delays?.length;
     const reason=uses?" · 持仓量跟随所选公开行情，可聚合多所":"";
     const same=p.id===baseId;
     status("编译通过"+reason+(same?"":"。ID 已变更，请导入为副本。"),"success");
     summary.replaceChildren();
-    for(const [key,value] of [["策略",p.id],["合约",r.contract],["主周期",r.minutes+" 分钟"],
+    for(const [key,value] of [["策略",p.id],["合约",r?.contract||policy.context.contract],
+      ["执行方式",archive?"固定归档 · 仅回测":p.projection?"精细分仓":p.execution_modules?"联动分仓":"基础执行"],
+      ...(r?[["主周期",r.minutes+" 分钟"]]:[]),
+      ...(precise?[["撮合采样",policy.context.interval+" 秒"],["预算",QuantPrincipal.label(policy)]]:method?[["仓位",PositionSizing.describe(method)]]:[]),
+      ...(phases?[["阶段规则",phases+" 条"]]:[]),
       ["因子 / 节点",i.indicators+" / "+i.nodes],["预热",i.warmup_bars+" 根"],["额外周期",i.extra_periods.map(v=>v/60+"m").join(", ")||"无"],
       ...(uses?[["OI 延迟",i.open_interest_delays.join(" / ")+" 秒"]]:[])]){
       summary.append(el("dt",key),el("dd",value));
     }
-    json.disabled=false;
+    mcp.disabled=json.disabled=false;
+    if(archive)status("编译通过。历史归档仅供回测，不能生成新的入场信号。","success");
     apply.disabled=!same||state.readOnly||state.profileBusy||state.profileConflict;
     copy.disabled=state.readOnly||state.profileBusy;
     inputs(reply.inputs);
@@ -226,6 +249,18 @@ function initQxsEditor(copyProfile) {
     const url=URL.createObjectURL(new Blob([code.value],{type:"text/plain;charset=utf-8"}));
     anchor.href=url;anchor.download=(result?.profile.id||baseId||"strategy")+".qxs";anchor.click();
     setTimeout(()=>URL.revokeObjectURL(url),6000);
+  };
+  mcp.onclick=async()=>{
+    if(!result||!active())return;
+    const id=turn;
+    const payload=JSON.stringify({strategy_id:result.profile.id,revision,source:code.value});
+    if(new TextEncoder().encode(payload).length>262144){status("超出 MCP 单次请求上限，请精简注释或下载策略文件。","error");return;}
+    try{
+      await navigator.clipboard.writeText(payload);
+      if(id===turn&&active())status("已复制 strategy_check 的 JSON 参数，包含完整源码。校验不会保存或启动任务。","success");
+    }catch{
+      if(id===turn&&active())status("浏览器未允许复制。可下载 .qxs，将文件内容填入 strategy_check 的 source 字段。","error");
+    }
   };
   json.onclick=()=>{if(result)downloadStrategy(result.profile.id,strategyFile(result.profile));};
   code.oninput=()=>reset("源码已修改，请编译检查。");

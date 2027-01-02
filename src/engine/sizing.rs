@@ -81,6 +81,9 @@ impl Inputs<'_> {
         state.set(Var::Entry, price);
         state.set(Var::Side, side.sign());
         state.set(Var::Capacity, capacity / price);
+        state.set(Var::Principal, job.simulation.capital);
+        state.set(Var::Leverage, leverage);
+        state.set(Var::LotSize, job.instrument.units());
         state.set(Var::Adds, pos.map_or(0., |p| p.adds as f64));
         let percentage = |formula: &Option<crate::strategy::Formula>| -> Option<Option<f64>> {
             if let Some(f) = formula {
@@ -190,6 +193,35 @@ impl Inputs<'_> {
             }
             Sizing::Ratio { pct } => lots(capacity * pct / 100.),
             Sizing::Margin { pct } => lots(available * leverage * pct / 100.),
+            Sizing::Principal { .. }
+            | Sizing::Equity { .. }
+            | Sizing::LotFormula { .. }
+            | Sizing::NotionalFormula { .. } => {
+                let value = plan.size.as_ref()?.eval(market, &state)?;
+                if !value.is_finite() || value <= 0. || value > 1e12 {
+                    return None;
+                }
+                let unit_price = reserve_price.max(price) * job.instrument.units();
+                let quantity = match job.strategy.sizing {
+                    Sizing::LotFormula { .. } => value,
+                    Sizing::NotionalFormula { .. } => value / unit_price,
+                    Sizing::Principal { .. } if value <= 100. => {
+                        job.simulation.capital * leverage * value / 100. / unit_price
+                    }
+                    Sizing::Equity { .. } if value <= 100. => {
+                        equity * leverage * value / 100. / unit_price
+                    }
+                    _ => return None,
+                };
+                // No silent increase to the minimum lot. A strategy cannot
+                // enlarge the account's margin room or the per-leg risk cap.
+                if !quantity.is_finite() || quantity <= 0. {
+                    return None;
+                }
+                let limited = quantity.min(max_lots as f64);
+                precise = Some(limited);
+                limited.floor() as i64
+            }
             Sizing::Expression { .. } => {
                 let pct = plan.size.as_ref()?.eval(market, &state)?;
                 if !(pct > 0. && pct <= 100.) {
@@ -293,4 +325,46 @@ pub(crate) fn preview(job: &Job, plan: &Plan) -> anyhow::Result<serde_json::Valu
         "regime_score":state.get(Var::RegimeScore),"trend":state.get(Var::Trend),
         "needs_basis":matches!(job.strategy.sizing,Sizing::Historical{..}|Sizing::Settled{..})}),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn source_formulas_respect_units_rounding_and_cash() -> anyhow::Result<()> {
+        let mut job: Job = crate::domain::decode(include_bytes!("../../examples/rising.json"))?;
+        job.strategy.leverage = 2;
+        for (method, expression, expected) in [
+            ("principal", "25", 5),
+            ("equity", "25", 5),
+            ("lot_formula", "PRINCIPAL / 100 + 0.9", 10),
+            ("lot_formula", "LOT_SIZE + LEVERAGE", 3),
+            ("notional_formula", "PRINCIPAL * 0.5", 5),
+            ("lot_formula", "0.9", 0),
+            ("lot_formula", "1e6", 19),
+            ("principal", "IF(side > 0, 105, 2)", 0),
+        ] {
+            job.strategy.sizing =
+                serde_json::from_value(json!({"method":method,"expression":expression}))?;
+            let p = job.compile()?;
+            let q = preview(&job, &p)?;
+            assert_eq!(
+                q["long"]["lots"].as_i64().unwrap_or(0),
+                expected,
+                "{method} {expression} {q}"
+            );
+        }
+        job.strategy.sizing = Sizing::Principal {
+            expression: "101".into(),
+        };
+        assert!(job.compile().is_err());
+        job.strategy.sizing = Sizing::LotFormula {
+            expression: "1000".into(),
+        };
+        job.strategy.risk.max_notional_usdt = Some(295.);
+        assert_eq!(preview(&job, &job.compile()?)?["long"]["lots"], 2);
+        Ok(())
+    }
 }

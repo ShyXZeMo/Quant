@@ -153,18 +153,20 @@ function selectedBars() {
   const end = Number(rows.at(-1).ts)+300;
   return rows.filter(b=> Number(b.ts) >= end-state.range*3600);
 }
-const overviewTip=createCandleTip("overview-candle-tip");
+const overviewTip=createCandleTip("overview-candle-tip",undefined,{escape:dismissOverview,
+  leave:e=>{if(e.relatedTarget!==$("chart"))dismissOverview();}});
 $("chart-wrap").append(overviewTip.box);
 const overviewPress=chartLongPress(inspectOverview);
 function inspectOverview(ev){
   const area=state.chartArea;
-  if(!area)return;
+  if(!area||overviewTip.floating.dragging)return;
   const x=ev.clientX-$("chart").getBoundingClientRect().left;
   state.chartIndex=x<area.left||x>=area.right?null:Math.floor((x-area.left)/(area.right-area.left)*area.count);
   drawChart();
 }
-function dismissOverview(){
-  overviewPress.cancel();
+function dismissOverview(ev){
+  if(overviewTip.floating.contains(ev?.relatedTarget)||ev?.pointerType==="touch"&&ev.type==="pointerleave")return;
+  overviewPress.cancel();overviewTip.floating.cancel();delete overviewTip.box.dataset.edge;
   if(state.chartIndex!==null){state.chartIndex=null;drawChart();}
 }
 function drawChart() {
@@ -222,7 +224,8 @@ $("chart").addEventListener("pointerdown",e=>{
   if(e.pointerType==="touch"){dismissOverview();overviewPress.arm(e);}
 });
 $("chart").addEventListener("pointermove",e=>e.pointerType==="touch"?overviewPress.move(e):inspectOverview(e));
-$("chart").addEventListener("pointerup",e=>{if(e.pointerType==="touch")dismissOverview();});
+$("chart").addEventListener("pointerup",e=>{if(e.pointerType==="touch"){if(overviewPress.held)overviewPress.cancel();else dismissOverview();}});
+document.addEventListener("pointerdown",e=>{if(!overviewTip.box.hidden&&e.target!==$("chart")&&!overviewTip.floating.contains(e.target))dismissOverview();});
 for(const event of ["pointerleave","pointercancel","blur"])$("chart").addEventListener(event,dismissOverview);
 $("chart").addEventListener("contextmenu",e=>{if(e.pointerType==="touch"||overviewPress.held)e.preventDefault();});
 $("chart").addEventListener("keydown",e=>{if(e.key==="Escape")dismissOverview();if(e.key!=="ArrowLeft"&&e.key!=="ArrowRight")return;

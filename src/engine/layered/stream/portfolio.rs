@@ -306,7 +306,7 @@ impl Portfolio {
             .sum::<f64>();
         let healthy = equity > gross * (d.cfg.costs.simulation.maintenance_bps * 1e-4 + d.fee);
         let a = &d.cfg.allocation;
-        let budget = a.budget.min(equity.max(0.) * a.risk_pct * 0.01);
+        let budget = d.sizing.budget.min(equity.max(0.) * a.risk_pct * 0.01);
         let price = this.quote.max(this.mark);
         let price = entry.map_or(price, |r| price.max(r.entry.mark).max(r.entry.quote));
         let limit = d.execution_price(price * (1. + d.cfg.risk.price_pad), 1.);
@@ -557,7 +557,7 @@ impl Portfolio {
             let other = self.leg(1 - i).reserved(d);
             let held = f.balance.qty().abs() * f.basis(d);
             ensure!(
-                held + other.cost + report.value <= d.cfg.context.cap + 1e-6,
+                d.sizing.allows(held + other.cost + report.value),
                 "多空成交与在途委托合计超过名义上限，请核对持仓"
             );
         }

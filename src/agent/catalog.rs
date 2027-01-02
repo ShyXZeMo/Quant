@@ -113,13 +113,51 @@ pub(super) struct Read {
     pub strategy_id: String,
     /// 省略读取最新版，0 表示内置模板。
     pub revision: Option<u64>,
+    /// 可选，读取当前工作区中该策略某次可见回测的实际快照。revision 只用于固定源码导出的因子库。
+    source_job_id: Option<String>,
     /// 可只读取一部分，例如 /rules/risk 或 /execution_modules。
     path: Option<String>,
+    /// 返回这版实际可编译的 QXS 源码，和 path 互斥。长源码按 next_offset 分页。
+    #[serde(default)]
+    as_source: bool,
+    /// 源码字符偏移，续读时使用同一 revision 和返回的 next_offset。
+    #[serde(default)]
+    source_offset: usize,
 }
 
 pub(super) async fn get(ctx: &Context<'_>, q: Read) -> Result<Value> {
     let c = Catalog::load(ctx.db, ctx.access(), q.revision).await?;
-    let p = c.find(&q.strategy_id).context("当前版本没有该策略")?;
+    let snapshot = snapshot(ctx, &q.strategy_id, q.source_job_id.as_deref()).await?;
+    let p = snapshot
+        .as_ref()
+        .map(|r| &r.profile)
+        .or_else(|| c.find(&q.strategy_id))
+        .context("当前版本没有该策略")?;
+    if q.as_source {
+        ensure!(q.path.is_none(), "读取源码不能同时指定 path");
+        ensure!(
+            q.source_offset == 0 || q.revision.is_some(),
+            "续读源码请固定 revision"
+        );
+        let code = c.script_for(p)?;
+        let total = code.chars().count();
+        ensure!(q.source_offset < total, "源码偏移超过末尾");
+        let next = (q.source_offset + 12000).min(total);
+        let source = code
+            .chars()
+            .skip(q.source_offset)
+            .take(next - q.source_offset)
+            .collect::<String>();
+        let compiled =
+            crate::strategy::script::compile(&code, &c.indicator_catalog, &Default::default())?;
+        return Ok(
+            json!({"strategy_id":q.strategy_id,"revision":c.revision,"fingerprint":fingerprint(p)?,
+            "source_job_id":q.source_job_id,"job_revision":snapshot.as_ref().and_then(|r|r.revision),"language":"qxs 1","source":source,"source_offset":q.source_offset,"total_chars":total,
+            "next_offset":(next<total).then_some(next),"source_fingerprint":fingerprint(&code)?,
+            "inputs":compiled.inputs,"inspection":compiled.inspection,"strategy":brief(p)}),
+        );
+    }
+    ensure!(q.source_offset == 0, "source_offset 需要 as_source");
     let path = q.path.unwrap_or_default();
     let margin = crate::exchange::private::MarginMode::from_profile(p)?;
     let fallback = json!(margin.code());
@@ -143,7 +181,7 @@ pub(super) async fn get(ctx: &Context<'_>, q: Read) -> Result<Value> {
     );
     Ok(
         json!({"revision":c.revision,"strategy_id":q.strategy_id,"fingerprint":fingerprint(p)?,
-        "path":path,"profile":content,"bitget_margin_mode":margin.code()}),
+        "source_job_id":q.source_job_id,"job_revision":snapshot.as_ref().and_then(|r|r.revision),"path":path,"profile":content,"bitget_margin_mode":margin.code()}),
     )
 }
 
@@ -195,6 +233,7 @@ fn optional_module(path: &str) -> bool {
             | "/projection/entry_rules"
             | "/projection/pullback_rules"
             | "/projection/allocation"
+            | "/projection/allocation/principal"
             | "/projection/allocation/deep_pullback"
             | "/projection/risk"
             | "/projection/protection"
@@ -202,6 +241,7 @@ fn optional_module(path: &str) -> bool {
             | "/projection/auto_update"
             | "/execution_modules"
             | "/execution_modules/allocation/deep_pullback"
+            | "/execution_modules/allocation/principal"
             | "/execution_modules/sizing"
             | LINKED_MODE
             | LINKED_SHARE
@@ -259,6 +299,58 @@ fn update_module(p: &mut Value, path: &str, value: &Value) -> Result<()> {
 }
 
 pub(super) type Changes = BTreeMap<String, Value>;
+
+pub(super) async fn snapshot(
+    ctx: &Context<'_>,
+    id: &str,
+    job: Option<&str>,
+) -> Result<Option<crate::workbench::replay::Research>> {
+    let Some(job) = job else { return Ok(None) };
+    let run = super::research::run(ctx, job).await?;
+    ensure!(run.profile["id"] == id, "回测与所选策略不一致");
+    Ok(Some(run))
+}
+
+/// The editor, agent and backtest all compile against the selected factor library.
+/// In source mode never merge JSON changes into a different, already compiled plan.
+pub(super) fn build(
+    catalog: &Catalog,
+    id: &str,
+    code: Option<&str>,
+    snapshot: Option<&Value>,
+    parameters: &crate::strategy::script::Parameters,
+    changes: &Changes,
+) -> Result<(Value, Value)> {
+    ensure!(
+        code.is_none() || snapshot.is_none(),
+        "完整源码和回测快照不能同时使用"
+    );
+    let base = || {
+        snapshot
+            .or_else(|| catalog.find(id))
+            .context("未找到模板策略")
+    };
+    if code.is_none() && parameters.is_empty() {
+        let base = base()?;
+        return Ok((edit(base, changes)?, Value::Null));
+    }
+    ensure!(changes.is_empty(), "QXS 源码或输入参数不能同时使用 changes");
+    let generated;
+    let source = if let Some(source) = code {
+        source
+    } else {
+        generated = catalog.script_for(base()?)?;
+        &generated
+    };
+    let result = crate::strategy::script::compile(source, &catalog.indicator_catalog, parameters)?
+        .editable(source)?;
+    ensure!(
+        result.profile["id"] == id,
+        "源码的 strategy ID 必须和 strategy_id 一致，另存使用 target_id"
+    );
+    let summary = json!({"language":"qxs 1","inputs":result.inputs,"inspection":result.inspection});
+    Ok((result.profile, summary))
+}
 pub(super) fn edit(base: &Value, changes: &Changes) -> Result<Value> {
     ensure!(changes.len() <= 64, "一次最多调整 64 个字段");
     let mut p = base.clone();
@@ -366,11 +458,21 @@ pub(super) fn edit(base: &Value, changes: &Changes) -> Result<Value> {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Draft {
+    /// 给出源码时必须等于源码 strategy ID，支持从零编写。
     pub strategy_id: String,
     /// 当前策略库的 revision。旧版本不能覆盖新修改。
     revision: u64,
     /// 可选，以历史版本为模板恢复单条策略，其他策略保持不变。
     source_revision: Option<u64>,
+    /// 以该策略一次可见回测的冻结配置为模板，不将回测专用覆盖项写入策略。
+    source_job_id: Option<String>,
+    /// 完整 QXS 1 源码。与 changes、source_revision、source_job_id 互斥。
+    source: Option<String>,
+    /// 覆盖 input 声明的数值或布尔值。省略 source 时使用已存版本的源码。
+    #[serde(default)]
+    parameters: crate::strategy::script::Parameters,
+    /// 可选，用与本次参数完全相同的 strategy_check 结果核对编译后的策略指纹。
+    expected_fingerprint: Option<String>,
     /// 要保存的新 ID，省略时只可校验。更新原 ID 还需显式指定 replace。
     target_id: Option<String>,
     name: Option<String>,
@@ -392,12 +494,19 @@ async fn draft(ctx: &Context<'_>, q: Draft, save: bool) -> Result<Value> {
     } else {
         None
     };
-    let base = source
-        .as_ref()
-        .unwrap_or(&c)
-        .find(&q.strategy_id)
-        .context("未找到模板策略")?;
-    let mut p = edit(base, &q.changes)?;
+    ensure!(
+        (q.source.is_none() && q.source_job_id.is_none()) || source.is_none(),
+        "完整源码或回测快照不使用 source_revision"
+    );
+    let snapshot = snapshot(ctx, &q.strategy_id, q.source_job_id.as_deref()).await?;
+    let (mut p, compiled) = build(
+        source.as_ref().unwrap_or(&c),
+        &q.strategy_id,
+        q.source.as_deref(),
+        snapshot.as_ref().map(|r| &r.profile),
+        &q.parameters,
+        &q.changes,
+    )?;
     p = c.editable(p)?;
     let id = q.target_id.as_ref().unwrap_or(&q.strategy_id);
     ensure!(
@@ -417,16 +526,34 @@ async fn draft(ctx: &Context<'_>, q: Draft, save: bool) -> Result<Value> {
     }
     let before = c.find(id).map(fingerprint).transpose()?;
     let after = fingerprint(&p)?;
+    ensure!(
+        q.expected_fingerprint
+            .as_ref()
+            .is_none_or(|expected| expected == &after),
+        "与预期策略指纹不一致，请重新校验相同源码、参数及目标 ID"
+    );
     let will_write = save && before.as_ref() != Some(&after);
+    let mut sizing = None;
     let (strategy, sim, warmup) = if crate::workbench::calibration::selected(&p) {
         let parsed = crate::workbench::calibration::compile(&p)?;
+        let layer = &parsed.profile.execution_modules;
+        let resolved = layer.sizing()?;
+        sizing = Some(
+            json!({"method":"layered","principal":layer.allocation.principal,"resolved":resolved}),
+        );
+        let mut s = parsed.plan.strategy;
+        s.risk.max_notional_usdt = resolved.cap;
         (
-            parsed.plan.strategy,
+            s,
             parsed.profile.execution_modules.costs.simulation,
             parsed.plan.warmup_secs,
         )
     } else if crate::workbench::calibrated::selected(&p) {
         let profile = crate::workbench::calibrated::parse(&p)?;
+        let layer = &profile.execution_modules;
+        sizing = Some(
+            json!({"method":"layered","principal":layer.allocation.principal,"resolved":layer.sizing()?}),
+        );
         let a = &profile.execution_modules.calibrated;
         let job = crate::backtest::calibrated::snapshot(&profile, a.start, a.until)?;
         (job.strategy, job.simulation, 0)
@@ -450,10 +577,10 @@ async fn draft(ctx: &Context<'_>, q: Draft, save: bool) -> Result<Value> {
     };
     Ok(
         json!({"strategy":brief(&p),"revision":revision,"valid":true,"saved":save,"changed":will_write,
-        "fields":q.changes.keys().collect::<Vec<_>>(),"previous_fingerprint":before,"fingerprint":after,
+        "fields":q.changes.keys().collect::<Vec<_>>(),"previous_fingerprint":before,"fingerprint":after,"compiled":compiled,
         "period_seconds":strategy.period_secs,"warmup_seconds":warmup,"capital":sim.capital,
         "leverage":strategy.leverage,"position_mode":if strategy.hedge{"hedge"}else{"one_way"},
-        "sizing":strategy.sizing,"max_notional_usdt":strategy.risk.max_notional_usdt}),
+        "sizing":sizing.unwrap_or_else(||json!(strategy.sizing)),"max_notional_usdt":strategy.risk.max_notional_usdt}),
     )
 }
 pub(super) async fn check(ctx: &Context<'_>, q: Draft) -> Result<Value> {

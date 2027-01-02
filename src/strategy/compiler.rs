@@ -145,12 +145,21 @@ impl Plan {
             percent(&r.take_long).context(RuleField("take_long", "多仓止盈"))?,
             percent(&r.take_short).context(RuleField("take_short", "空仓止盈"))?,
         ];
-        let size = if let Sizing::Expression { expression } = &s.sizing {
+        let size = if let Sizing::Expression { expression }
+        | Sizing::Principal { expression }
+        | Sizing::Equity { expression }
+        | Sizing::LotFormula { expression }
+        | Sizing::NotionalFormula { expression } = &s.sizing
+        {
             let f = b
                 .formula(expression, Scope::Sizing)
                 .context(RuleField("size", "仓位公式"))?;
-            f.check_percent(100., true)
-                .context(RuleField("size", "仓位公式"))?;
+            match s.sizing {
+                Sizing::LotFormula { .. } => f.check_value(1e12, true, "张数"),
+                Sizing::NotionalFormula { .. } => f.check_value(1e12, true, "名义金额"),
+                _ => f.check_percent(100., true),
+            }
+            .context(RuleField("size", "仓位公式"))?;
             Some(f)
         } else {
             None
@@ -379,7 +388,11 @@ fn validate(s: &Strategy) -> Result<()> {
             Sizing::Fixed { notional_usdt } => *notional_usdt > 0. && *notional_usdt <= 1e12,
             Sizing::Lots { lots } => (1..=1_000_000_000_000).contains(lots),
             Sizing::Ratio { pct: p } | Sizing::Margin { pct: p } => pct(*p),
-            Sizing::Expression { .. } => true,
+            Sizing::Expression { .. }
+            | Sizing::Principal { .. }
+            | Sizing::Equity { .. }
+            | Sizing::LotFormula { .. }
+            | Sizing::NotionalFormula { .. } => true,
             Sizing::Loss { max_loss_pct } => pct(*max_loss_pct),
             Sizing::Kelly {
                 fraction,

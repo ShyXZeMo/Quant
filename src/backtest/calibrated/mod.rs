@@ -74,11 +74,18 @@ pub(crate) fn timed_snapshot(
             "公开行情补源记录与回测不符"
         );
     }
+    let limit = cfg.sizing()?.cap;
+    // The calibrated policy is the sole order source. No synthetic fixed
+    // notional for a policy with a collateral-based ceiling.
+    let sizing = match limit {
+        Some(cap) => json!({"method":"fixed","notional_usdt":cap}),
+        None => json!({"method":"expression","expression":"0"}),
+    };
     let spec = serde_json::from_value(json!({
         "format":strategy::STRATEGY_FORMAT,"id":profile.id,"name":profile.name,
         "symbol":market.contract,"period_secs":market.interval,"timing":"close",
-        "leverage":market.leverage,"hedge":cfg.hedge,"groups":{},"sizing":{"method":"fixed","notional_usdt":market.cap},
-        "risk":{"max_notional_usdt":market.cap},
+        "leverage":market.leverage,"hedge":cfg.hedge,"groups":{},"sizing":sizing,
+        "risk":{"max_notional_usdt":limit},
         "calibrated":{"policy":cfg,"until":until,"runtime":runtime}
     }))?;
     let data = serde_json::from_value(json!({

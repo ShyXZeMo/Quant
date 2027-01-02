@@ -1,7 +1,7 @@
 //! Export from the actual editable snapshot. Never trust stale source text
 //! after a visual edit. Fall back to local definitions for changed factors.
 use super::{FORMULAS, GROUPS, Indicator, MODULES, Pane, Parameters, TOP, compile, matched};
-use crate::workbench::{profile, replay::Settings};
+use crate::workbench::{calibrated, calibration, profile, replay::Settings};
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use std::fmt::Write;
@@ -52,9 +52,14 @@ pub(crate) fn equal(a: &Value, b: &Value) -> bool {
 }
 
 fn restored(p: &Value, catalog: &[Indicator]) -> Option<String> {
-    let source = p["rules"]["qxs"].as_str()?;
     let mut saved = p.clone();
-    saved["rules"].as_object_mut()?.remove("qxs");
+    let node = if calibrated::selected(p) {
+        &mut saved
+    } else {
+        &mut saved["rules"]
+    };
+    let source = node.as_object_mut()?.remove("qxs")?;
+    let source = source.as_str()?;
     let mut text = String::new();
     for line in source.lines() {
         if super::syntax::head(line.trim_start()).0 == "strategy" {
@@ -63,8 +68,71 @@ fn restored(p: &Value, catalog: &[Indicator]) -> Option<String> {
             writeln!(text, "{line}").ok()?;
         }
     }
-    let compiled = compile(&text, catalog, &Parameters::new()).ok()?;
-    equal(&compiled.profile, &saved).then_some(text)
+    let mut compiled = compile(&text, catalog, &Parameters::new()).ok()?;
+    if equal(&compiled.profile, &saved) {
+        return Some(text);
+    }
+    // The data picker and account settings can be edited independently of the
+    // strategy. Update only these declarations. A formula, factor or execution
+    // change must still use the snapshot renderer below.
+    let mut changed = Vec::new();
+    for key in [
+        "data_sources",
+        "aggregate_exchanges",
+        "backfill_exchanges",
+        "margin_mode",
+        "bitget_margin_mode",
+        "performance_risk",
+    ] {
+        if compiled.profile.get(key) == saved.get(key) {
+            continue;
+        }
+        changed.push(key);
+        let fields = compiled.profile.as_object_mut()?;
+        if let Some(value) = saved.get(key) {
+            fields.insert(key.to_owned(), value.clone());
+        } else {
+            fields.remove(key);
+        }
+    }
+    if changed.is_empty() || !equal(&compiled.profile, &saved) {
+        return None;
+    }
+    let patched = update_modules(&text, &saved, &changed)?;
+    let verified = compile(&patched, catalog, &Parameters::new()).ok()?;
+    equal(&verified.profile, &saved).then_some(patched)
+}
+
+fn update_modules(text: &str, saved: &Value, changed: &[&str]) -> Option<String> {
+    use super::syntax::{assignment, head, lines};
+    let mut keep = vec![true; text.lines().count()];
+    for line in lines(text).ok()? {
+        let (verb, tail) = head(&line.text);
+        if !matches!(verb, "module" | "bind") {
+            continue;
+        }
+        let (path, _) = assignment(tail).ok()?;
+        let root = path.split('.').next()?;
+        if changed.contains(&root) {
+            // Do not erase a parameter binding or silently change its meaning.
+            if verb == "bind" {
+                return None;
+            }
+            keep.get_mut(line.n - 1..line.end)?.fill(false);
+        }
+    }
+    let mut result = String::new();
+    for (raw, keep) in text.lines().zip(keep) {
+        if keep {
+            writeln!(result, "{raw}").ok()?;
+        }
+    }
+    for key in changed {
+        if let Some(value) = saved.get(*key) {
+            writeln!(result, "module {key} = {value}").ok()?;
+        }
+    }
+    Some(result)
 }
 
 fn string(v: &Value) -> Result<&str> {
@@ -72,6 +140,15 @@ fn string(v: &Value) -> Result<&str> {
 }
 
 fn write_source(p: &Value, catalog: &[Indicator]) -> Result<String> {
+    if calibrated::selected(p) {
+        let mut out = format!(
+            "qxs 1\nstrategy {} {}\narchive\n",
+            string(&p["id"])?,
+            p["name"]
+        );
+        super::stages::write_module(&mut out, "execution_modules", &p["execution_modules"], true)?;
+        return Ok(out);
+    }
     let rules = &p["rules"];
     ensure!(
         rules["format"] == "gatequant.factors.v1",
@@ -160,7 +237,19 @@ fn write_source(p: &Value, catalog: &[Indicator]) -> Result<String> {
     }
     out.push('\n');
     let risk = &rules["risk"];
+    let size = if p["execution_modules"].is_object() {
+        &p["execution_modules"]["sizing"]
+    } else {
+        &rules["sizing"]
+    };
+    let directive = super::POSITION.iter().find(|(_, k)| size["method"] == *k);
     for id in FORMULAS {
+        if id == "size"
+            && let Some((keyword, _)) = directive
+        {
+            writeln!(out, "{keyword} = {}", string(&size["expression"])?)?;
+            continue;
+        }
         if let Some(s) = risk[id].as_str() {
             writeln!(out, "{id} = {s}")?;
         }
@@ -191,6 +280,7 @@ fn write_source(p: &Value, catalog: &[Indicator]) -> Result<String> {
     }
     for id in MODULES {
         if id != "reductions"
+            && !(directive.is_some() && id == "sizing")
             && let Some(v) = rules.get(id)
         {
             writeln!(out, "module {id} = {v}")?;
@@ -198,10 +288,47 @@ fn write_source(p: &Value, catalog: &[Indicator]) -> Result<String> {
     }
     for id in TOP {
         if let Some(v) = p.get(id) {
-            writeln!(out, "module {id} = {v}")?;
+            out.push('\n');
+            if id == "execution_modules" && directive.is_some() {
+                let mut stages = v.clone();
+                stages
+                    .as_object_mut()
+                    .context("联动分仓模块无效")?
+                    .remove("sizing");
+                super::stages::write_module(&mut out, id, &stages, false)?;
+            } else {
+                super::stages::write_module(&mut out, id, v, false)?;
+            }
         }
     }
     Ok(out)
+}
+
+fn fingerprint(p: &Value) -> Result<Value> {
+    let body = if calibration::selected(p) {
+        let c = calibration::compile(p)?;
+        serde_json::to_value((
+            &c.plan.strategy,
+            c.profile,
+            c.recipe,
+            c.dataset,
+            c.auto_update,
+        ))?
+    } else if calibrated::selected(p) {
+        serde_json::to_value(calibrated::parse(p)?)?
+    } else {
+        let (plan, cost) =
+            profile::compile(p, string(&p["rules"]["contract"])?, &Settings::default())?;
+        serde_json::to_value((plan.strategy, cost))?
+    };
+    Ok(serde_json::json!([
+        body,
+        p["margin_mode"],
+        p["bitget_margin_mode"],
+        p["data_sources"],
+        p["aggregate_exchanges"],
+        p["backfill_exchanges"]
+    ]))
 }
 
 pub fn render(profile: &Value, catalog: &[Indicator]) -> Result<String> {
@@ -209,16 +336,12 @@ pub fn render(profile: &Value, catalog: &[Indicator]) -> Result<String> {
     if let Some(source) = restored(p, catalog) {
         return Ok(source);
     }
-    let symbol = string(&p["rules"]["contract"])?;
-    let settings = Settings::default();
-    let (original, cost) = profile::compile(p, symbol, &settings)?;
-    let original = serde_json::to_value((original.strategy, cost))?;
+    let original = fingerprint(p)?;
     let run = |defs: &[Indicator]| -> Result<String> {
         let source = write_source(p, defs)?;
         let restored = compile(&source, catalog, &Parameters::new())?;
-        let (plan, sim) = profile::compile(&restored.profile, symbol, &settings)?;
         ensure!(
-            original == serde_json::to_value((plan.strategy, sim))?,
+            original == fingerprint(&restored.profile)?,
             "脚本往返校验改变执行计划或成本，已取消导出"
         );
         Ok(source)

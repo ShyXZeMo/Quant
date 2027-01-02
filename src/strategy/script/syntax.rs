@@ -5,6 +5,7 @@ use serde_json::Value;
 
 pub(super) struct Line {
     pub n: usize,
+    pub end: usize,
     pub text: String,
 }
 
@@ -61,6 +62,7 @@ pub(super) fn lines(source: &str) -> Result<Vec<Line>> {
             ensure!(result.len() < 1024, "策略最多 1024 条语句");
             result.push(Line {
                 n: start,
+                end: n,
                 text: std::mem::take(&mut buf),
             });
         }

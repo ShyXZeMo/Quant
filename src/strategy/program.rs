@@ -37,6 +37,14 @@ impl Node {
             }
         })
     }
+    pub(super) fn is_constant(&self) -> bool {
+        match self {
+            Self::Number(_) => true,
+            Self::Slot(_) => false,
+            Self::Apply(_, children) => children.iter().all(Self::is_constant),
+        }
+    }
+
     pub(super) fn value(&self, slots: &[f64]) -> Option<f64> {
         match self {
             Self::Number(v) => Some(*v),

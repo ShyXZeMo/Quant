@@ -62,10 +62,14 @@ const StrategyComponents=(()=>{
     }else delete row.projection;
     return row;
   }
-  function issue(){
+  function issue({requireDataset=true}={}){
     if(!editable)return null;
     if(p&&modulesOn())return "精细分仓使用自己的成交假设，请先切回基础执行或关闭精细分仓。";
-    if(p&&!compatibleSources().some(s=>s.id===p.dataset))return "请在数据输入里生成或选择本工作区的行情与模型。";
+    if(p?.allocation?.principal){
+      const result=QuantPrincipal.quote(p,p.costs.simulation.capital);
+      if(result.error)return result.error;
+    }
+    if(p&&(requireDataset||!p.dataset)&&!compatibleSources().some(s=>s.id===p.dataset))return "请在数据输入里生成或选择本工作区的行情与模型。";
     if(p&&factorEdit&&(p.context.contract!==factorEdit.contract||!factorEdit.first))return "精细分仓需要同一合约和每周期首个信号。";
     if(p&&factorEdit&&(factorEdit.execution||(factorEdit.confirm_samples??1)!==1))return "精细分仓只接受单次采样确认，请先移除基础执行的额外确认与分仓设置。";
     if(p&&factorEdit&&factorEdit.timing==="close"&&!p.sample_closes)return "收盘型策略请启用主周期收盘评估。";
@@ -75,10 +79,10 @@ const StrategyComponents=(()=>{
     if(c.screen.reference&&c.screen.reference===($("paper-symbol").value||factorEdit?.contract))return "参照合约须与交易合约不同。";
     return ComponentLibrary.missing(c,p);
   }
-  function validate(){
+  function validate(options){
     if(!editable)return;
     const field=all(".cmp-stage input,.cmp-stage textarea,.cmp-stage select").find(n=>n.willValidate&&!n.validity.valid);
-    const error=issue();
+    const error=issue(options);
     if(!field&&!error)return;
     const target=field||$("cmp-stage-data").querySelector("button")||$("cmp-stage-entry").querySelector("button");
     if(field){

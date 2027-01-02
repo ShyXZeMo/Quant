@@ -211,7 +211,7 @@ const QuantAccounts=(()=>{
         const jump=button("",()=>cb.choose(task.job_id,task.id),"rail-task-link");
         jump.dataset.task=task.id;
         jump.setAttribute("aria-pressed",String(task.id===m.task?.id));
-        jump.dataset.state=task.state;
+        jump.dataset.state=displayState(task);
         const line=el("span",null,"rail-task-line");
         line.append(el("strong",task.symbol),el("span",runLabel(task),"task-status"));
         jump.append(line,el("span",report?.name||"原任务 · "+task.job_id.slice(-6),"terminal-card-name"));

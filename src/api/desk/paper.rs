@@ -170,7 +170,7 @@ async fn reports(db: &Store, a: &Access, selected: Option<&str>) -> Result<Vec<V
         options.push(json!({"id":id,"name":run.profile["name"],"profile_id":run.profile["id"],"exchange":run.exchange,
             "data_sources":run.data_sources,"resolved_sources":run.source_summary(),"aggregate_exchanges":run.aggregate_exchanges,
             "symbol":run.symbol,"start":run.start,"end":run.end,"source":run.source,"sample_seconds":run.sample_seconds,"runtime":run.runtime,"playback":run.playback,
-            "research_settings":run.research_settings,"revision":run.revision,"matches_current":current}));
+            "research_settings":run.research_settings,"revision":run.revision,"strategy_fingerprint":crate::workbench::report::strategy_fingerprint(&run.profile),"matches_current":current}));
     }
     Ok(options)
 }
@@ -219,6 +219,8 @@ pub(super) async fn list(
         .map(|entry| {
             let t = &entry.task;
             let mut v = json!(t);
+            v["strategy_id"] = json!(entry.strategy_id);
+            v["unresolved_order"] = json!(entry.unresolved_order);
             if let Some(history) = &entry.recovery {
                 v["recovery"] = json!(history);
             }
@@ -232,6 +234,77 @@ pub(super) async fn list(
         json!({"tasks":details,"accounts":accounts,"selected_task":task.map(|t|&t.id),
         "activity":activity,"reports":options,"direct_runs":direct_runs,"disabled":db.root.join("TRADING_DISABLED").exists(),"live_enabled":runner.live && a.can_write(),"live_access":runner.live_access(a.can_write()),"owner_confirmation":runner.owner_confirmation && a.can_write(),"runner_online":runner.online}),
     ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct History {
+    strategy_id: String,
+    task_id: Option<String>,
+    before: Option<i64>,
+}
+
+#[derive(sqlx::FromRow)]
+struct HistoricalTask {
+    id: String,
+    account_id: String,
+    symbol: String,
+    remote: bool,
+    touched: i64,
+    profile: sqlx::types::Json<Value>,
+    revision: Option<i64>,
+}
+
+/// Removed task cards and hidden research reports do not erase the actual
+/// account ledger. Never re-select a launch target to read historical fills.
+pub(super) async fn history(
+    State(db): State<Store>,
+    Extension(a): Extension<Access>,
+    Query(q): Query<History>,
+) -> Api<Json<Value>> {
+    use crate::workbench::report::strategy_fingerprint;
+    use futures_util::TryStreamExt;
+    if !crate::domain::valid_id(&q.strategy_id) || (q.task_id.is_none() && q.before.is_some()) {
+        return Err(Failure::missing());
+    }
+    let mut records = sqlx::query_as::<_, HistoricalTask>(
+        "SELECT t.id, t.account_id,t.symbol,t.remote,t.touched,
+         json_extract(coalesce(d.metadata,r.metadata),'$.profile') AS profile,
+         json_extract(coalesce(d.metadata,r.metadata),'$.revision') AS revision
+         FROM desk_tasks t
+         LEFT JOIN desk_direct d ON t.direct_id=d.id AND d.workspace=t.workspace
+         LEFT JOIN desk_runs r ON t.job_id=r.job_id AND r.workspace=t.workspace
+         WHERE t.workspace=? AND (? IS NULL OR t.id=?)
+           AND json_extract(coalesce(d.metadata,r.metadata),'$.profile.id')=?
+         ORDER BY t.touched DESC,t.rowid DESC",
+    )
+    .bind(&a.workspace)
+    .bind(&q.task_id)
+    .bind(&q.task_id)
+    .bind(&q.strategy_id)
+    .fetch(&db.app);
+    if let Some(id) = &q.task_id {
+        let record = records
+            .try_next()
+            .await
+            .map_err(anyhow::Error::from)?
+            .ok_or_else(Failure::missing)?;
+        drop(records);
+        let activity = db
+            .desk_activity(&a, &format!("desk-{id}"), q.before)
+            .await?;
+        return Ok(Json(
+            json!({"task_id":id,"strategy_fingerprint":strategy_fingerprint(&record.profile.0),"activity":activity}),
+        ));
+    }
+    let mut items = Vec::new();
+    while let Some(r) = records.try_next().await.map_err(anyhow::Error::from)? {
+        items.push(json!({
+            "id":r.id,"account_id":r.account_id,"symbol":r.symbol,"remote":r.remote,"touched":r.touched,
+            "strategy_fingerprint":strategy_fingerprint(&r.profile.0),"revision":r.revision,"name":r.profile["name"]
+        }));
+    }
+    Ok(Json(json!({"strategy_id":q.strategy_id,"tasks":items})))
 }
 
 /// Wake only a viewer of this workspace's selected task. The browser must

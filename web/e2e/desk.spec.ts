@@ -179,6 +179,10 @@ test('单策略版本历史可导出和复制，保留资金和保证金模式�
   expect(await download('#export-profile')).toEqual(stored(saved))
   await page.locator('#profile-history').click()
   await expect(page.locator('#profile-versions li')).toHaveCount(2)
+  await expect(page.locator('#profile-versions [aria-label="查看回测 v1"]')).toHaveAttribute(
+    'href',
+    /history_profile=A3-1&history_version=[a-f0-9]{64}#records$/,
+  )
   expect(await download('#profile-versions [aria-label="导出 v0"]')).toEqual(initial)
   expect(await download('#profile-versions [aria-label="导出 v1"]')).toEqual(stored(saved))
   await shot(page, 'strategy-history')
@@ -1503,6 +1507,10 @@ test('盘中窗口进度和真实错误分开展示，恢复后显示逐笔评�
   task.feed_state = 'recovering'
   await expect(page.locator('#qx-run-state')).toHaveText('行情恢复中')
   await expect(summary).toContainText('恢复中')
+  await expect(log).toBeHidden()
+  await page.locator('#terminal-flow-title').click()
+  await page.locator('#run-node-monitor').click()
+  await expect(page.locator('#run-stage-monitor #terminal-recovery')).toBeVisible()
   await expect(log.locator('summary')).toContainText('暂停开仓和加仓')
   await log.locator('summary').click()
   await expect(log.locator('li')).toHaveCount(1)
@@ -2084,7 +2092,7 @@ test('逐仓并行启动按合约核验，扣除其他策略预算且不重复�
   sibling.symbol = 'ETH_USDT'
   await page.reload()
   await launch()
-  await expect(row).toContainText('该合约已有运行中或待对账任务')
+  await expect(row).toContainText('该合约已有运行中的任务')
   await expect(check).toBeDisabled()
   await page.locator('#batch-close').click()
   sibling.symbol = 'BTC_USDT'
@@ -2415,6 +2423,17 @@ test('实时回测只在主图与订单列表推进，缩放和成交定位可�
   page,
 }) => {
   const errors = await register(page)
+  // Follow the rendered buy marker, even when the chart changes density.
+  await page.addInitScript(() => {
+    const fill = CanvasRenderingContext2D.prototype.fillText
+    CanvasRenderingContext2D.prototype.fillText = function (text, x, y, width) {
+      if (this.canvas.id === 'ir-chart' && text === 'B') {
+        this.canvas.dataset.testBuyMarker = JSON.stringify({ x, y })
+      }
+      if (width == null) return fill.call(this, text, x, y)
+      return fill.call(this, text, x, y, width)
+    }
+  })
   const start = Date.parse('2025-11-27T00:00:00Z') / 1000
   let stage = 0
   let count = 0
@@ -2546,6 +2565,26 @@ test('实时回测只在主图与订单列表推进，缩放和成交定位可�
   await expect(orders).toHaveCount(1)
   await expect(page.locator('#layer-toggle')).toHaveAttribute('aria-pressed', 'true')
   await expect(page.locator('#order-context')).toContainText('1 笔成交')
+  const chart = page.locator('#ir-chart')
+  await expect(chart).toHaveAttribute('data-test-buy-marker', /.+/)
+  await chart.hover({ position: JSON.parse((await chart.getAttribute('data-test-buy-marker'))!) })
+  const card = page.locator('#ir-order-tip')
+  await expect(card).toContainText('模拟成交')
+  const handle = card.getByRole('button', { name: '拖动回放成交数据窗' })
+  await expect(handle).toBeVisible()
+  const at = (await handle.boundingBox())!,
+    chartBox = (await chart.boundingBox())!
+  const x = at.x + at.width / 2,
+    y = at.y + at.height / 2
+  await page.mouse.move(x, y, { steps: 5 })
+  await page.mouse.down()
+  await page.mouse.move(x + (x > chartBox.x + chartBox.width / 2 ? -65 : 65), y + 17, { steps: 4 })
+  await page.mouse.up()
+  await expect(card).toHaveAttribute('data-moved', 'true')
+  expect(Math.abs((await handle.boundingBox())!.x - at.x)).toBeGreaterThan(42)
+  await shot(page, 'movable-replay')
+  await handle.press('Escape')
+  await expect(card).toBeHidden()
   await expect(page.locator('#report-orders .order-prints')).toHaveCount(0)
   await expect(follow).toHaveText('暂停跟随')
   await expect(page.locator('#report-tabs')).toBeHidden()
@@ -2819,6 +2858,13 @@ test('校准分仓使用私有归档，参数可编辑，回测不切换到示�
     await page.locator('#import-save').click()
     const host = page.locator('#calibration-editor')
     await expect(host).toBeVisible()
+    await expect(page.locator('#cal-principal-mode')).toHaveValue('off')
+    await page.locator('#cal-principal-mode').selectOption('exact')
+    await page.locator('#cal-principal-cap').selectOption('none')
+    await expect(page.locator('#cal-context-cap')).toBeHidden()
+    await expect(page.locator('#cal-principal-preview')).toContainText('不设策略名义上限')
+    await page.locator('#cal-principal-mode').selectOption('off')
+    await expect(page.locator('#cal-context-cap')).toBeVisible()
     await expect(page.locator('#strategy-map')).toBeHidden()
     await expect(page.locator('#new-profile')).toBeEnabled()
     await expect(page.locator('#cal-run')).toBeDisabled()

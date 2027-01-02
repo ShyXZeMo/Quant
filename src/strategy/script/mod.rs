@@ -3,6 +3,7 @@
 mod bindings;
 mod expand;
 mod source;
+mod stages;
 mod syntax;
 
 use super::{Indicator, Inspection, Library, Pane};
@@ -35,7 +36,14 @@ const FORMULAS: [&str; 8] = [
     "giveback",
     "wick",
 ];
-const TOP: [&str; 8] = [
+const POSITION: [(&str, &str); 4] = [
+    ("size_principal", "principal"),
+    ("size_equity", "equity"),
+    ("size_lots", "lot_formula"),
+    ("size_notional", "notional_formula"),
+];
+const TOP: [&str; 9] = [
+    "projection",
     "data_sources",
     "aggregate_exchanges",
     "backfill_exchanges",
@@ -66,7 +74,11 @@ impl Compiled {
     /// historical replay always use the validated, pinned rules.
     pub fn editable(mut self, source: &str) -> Result<Self> {
         let text = source::effective(source, &self.inputs);
-        self.profile["rules"]["qxs"] = json!(text);
+        if crate::workbench::calibrated::selected(&self.profile) {
+            self.profile["qxs"] = json!(text);
+        } else {
+            self.profile["rules"]["qxs"] = json!(text);
+        }
         ensure!(
             serde_json::to_vec(&self.profile)?.len() <= 262144,
             "含源码的策略超过 256 KiB，请精简注释或声明"
@@ -74,6 +86,11 @@ impl Compiled {
         Ok(self)
     }
     pub fn native(&self) -> Result<super::Imported> {
+        ensure!(
+            !crate::workbench::calibration::selected(&self.profile)
+                && !crate::workbench::calibrated::selected(&self.profile),
+            "精细分仓使用独立行情或校准归档，请保留完整策略文件，通过工作台或 MCP 回测"
+        );
         let symbol = self.profile["rules"]["contract"]
             .as_str()
             .context("缺少策略合约")?;
@@ -121,6 +138,10 @@ impl Builder<'_> {
     fn declare(&mut self, line: &Line, params: &Parameters) -> Result<()> {
         let (command, raw) = head(&line.text);
         match command {
+            "archive" => {
+                ensure!(raw.is_empty(), "archive 不接受参数");
+                self.once(command)?;
+            }
             "strategy" => {
                 self.once(command)?;
                 let (id, name) = head(raw);
@@ -274,24 +295,12 @@ impl Builder<'_> {
         let (command, raw) = head(&line.text);
         match command {
             "strategy" | "symbol" | "period" | "input" | "fn" | "let" | "state" | "plot"
-            | "use" | "const" => {}
+            | "use" | "const" | "archive" => {}
             "require" => self.env.require(raw)?,
             "set" => self.setting(raw)?,
-            "module" => {
-                let (key, value) = assignment(raw)?;
-                self.once(key)?;
-                let v = syntax::scalar(value)?;
-                if TOP.contains(&key) {
-                    self.profile[key] = v;
-                } else {
-                    ensure!(MODULES.contains(&key), "未知模块 {key}");
-                    ensure!(
-                        key != "reductions" || !self.declared.contains("reduce"),
-                        "请勿重复定义减仓模块"
-                    );
-                    self.profile["rules"][key] = v;
-                }
-            }
+            "module" => self.module(raw)?,
+            "on" => self.action(raw, line.n)?,
+            "bind" => self.bind(raw)?,
             "group" => {
                 let (id, tail) = head(raw);
                 ensure!(GROUPS.contains(&id), "未知条件组 {id}");
@@ -347,7 +356,7 @@ impl Builder<'_> {
                         *rows = json!([])
                     }
                     rows.as_array_mut()
-                        .unwrap()
+                        .context("请勿混用 reduce 和 reductions")?
                         .push(json!({"when":when,"pct":pct}));
                 }
             }
@@ -371,6 +380,21 @@ impl Builder<'_> {
                 self.locations
                     .insert(format!("{id}.{}", rows.len()), line.n);
             }
+            id if POSITION.iter().any(|(key, _)| *key == id) => {
+                let (lhs, expr) = assignment(&line.text)?;
+                ensure!(lhs == id, "无效的仓位语句");
+                self.once("size")?;
+                self.once("sizing")?;
+                self.once("position_formula")?;
+                ensure!(
+                    self.profile["rules"].get("sizing").is_none(),
+                    "请勿混用仓位公式和 sizing 模块"
+                );
+                let method = POSITION.iter().find(|(key, _)| *key == id).unwrap().1;
+                let expression = self.rule(expr)?;
+                self.profile["rules"]["sizing"] = json!({"method":method,"expression":expression});
+                self.locations.insert("size".into(), line.n);
+            }
             id if FORMULAS.contains(&id) => {
                 let (lhs, expr) = assignment(&line.text)?;
                 ensure!(lhs == id, "无效的风控语句");
@@ -385,6 +409,45 @@ impl Builder<'_> {
     }
 
     fn finish(mut self) -> Result<Compiled> {
+        if self.declared.contains("position_formula") {
+            ensure!(
+                !crate::workbench::calibration::selected(&self.profile),
+                "精细分仓须使用 projection.allocation 和 on entry，不能同时配置普通仓位公式"
+            );
+            if let Some(modules) = self.profile.get("execution_modules") {
+                ensure!(
+                    modules.is_object() && modules.get("sizing").is_none(),
+                    "联动分仓已指定仓位算法"
+                );
+                let sizing = self.profile["rules"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("sizing")
+                    .unwrap();
+                self.profile["execution_modules"]["sizing"] = sizing;
+            }
+        }
+        if self.declared.contains("archive") {
+            ensure!(
+                self.declared.contains("strategy")
+                    && crate::workbench::calibrated::selected(&self.profile),
+                "archive 需要策略 ID 和校准归档模块"
+            );
+            self.profile.as_object_mut().unwrap().remove("rules");
+            crate::workbench::calibrated::parse(&self.profile)?;
+            return Ok(Compiled {
+                profile: self.profile,
+                inputs: self.env.inputs,
+                inspection: Inspection {
+                    open_interest_delays: vec![],
+                    nodes: 0,
+                    indicators: 0,
+                    warmup_bars: 0,
+                    warmup_secs: 0,
+                    extra_periods: vec![],
+                },
+            });
+        }
         for key in ["strategy", "symbol", "period"] {
             ensure!(self.declared.contains(key), "缺少 {key} 声明")
         }
@@ -406,13 +469,27 @@ impl Builder<'_> {
             "编译后策略超过 256 KiB"
         );
         let symbol = p["rules"]["contract"].as_str().unwrap();
-        let (plan, _) = profile::compile(p, symbol, &Settings::default()).map_err(|e| {
+        let plan = if crate::workbench::calibration::selected(p) {
+            crate::workbench::calibration::compile(p).map(|c| c.plan)
+        } else {
+            profile::compile(p, symbol, &Settings::default()).map(|(plan, _)| plan)
+        }
+        .map_err(|e| {
             let line = e
                 .downcast_ref::<super::compiler::RuleField>()
                 .and_then(|field| {
                     e.downcast_ref::<super::conditions::TermPosition>()
                         .and_then(|i| self.locations.get(&format!("{}.{}", field.0, i.0)))
                         .or_else(|| self.locations.get(field.0))
+                })
+                .or_else(|| {
+                    e.chain().find_map(|cause| {
+                        let text = cause.to_string();
+                        let name = text
+                            .strip_prefix("规则 ")
+                            .or_else(|| text.split_once(" 不能写入 ").map(|v| v.0))?;
+                        self.locations.get(&format!("on:{name}"))
+                    })
                 });
             if let Some(n) = line {
                 e.context(format!("第 {n} 行"))
@@ -443,6 +520,21 @@ pub fn compile(source: &str, catalog: &[Indicator], parameters: &Parameters) -> 
     for line in lines {
         b.declare(line, &params)
             .with_context(|| format!("第 {} 行", line.n))?
+    }
+    if b.declared.contains("archive") {
+        for line in lines {
+            let (key, tail) = head(&line.text);
+            ensure!(
+                match key {
+                    "strategy" | "archive" | "input" | "const" | "fn" | "require" | "on" => true,
+                    "module" | "bind" =>
+                        head(tail).0.split('.').next() == Some("execution_modules"),
+                    _ => false,
+                },
+                "第 {} 行，归档只支持执行规则，不能重新定义历史信号",
+                line.n
+            );
+        }
     }
     b.env.validate(&params)?;
     // Constants may use inputs and earlier constants. They are not CLI knobs.

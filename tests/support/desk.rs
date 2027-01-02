@@ -212,6 +212,215 @@ async fn launch_options_compare_the_actual_profile_not_the_global_revision() -> 
 }
 
 #[tokio::test]
+async fn history_filters_before_paging_restores_one_profile_and_preserves_the_ledger() -> Result<()>
+{
+    let root = tempfile::tempdir()?;
+    let db = Store::open(root.path()).await?;
+    let app = api::router(db.clone(), root.path().join("web"));
+    let (user, _) = account(&app, "history-owner").await;
+    let (other, _) = account(&app, "history-peer").await;
+    let catalog = read(&app, &user, "profiles").await;
+    let mut old = catalog["factor_profiles"][0].clone();
+    old["id"] = json!("history-check");
+    old["name"] = json!("Earliest draft");
+    let id = report(&app, &db, &user, old.clone()).await;
+    let first = read(&app, &user, &format!("job?id={id}")).await;
+    let hash = first["strategy_fingerprint"].as_str().unwrap();
+    assert_eq!(hash.len(), 64);
+    let mut current = old.clone();
+    current["name"] = json!("Newer settings");
+    current["rules"]["leverage"] = json!(4);
+    post(
+        &app,
+        &user,
+        "profiles/save",
+        json!({"revision":0,"profile":current}),
+        true,
+    )
+    .await;
+    let mut sibling = catalog["factor_profiles"][1].clone();
+    sibling["name"] = json!("Keep this edit");
+    post(
+        &app,
+        &user,
+        "profiles/save",
+        json!({"revision":1,"profile":sibling}),
+        true,
+    )
+    .await;
+    let job = post(
+        &app,
+        &user,
+        "backtest",
+        json!({"symbol":"ETH_USDT","strategy_id":"history-check","revision":2,
+        "start":"2025-01-01","end":"2025-01-02","sample_seconds":60}),
+        true,
+    )
+    .await;
+    assert!(jobs::once(&db).await?);
+    assert_eq!(job["revision"], 2);
+    assert_ne!(job["strategy_fingerprint"], hash);
+    let versions = format!("job/versions?id={id}");
+    let results = read(&app, &user, &versions).await;
+    assert_eq!(results["jobs"].as_array().unwrap().len(), 2);
+    assert_eq!(results["jobs"][1]["strategy_fingerprint"], hash);
+    assert_eq!(
+        read(&app, &other, "jobs?q=Earliest").await["research_jobs"],
+        json!([])
+    );
+    assert_eq!(
+        call(
+            &app,
+            &other,
+            "GET",
+            &format!("/api/desk/{versions}"),
+            Value::Null
+        )
+        .await
+        .0,
+        404
+    );
+    post(
+        &app,
+        &other,
+        "job/restore-profile",
+        json!({"id":id,"revision":0}),
+        false,
+    )
+    .await;
+    let restored = post(
+        &app,
+        &user,
+        "job/restore-profile",
+        json!({"id":id,"revision":2}),
+        true,
+    )
+    .await;
+    assert_eq!(restored["revision"], 3);
+    assert_eq!(restored["strategy_fingerprint"], hash);
+    post(
+        &app,
+        &user,
+        "job/restore-profile",
+        json!({"id":job["id"],"revision":2}),
+        false,
+    )
+    .await;
+    let after = read(&app, &user, "profiles").await;
+    assert!(
+        after["factor_profiles"]
+            .as_array()
+            .unwrap()
+            .contains(&sibling)
+    );
+    assert!(after["factor_profiles"].as_array().unwrap().contains(&old));
+    assert_eq!(after["active"]["id"], catalog["active"]["id"]);
+    let repeat = post(&app, &user, "job/rerun", json!({"id":job["id"]}), true).await;
+    assert_ne!(repeat["id"], job["id"]);
+    assert_eq!(repeat["strategy_fingerprint"], job["strategy_fingerprint"]);
+    assert_eq!(repeat["revision"], 2);
+    assert!(jobs::once(&db).await?);
+    let acc = post(
+        &app,
+        &user,
+        "accounts/save",
+        json!({"label":"样例账本","exchange":"gate","environment":"paper"}),
+        true,
+    )
+    .await;
+    let task = post(
+        &app,
+        &user,
+        "runner/start",
+        json!({"account_id":acc["id"],"revision":1,"job_id":id,"follow":true}),
+        true,
+    )
+    .await;
+    let batch = json!({"ids":[job["id"],id]});
+    post(&app, &user, "jobs/delete", batch.clone(), false).await;
+    assert_eq!(
+        read(&app, &user, &versions).await["jobs"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    post(
+        &app,
+        &user,
+        "runner/stop",
+        json!({"task_id":task["id"],"generation":task["generation"]}),
+        true,
+    )
+    .await;
+    let mut running = Value::Null;
+    for n in 0..9 {
+        let mut p = current.clone();
+        p["name"] = json!(format!("Waiting {n}"));
+        running=post(&app,&user,"backtest",json!({"profile":p,"symbol":"ETH_USDT","start":"2025-01-01","end":"2025-01-02","sample_seconds":60}),true).await;
+    }
+    let recent = read(&app, &user, "jobs").await;
+    assert_eq!(recent["has_more"], true);
+    assert_eq!(recent["research_jobs"].as_array().unwrap().len(), 8);
+    let past = read(
+        &app,
+        &user,
+        "jobs?q=EARLIEST+eth_usdt+2025-01-01&status=done",
+    )
+    .await;
+    assert_eq!(past["research_jobs"][0]["id"], id);
+    assert_eq!(past["has_more"], false);
+    assert_eq!(
+        read(&app, &user, "jobs?q=waiting&status=active&offset=8").await["research_jobs"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let filter = format!("jobs?strategy_id=history-check&version={hash}");
+    assert_eq!(
+        read(&app, &user, &filter).await["research_jobs"][0]["id"],
+        id
+    );
+    post(
+        &app,
+        &user,
+        "jobs/delete",
+        json!({"ids":[id,running["id"]]}),
+        false,
+    )
+    .await;
+    post(&app, &other, "jobs/delete", batch.clone(), false).await;
+    post(&app, &user, "jobs/delete", batch, true).await;
+    assert_eq!(read(&app, &user, &filter).await["research_jobs"], json!([]));
+    post(
+        &app,
+        &user,
+        "job/restore-profile",
+        json!({"id":id,"revision":3}),
+        false,
+    )
+    .await;
+    let path = "runner/history?strategy_id=history-check";
+    let list = read(&app, &user, path).await;
+    assert_eq!(list["tasks"][0]["strategy_fingerprint"], hash);
+    let path = format!("{path}&task_id={}", task["id"].as_str().unwrap());
+    assert_eq!(read(&app, &user, &path).await["task_id"], task["id"]);
+    for (who, p) in [
+        (&other, path.clone()),
+        (&user, path.replace("history-check", "another-id")),
+    ] {
+        assert_eq!(
+            call(&app, who, "GET", &format!("/api/desk/{p}"), Value::Null)
+                .await
+                .0,
+            404
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn history_amount_is_per_request_and_does_not_replace_launch_capital() -> Result<()> {
     let root = tempfile::tempdir()?;
     let db = Store::open(root.path()).await?;

@@ -116,3 +116,69 @@ test('导入原生持仓量脚本，仅创建副本，桌面与手机布局可�
   expect((await download).suggestedFilename()).toBe('HS-OI-BTC-N-2.qxs')
   expect(errors).toEqual([])
 })
+
+test('本金仓位公式通过源码、MCP 校验参数和图形编辑器往返', async ({ page }) => {
+  const errors: string[] = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  await connect(page)
+  await page.goto(base + '/#strategies')
+  await page.locator('#script-profile').click()
+  const status = page.locator('#script-message'),
+    editor = page.locator('#script-code')
+  await expect(status).toContainText('编译通过')
+  const source = [
+    'qxs 1',
+    'strategy CASH-FORMULA "初始本金公式"',
+    'symbol ETH_USDT',
+    'period 5m',
+    'input float exposure = 2 range 0.1 15',
+    'set leverage = 2',
+    'long = price > 0',
+    'size_principal = IF(side > 0, exposure, exposure / 2)',
+    'stop_long = 2',
+  ].join('\n')
+  await editor.fill(source)
+  await expect(page.locator('#script-mcp')).toBeDisabled()
+  await editor.press('Control+Enter')
+  await expect(status).toContainText('编译通过')
+  await expect(page.locator('#script-summary')).toContainText('本金保证金公式')
+  await page.locator('#script-jumps').getByText('仓位', { exact: true }).click()
+  expect(
+    await editor.evaluate((s: HTMLTextAreaElement) => s.value.slice(s.selectionStart, s.selectionEnd)),
+  ).toMatch(/^size_principal =/)
+  await page.evaluate(() =>
+    Object.defineProperty(navigator, 'clipboard', {
+      value: {
+        writeText: async (s: string) => {
+          document.body.dataset.lastCopy = s
+        },
+      },
+      configurable: true,
+    }),
+  )
+  await page.locator('#script-mcp').click()
+  await expect(status).toContainText('已复制 strategy_check')
+  const copy = JSON.parse((await page.locator('body').getAttribute('data-last-copy'))!)
+  expect(copy).toEqual({ strategy_id: 'CASH-FORMULA', source, revision: expect.any(Number) })
+  await page.locator('#script-copy').click()
+  await expect(page.locator('#import-fields')).toContainText('本金保证金公式')
+  await page.locator('#import-save').click()
+  await expect(page.locator('#import-dialog')).toBeHidden()
+  await page.locator('[data-strategy-step="4"]').click()
+  await page.locator('[data-risk-tab=size]').click()
+  await expect(page.locator('#sizing-method')).toHaveValue('principal')
+  await expect(page.locator('#sizing-expression')).toBeVisible()
+  await expect(page.locator('#sizing-expression')).toHaveValue(/IF/i)
+  await page.locator('#sizing-method').selectOption('lot_formula')
+  await expect(page.locator('#sizing-expression-unit')).toHaveText('张')
+  await page.locator('#sizing-expression').fill('FLOOR(principal / 10)')
+  await page.locator('#save-profile').click()
+  await expect(page.locator('#save-profile')).toBeDisabled()
+  await page.reload()
+  await page.locator('[data-profile-id="CASH-FORMULA"]').first().click()
+  await page.locator('#script-profile').click()
+  await expect(status).toContainText('编译通过')
+  await expect(page.locator('#script-summary')).toContainText('张数公式')
+  await expect(editor).toHaveValue(/FLOOR\(principal \/ 10\)/i)
+  expect(errors).toEqual([])
+})

@@ -946,7 +946,8 @@ body::before {
 #profile-versions strong.latest {background:#b1e47d17;color:var(--lime)}
 #profile-versions b {font-size:14px;font-weight:550;overflow-wrap:anywhere}
 #profile-versions small {display:block;margin-top:5px;font-size:12px;color:var(--muted)}
-#profile-versions .version-actions {display:flex;gap:14px;align-items:center}
+#profile-versions .version-actions {display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+#profile-versions .version-actions a {font-size:12px}
 #profile-versions .version-actions button {min-height:32px;font-size:12px;padding:5px 10px}
 #profile-versions-note:empty {display:none}
 @media(max-width:1270px){

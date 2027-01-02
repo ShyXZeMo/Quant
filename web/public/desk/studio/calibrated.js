@@ -58,13 +58,64 @@ const QuantCalibration=(()=>{
       for(const part of path)target=target[part];
       target[key]=f.type==="number"?Number((f.valueAsNumber/Number(f.dataset.scale)).toPrecision(14)):f.value.trim();
     }
+    const m=draft.execution_modules;
+    const mode=$("cal-principal-mode")?.value;
+    if(mode&&mode!=="off"){
+      const notional=$("cal-principal-cap").value;
+      m.allocation.principal={
+        base_usdt:$("cal-principal-base").valueAsNumber,rounding:mode,notional,
+        scale_budget:$("cal-principal-budget").checked,
+        scale_targets:$("cal-principal-targets").checked
+      };
+      if(notional==="none")m.context.cap=0;
+    }else delete m.allocation.principal;
     return draft;
+  }
+  function principalFields(grid,m){
+    const saved=m.allocation.principal||QuantPrincipal.defaults(m);
+    function choice(id,label,value,options){
+      const host=el("label",label),select=el("select");
+      select.id="cal-principal-"+id;
+      for(const [v,text] of options)select.add(new Option(text,v));
+      select.value=value;host.append(select);grid.append(host);
+      return select;
+    }
+    const mode=choice("mode","按本金等比例开仓",m.allocation.principal?saved.rounding:"off",
+      [["off","未启用"],["exact","精确等比（整数倍）"],["down","向下取整"]]);
+    const label=el("label","基准本金 · USDT"),base=el("input");
+    base.type="number";base.id="cal-principal-base";base.min=1e-8;base.step="any";base.required=true;
+    base.value=String(saved.base_usdt);label.append(base);grid.append(label);
+    const cap=choice("cap","名义上限方式",saved.notional,
+      [["fixed","保留固定金额"],["scaled","随分配本金等比"],["none","不设策略名义上限"]]);
+    for(const [id,text,value] of [["budget","风险上限同比变化",saved.scale_budget],["targets","保护净额同比变化",saved.scale_targets]]){
+      const check=el("input"),host=el("label",text,"cal-principal-check");
+      check.type="checkbox";check.id="cal-principal-"+id;check.checked=value;host.prepend(check);grid.append(host);
+    }
+    const preview=el("p","","form-note");preview.id="cal-principal-preview";grid.after(preview);
+    const refresh=()=>{
+      const active=mode.value!=="off";
+      for(const field of grid.querySelectorAll("label"))field.hidden=!active&&!field.contains(mode);
+      const amount=$("cal-context-cap"),unbounded=active&&cap.value==="none";
+      amount.closest("label").hidden=unbounded;
+      amount.required=!unbounded;
+      base.required=active;
+      preview.hidden=!active;
+      preview.textContent=active?QuantPrincipal.label(read().execution_modules):"";
+    };
+    grid.oninput=refresh;
+    grid.onchange=refresh;
+    $("cal-costs-simulation-capital").oninput=$("cal-context-cap").oninput=refresh;
+    refresh();
   }
   function issue(p){
     const invalid=all("#calibration-editor input").find(n=>n.willValidate&&!n.validity.valid);
     if(invalid)return {node:invalid,message:"请核对 "+invalid.closest("label").textContent};
     if(!p.name.trim()||!/^[a-zA-Z0-9_-]{1,48}$/.test(p.id)||p.id==="baseline")return {node:$("cal-id"),message:"请核对名称和 ID。"};
     const a=p.execution_modules.allocation;
+    const q=QuantPrincipal.quote(p.execution_modules,p.execution_modules.costs.simulation.capital);
+    if(q?.error)return {node:$("cal-principal-base"),message:q.error};
+    if(a.principal?.notional!=="none"&&!(p.execution_modules.context.cap>0))
+      return {node:$("cal-context-cap"),message:"请填入正数名义上限，或在等比开仓中选择不设策略名义上限。"};
     if(a.deep_pullback!=null&&a.deep_pullback<=a.pullback)return {node:$("cal-allocation-deep_pullback"),message:"第二次回踩幅度须大于常规首次回踩幅度。"};
     return null;
   }
@@ -74,7 +125,7 @@ const QuantCalibration=(()=>{
     if(!is(p))return;
     const ready=panel().dataset.ready==="true";
     renderDeleteControl();
-    for(const item of all("#calibration-editor input"))item.disabled=locked||item.id==="cal-id"&&!state.isNew;
+    for(const item of all("#calibration-editor input,#calibration-editor select"))item.disabled=locked||item.id==="cal-id"&&!state.isNew;
     $("cal-select").disabled=locked;
     $("cal-run").disabled=!ready||locked||state.isNew||state.dirty;
     $("cal-run").title=state.isNew||state.dirty?"先保存此版本":ready?"进入回测页":"请先导入对应的归档";
@@ -141,8 +192,9 @@ const QuantCalibration=(()=>{
     input(setup,"id","策略 ID",p.id);
     input(setup,"costs.simulation.capital","期初权益 · USDT",m.costs.simulation.capital);
     input(setup,"context.leverage","杠杆倍数",c.leverage);
-    input(setup,"context.cap","名义上限 · USDT",c.cap);
+    input(setup,"context.cap","名义上限 · USDT",c.cap??0);
     input(setup,"risk.daily_losses","日内连续亏损暂停 · 笔",m.risk.daily_losses);
+    principalFields(grid("本金模块","每次回测按期初权益换算。分仓规则、历史信号与费用保留原配置。"),m);
     const plan=grid("分仓与风险","两档回踩均以首仓成交价为基准。信号规则可按条件调整首次回踩。");
     for(const [k,title,scale] of [["pilot","计划首仓 · %"],["pilot_risk_share","首仓风险占比 · %",100],
       ["risk_pct","单笔风险 · %"],["budget","风险上限 · USDT"],["pullback","常规首次回踩 · %",100],["deep_pullback","第二次回踩 · %",100],["delay_secs","追加间隔 · 秒"],["lookback_secs","回看窗口 · 秒"]])
@@ -155,7 +207,7 @@ const QuantCalibration=(()=>{
     for(const r of [...m.entry_rules,...m.pullback_rules]){
       const row=el("div");
       row.append(el("strong",r.tag),el("code",r.when));
-      for(const [key,v] of Object.entries(r.set||{}))row.append(el("small",key+" = "+v));
+      for(const [key,v] of Object.entries({...r.set,...r.compute}))row.append(el("small",key+" = "+v));
       rules.append(row);
     }
     const remove=button("移除策略",()=>$("delete-profile").click(),"text-link");remove.id="cal-remove";

@@ -31,6 +31,9 @@ pub enum Var {
     Peak,
     Equity,
     Capacity,
+    Principal,
+    Leverage,
+    LotSize,
     Adds,
     Deviation,
     EventScore,
@@ -73,6 +76,9 @@ impl Var {
             "PEAK" => Self::Peak,
             "EQUITY" => Self::Equity,
             "CAPACITY" => Self::Capacity,
+            "PRINCIPAL" => Self::Principal,
+            "LEVERAGE" => Self::Leverage,
+            "LOT_SIZE" => Self::LotSize,
             "ADDS" => Self::Adds,
             "DEVIATION" => Self::Deviation,
             "EVENT_SCORE" => Self::EventScore,
@@ -167,7 +173,7 @@ impl Scope {
             Deviation | ReduceLong | ReduceShort => false,
             Side => matches!(self, Self::Filter | Self::Holding | Self::Sizing),
             Entry | Adds => matches!(self, Self::Holding | Self::Sizing),
-            Capacity => self == Self::Sizing,
+            Capacity | Principal | Leverage | LotSize => self == Self::Sizing,
             Gain | Age | Net | Peak => self == Self::Holding,
         }
     }
@@ -354,6 +360,9 @@ impl Formula {
     }
 
     pub(super) fn check_percent(&self, max: f64, allow_max: bool) -> Result<()> {
+        self.check_value(max, allow_max, "百分比")
+    }
+    pub(super) fn check_value(&self, max: f64, allow_max: bool, unit: &str) -> Result<()> {
         if self
             .0
             .iter()
@@ -367,10 +376,10 @@ impl Formula {
             }
             let v = self
                 .eval(&Empty, &State::default())
-                .context("常量百分比无效")?;
+                .with_context(|| format!("常量{unit}无效"))?;
             ensure!(
                 v > 0. && (v < max || allow_max && v == max),
-                "百分比越界 {v}"
+                "{unit}越界 {v}"
             );
         }
         Ok(())

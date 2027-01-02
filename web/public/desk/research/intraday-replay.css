@@ -98,14 +98,14 @@
   position:absolute;pointer-events:none;user-select:none;padding:6px 8px;box-sizing:border-box;
   width:max-content;max-width:min(238px,calc(100% - 12px));border:1px solid #d2e8da42;border-radius:9px;
   background:#18231d;color:#f2faf5;box-shadow:inset 0 1px 0 #ffffff16,0 3px 14px #0003;
-  font:11px/15px var(--mono);font-variant-numeric:tabular-nums;
+  font:12px/17px var(--mono);font-variant-numeric:tabular-nums;padding-top:1px;
 }
 #ir-empty:not([hidden]) ~ #ir-order-tip,#ir-order-tip[hidden] {display:none}
 #ir-order-tip div {display:flex;align-items:baseline;justify-content:space-between;gap:8px}
 #ir-order-tip span {color:#c5d3ca;flex:none}
 #ir-order-tip b {font:inherit;font-weight:600;text-align:right;overflow-wrap:anywhere}
-#ir-order-tip[data-side="buy"] div:first-child span {color:#66edbb;font-weight:700}
-#ir-order-tip[data-side="sell"] div:first-child span {color:#ff948b;font-weight:700}
+#ir-order-tip[data-side="buy"] div:first-of-type span {color:#66edbb;font-weight:700}
+#ir-order-tip[data-side="sell"] div:first-of-type span {color:#ff948b;font-weight:700}
 @supports ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))) {
   #ir-order-tip {
     background:linear-gradient(145deg,#d3f8dc1c,transparent 72%),rgba(16,26,21,.58);

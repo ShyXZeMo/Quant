@@ -54,6 +54,15 @@
         if(!index)tag.classList.add("latest");
         const date=row.created?timeFmt(row.created,{year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit"}):"内置版本";
         meta.append(el("b",row.name),el("small",date+(row.boundary?" · 最近 100 次记录的起点":"")+(!index?" · 最新保存":"")));
+        if(row.strategy_fingerprint){
+          const digest=el("small","#"+row.strategy_fingerprint.slice(0,10));
+          digest.title=row.strategy_fingerprint;meta.append(digest);
+          const link=el("a","查看回测","text-link");
+          link.href="/research/?"+new URLSearchParams({history_profile:id,history_version:row.strategy_fingerprint})+"#records";
+          link.target="_blank";link.rel="noopener";
+          link.setAttribute("aria-label","查看回测 v"+row.revision);
+          actions.append(link);
+        }
         for(const copy of [false,true]){
           if(copy&&state.readOnly)continue;
           const label=copy?"复制为新策略":"导出";

@@ -69,6 +69,7 @@ function renderJob(job){
   $("fresh").hidden=!(job.reused_report);
   $("report-tabs").hidden=$("report-orders").hidden=true;
   state.toolbar?.render(job);
+  ResearchHistory.report(job);
   if(job.status==="done"&&job.result){
     renderResult(job);
     if(job.summary_only)summaryActions(job);
@@ -93,7 +94,8 @@ function renderJob(job){
       actions.append(save);box.insertBefore(actions,box.querySelector("details"));
       $("report-tabs").hidden=false;
       state.orders?.attach(job,state.section==="replay"&&state.tester);
-      showReport(state.toolbar?.reportTab()||(job.result.order_fills?.length?"orders":"metrics"));
+      const tab=state.toolbar?.reportTab();
+      showReport(ResearchHistory.takeTab(job.id)||tab||(job.result.order_fills?.length?"orders":"metrics"));
     }
   }
   else if(active(job)){
@@ -108,8 +110,15 @@ function jobButton(row){
   const open=node("button",undefined,"job-row");
   open.type="button";open.classList.toggle("selected",row.id===state.selected);
   const label=node("span");
+  const version=ResearchHistory.caption(row);
   const tag=row.summary_only?"仅汇总":row.estimated_marks?"临时估算":row.revised_from?"官方重算":"";
   label.append(node("b",(tag?tag+" · ":"")+(row.name||row.symbol)),node("small",row.symbol+QuantExecution.groupNote(row)+" · "+displayTime(row.start)+" → "+displayTime(row.end)+" 北京时间"));
+  if(version){
+    const mark=node("small",version+" · "+row.id.slice(0,6),"history-version");
+    mark.title=(row.profile_id||row.profile?.id||"")+" · "+row.strategy_fingerprint;
+    label.append(mark);
+    if(row.created_at)label.append(node("small","创建于 "+stamp(row.created_at)));
+  }
   const metrics=row.result||row,completed=row.status==="done",hasReturn=completed&&Number.isFinite(metrics.return_pct);
   const value=node("strong",hasReturn?percent(metrics.return_pct):active(row)?jobPhase(row):titles[row.status]||row.status);
   if(active(row))value.dataset.direction="working";
@@ -131,29 +140,26 @@ function reportStart(){
     const link=node("a","查看回测记录 →","text-link");link.href="#records";box.append(link);
   }
 }
-function matchingJobs(jobs,query,status){
-  const term=query.trim().toLowerCase();
-  return jobs.filter(row=>(!status||(status==="active"?active(row):row.status===status))&&
-    [row.name,row.symbol,displayTime(row.start),displayTime(row.end)].join(" ").toLowerCase().includes(term));
-}
 function renderHistory(){
   const list=$("history");list.replaceChildren();
-  const rows=matchingJobs(state.jobs,$("history-query").value,$("history-status").value);
-  $("history-count").textContent="显示 "+rows.length+" / 已加载 "+state.jobs.length;
+  const rows=state.jobs;
+  $("history-count").textContent="已显示 "+rows.length+" 份"+(state.moreJobs?" · 还有更多":"");
   $("more-jobs").hidden=!state.moreJobs;
   $("more-jobs").disabled=state.listing;
-  if(!rows.length)list.append(node("p",state.jobs.length?"已加载的记录中没有匹配项。":"暂无回测记录。","empty"));
+  if(!rows.length)list.append(node("p",ResearchHistory.filtered()?"没有匹配的回测记录。":"暂无回测记录。","empty"));
   for(const row of rows){
     const item=node("div",undefined,"job-record");
     item.append(jobButton(ResearchFollows.owns(row.id)?{...row,name:"首轮 · "+(row.name||row.symbol)}:row));
     if(!active(row)&&!ResearchFollows.owns(row.id)&&state.session?.can_write){
+      item.prepend(ResearchHistory.checkbox(row));
       const del=node("button","删除","job-delete");del.type="button";del.setAttribute("aria-label","删除 "+(row.name||row.symbol)+" "+displayTime(row.start)+" 回测");
       del.disabled=state.busy;
-      del.onclick=()=>{if(window.confirm("删除这份回测记录和报告？"))removeJob(row.id);};
+      del.onclick=()=>ResearchHistory.remove([row.id]);
       item.append(del);
     }
     list.append(item);
   }
+  ResearchHistory.sync();
   syncButtons();
 }
 let historyTimer;
@@ -171,6 +177,9 @@ function watchHistory(){
       if(scope===state.scope&&version===state.listRequest)Object.assign(row,next);
     }));
     if(scope!==state.scope||version!==state.listRequest)return;
+    if($("history-status").value==="active"&&pending.some(row=>!active(row))){
+      listJobs().catch(ResearchHistory.error);return;
+    }
     renderHistory();watchHistory();
   },3000);
 }
@@ -179,10 +188,10 @@ async function listJobs(more=false){
   const offset=more?state.jobs.length:0;
   state.listing=true;$("more-jobs").disabled=true;
   try{
-    const data=await read("/api/jobs"+(offset?"?offset="+offset:""));
+    const data=await read("/api/jobs"+ResearchHistory.params(offset));
     if(request!==state.listRequest||scope!==state.scope)return;
     const rows=data.research_jobs??[];
-    state.moreJobs=rows.length===8;
+    state.moreJobs=data.has_more??(rows.length===8);
     const combined=more?[...state.jobs,...rows]:rows;
     state.jobs=[...new Map(combined.map(row=>[row.id,row])).values()];
     renderHistory();reportStart();watchHistory();
@@ -250,7 +259,7 @@ function backtestBody(fresh=false,allHistory=false,align=true){
   if(tradeArchive(p))body.trade_archive=tradeArchive(p).id;
   if(!archive)body.sample_seconds=Number(clocks.sample.value);
   const input=researchProfile(p);
-  if(input===p&&$("profile").value!==DRAFT){
+  if(input===p&&!pinnedProfile()){
     if(!Number.isInteger(state.revision))throw new Error("未读取到策略库版本，请刷新后重试。");
     body.strategy_id=p.id;body.revision=state.revision;
   }else body.profile=input;
@@ -272,12 +281,6 @@ async function submit(event){
       if(location.hash.startsWith("#job="))history.replaceState(null,"","#job="+job.id);
       view(job.id,job);await listJobs();
     }
-  });
-}
-async function removeJob(id){
-  await mutate(async scope=>{
-    await api("/api/jobs/delete",{id});
-    if(scope===state.scope){if(id===state.selected)blankViewer();await Promise.all([listJobs(),ResearchFollows.refresh()]);}
   });
 }
 async function cancel(){
@@ -399,14 +402,14 @@ function start(){
   window.addEventListener("hashchange",route);
   route();
   for(const button of document.querySelectorAll("[data-report]"))button.onclick=()=>showReport(button.dataset.report);
-  $("history-query").oninput=$("history-status").onchange=renderHistory;
+  ResearchHistory.init();
   $("more-jobs").onclick=()=>listJobs(true).catch(error=>{$("message").textContent=error.message;});
   defaultDates(null);
   $("profile").onchange=()=>{
     $("chart-sync-note").textContent="";
     if(location.hash.startsWith("#job="))state.customDates=false;
     const userId=state.session?.user?.id;
-    if(userId&&profile()&&$("profile").value!==DRAFT){
+    if(userId&&profile()&&!pinnedProfile()){
       try{localStorage.setItem("research-profile:"+userId,profile().id);}catch{}
     }
     if(location.hash.startsWith("#profile=")){

@@ -117,16 +117,21 @@ function chartTipRow(label,value){
   return row;
 }
 
-function placeChartTip(box,plot,x,y,touch=false){
+function placeChartTip(box,floating,plot,x,y,touch=false){
   const width=box.offsetWidth,height=box.offsetHeight;
   const left=plot.left,right=plot.right-width,bottom=plot.bottom-height;
   // In a short chart let the glass overlap the toolbar before the time axis or the panel below.
   const top=Math.max(3,Math.min(plot.top,bottom));
-  // On a phone stay opposite the finger. On desktop follow the pointer until the plot edge.
+  // A stable edge keeps the handle reachable as the pointer travels to it.
+  if(!touch){
+    if(!box.dataset.edge)box.dataset.edge=x>(plot.left+plot.right)/2?"left":"right";
+    x=box.dataset.edge==="left"?plot.right:plot.left;
+    y=null;
+  }
   const roomLeft=x-left>=width+10;
   const preferLeft=roomLeft&&(touch?x>(plot.left+plot.right)/2:x+12>right);
   const maxX=Math.max(right,Math.min(x+12,box.offsetParent.clientWidth-width-4));
-  const atX=touch?(preferLeft?left:maxX):preferLeft?x-width-12:x+12;
+  const atX=preferLeft?left:maxX;
   const atY=touch||y==null?top:y-height/2;
   let px=Math.max(left,Math.min(atX,maxX)),py=Math.max(top,Math.min(atY,bottom));
   // Prefer the usual position on a tie. Only try corners on the same side of
@@ -147,15 +152,17 @@ function placeChartTip(box,plot,x,y,touch=false){
       if(area<best){px=cx;py=cy;best=area;}
     }
   }
-  box.style.transform="translate3d("+Math.round(px)+"px,"+Math.round(py)+"px,0)";
+  floating.place(px,py,Math.min(left,Math.max(3,right)),3,
+    Math.min(box.offsetParent.clientWidth-width-4,Math.max(left,right)),Math.max(3,bottom),true);
 }
 
-function createCandleTip(id,volumeUnit=()=>"张"){
+function createCandleTip(id,volumeUnit=()=>"张",events={}){
   const box=document.createElement("div"),time=document.createElement("time"),fields=document.createElement("div");
   box.id=id;box.className="tc-candle-tip";box.hidden=true;box.setAttribute("role","tooltip");
   const extras=document.createElement("div");
   extras.className="tc-tip-extra";
   box.append(time,fields,extras);
+  const floating=chartFloat(box,"K 线数据窗",events);
   const numbers=[];
   for(const [key,label] of [["open","开"],["high","高"],["low","低"],["close","收"],["volume","量"]]){
     const row=chartTipRow(label,""),value=row.lastElementChild;
@@ -181,11 +188,11 @@ function createCandleTip(id,volumeUnit=()=>"张"){
       extras.replaceChildren(...rows.map(([name,value])=>chartTipRow(name,value)));
     }
     box.hidden=false;
-    box.classList.toggle("tc-tip-tight",plot.bottom-plot.top<116);
-    extras.hidden=!rows.length||plot.bottom-plot.top<115+rows.length*16;
-    placeChartTip(box,plot,x,y,touch);
+    box.classList.toggle("tc-tip-tight",plot.bottom-plot.top<141);
+    extras.hidden=!rows.length||plot.bottom-plot.top<141+rows.length*17;
+    placeChartTip(box,floating,plot,x,y,touch);
   }
-  return {box,show};
+  return {box,show,floating};
 }
 
 function chartSignalTags(triggers,side,bar,frame,latest){
@@ -1366,6 +1373,7 @@ function createGateCandleChart(mountPoints=null) {
     // The browser top layer escapes narrow, clipped chart panes without a modal backdrop.
     (panel.showPopover?root:document.body??root).append(panel);
     let anchor=null,button=null,painted="",mode=null,leaveTimer=null;
+    const floating=chartFloat(panel,"信号与执行详情",{start:()=>{hold();if(mode==="hover")mode="pinned";},escape:()=>close(true)});
     function hold(){
       clearTimeout(leaveTimer);leaveTimer=null;
     }
@@ -1386,7 +1394,7 @@ function createGateCandleChart(mountPoints=null) {
     };
     function close(restoreFocus=false){
       if(!anchor)return;
-      hold();mode=null;
+      hold();floating.cancel();mode=null;
       const previous=button;
       previous.setAttribute("aria-expanded","false");
       if(restoreFocus)previous.focus?.({preventScroll:true});
@@ -1414,8 +1422,7 @@ function createGateCandleChart(mountPoints=null) {
       const h=panel.offsetHeight;
       const px=beside?(x+gap+width<=right?x+gap:x-gap-width):x-width/2;
       const py=beside?y-h/2:down?y+18:y-18-h;
-      panel.style.left=Math.round(Math.max(left,Math.min(right-width,Math.max(start,px))))+"px";
-      panel.style.top=Math.round(Math.max(top,Math.min(bottom-h,py)))+"px";
+      floating.place(Math.max(start,px),py,left,top,right-width,bottom-h);
     }
     function paintSummary(tags){
       const tag=tags[0];
@@ -1521,6 +1528,7 @@ function createGateCandleChart(mountPoints=null) {
     cancelHover();
     if(guide)guide.hidden=stamp.hidden=true;
     selection=null;inspectionPoint=null;
+    candleTip.floating.cancel();delete tip.dataset.edge;
     if(!tip.hidden){
       tip.hidden=true;canvas.removeAttribute("aria-describedby");
     }
@@ -2079,7 +2087,7 @@ function createGateCandleChart(mountPoints=null) {
       }
     }
     function inspect(ev){
-      if(!active||!plot||!inspectView||markerLayer.decision.open)return;
+      if(!active||!plot||!inspectView||markerLayer.decision.open||candleTip.floating.dragging)return;
       const repaint=!!activeMarker;
       activeMarker=null;
       const point=pointFor(ev,ev.pointerType==="touch");
@@ -2089,7 +2097,7 @@ function createGateCandleChart(mountPoints=null) {
         return;
       }
       inspectionPoint=point;
-      if(next===selection&&!tip.hidden&&point.y!==null){placeChartTip(tip,plot,point.x,point.y,point.pinned);return;}
+      if(next===selection&&!tip.hidden&&point.y!==null){if(point.pinned)placeChartTip(tip,candleTip.floating,plot,point.x,point.y,true);return;}
       selection=next;
       if(repaint)draw();else inspectView();
     }
@@ -2145,7 +2153,10 @@ function createGateCandleChart(mountPoints=null) {
     function release(ev){
       if(!pointers.has(ev.pointerId))return;
       const pinching=pointers.size>1;
-      if(ev.pointerType==="touch"||ev.type!=="pointerup")dismiss();
+      if(ev.pointerType==="touch"&&ev.type==="pointerup"&&press.held&&!pinching){
+        // Keep a long-press reading until the next tap or explicit dismissal.
+        cancelHover();
+      }else if(ev.pointerType==="touch"||ev.type!=="pointerup")dismiss();
       else if(!pinching&&ev.pointerId!==closingPress)inspect(ev);
       closingPress=null;
       pointers.delete(ev.pointerId);restartGesture();
@@ -2159,16 +2170,17 @@ function createGateCandleChart(mountPoints=null) {
       if(activeMarker)draw();else inspectView?.();
     }
     surface.addEventListener("pointerleave",ev=>{
+      if(candleTip.floating.contains(ev.relatedTarget)){cancelHover();return;}
       if(ev.pointerType!=="touch"&&!pointers.size&&(inspectionPoint||pendingHover))dismiss();
     });
-    surface.addEventListener("blur",dismiss);
+    surface.addEventListener("blur",ev=>{if(!candleTip.floating.contains(ev.relatedTarget))dismiss();});
     if(isPrice){
       function insideDecision(ev){
         return markerLayer.contains(ev.target)||markerLayer.decision.contains(ev.target);
       }
       document.addEventListener("pointerdown",ev=>{
         if(gestureSurface&&ev.target!==gestureSurface&&ev.pointerType==="touch")gesture?.press.cancel();
-        if(insideDecision(ev))return;
+        if(insideDecision(ev)||candleTip.floating.contains(ev.target))return;
         markerLayer.decision.close();
         if(!navigationSurfaces.has(ev.target))dismiss();
         if(activeMarker)leaveTradeMarker();
@@ -2253,7 +2265,11 @@ function createGateCandleChart(mountPoints=null) {
     priceEl=node("b","tc-price"); infoEl=node("span","tc-indicators");
     emptyEl=node("div","tc-empty","正在读取行情…");
     markerLayer=node("div","tc-trade-markers");
-    candleTip=createCandleTip(mountPoints?"tc-preview-tip":"tc-candle-tip",()=>chartQuantityUnit(symbol));
+    const dismissTip=()=>{clearInspection();inspectView?.();};
+    candleTip=createCandleTip(mountPoints?"tc-preview-tip":"tc-candle-tip",()=>chartQuantityUnit(symbol),{
+      start:cancelHover,escape:dismissTip,
+      leave:ev=>{if(!navigationSurfaces.has(ev.relatedTarget)&&!root.contains(ev.relatedTarget))dismissTip();}
+    });
     tip=candleTip.box;
     guide=node("i","tc-price-guide");stamp=node("span","tc-guide-time");
     guide.hidden=stamp.hidden=true;
@@ -2983,7 +2999,7 @@ function createGateCandleChart(mountPoints=null) {
     const line=(x1,y1,x2,y2,color,width=1)=>{
       ctx.beginPath(); ctx.strokeStyle=color;ctx.lineWidth=width;ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.stroke();
     };
-    ctx.font='11px Consolas, monospace';ctx.textBaseline="middle";ctx.textAlign="left";
+    ctx.font='12px Consolas, monospace';ctx.textBaseline="middle";ctx.textAlign="left";
     const intervals=Math.max(1,Math.min(5,Math.floor((priceBottom-top)/23)));
     for(let i=0;i<=intervals;i++){
       const row=top+i*(priceBottom-top)/intervals;
@@ -3015,7 +3031,7 @@ function createGateCandleChart(mountPoints=null) {
       }
       ctx.setLineDash([]);
       ["#7496ae","#c4a66e","#7496ae"].forEach((color,j)=>{
-        ctx.beginPath();ctx.strokeStyle=color;ctx.lineWidth=1;
+        ctx.beginPath();ctx.strokeStyle=color;ctx.lineWidth=1.25;
         let previous=null;
         for(let i=0;i<visible.length;i++){
           if(!bands[i]){previous=null;continue;}

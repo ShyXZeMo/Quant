@@ -60,6 +60,7 @@ const ModuleTemplates=(()=>{
       const preset=ComponentExecution.create({id:p.dataset,...p.context,symbol:model.contract},model);
       const only=(stage,title,patch={})=>add(stage,title,{projection:{...preset,...patch,context:p.context}});
       only("signalClock","首笔确认与独立参照");
+      only("principal","按本金等比例开仓",{allocation:{principal:QuantPrincipal.defaults(p)}});
       only("matching","标准分批与净收益保护");
       only("fineStop","ATR 距离 · 1% 至 4%");
       only("fineTake","分批净收益目标");
@@ -107,7 +108,8 @@ const ModuleTemplates=(()=>{
       case "price":return c.price.kind==="ensemble"?"组合评分":cadence(c.price.calibration.fit.window);
       case "ladder":return c.ladder.levels.length+" 档 · 累计 "+c.ladder.levels.at(-1)[1]*100+"%";
       case "signalClock":return "参照 "+px.reference.notional+" USDT · 间隔 "+px.reference.cooldown+" 秒";
-      case "matching":return "上限 "+px.context.cap+" USDT · 首仓 "+px.allocation.pilot+"%";
+      case "principal":return "基准 "+px.allocation.principal.base_usdt+" USDT · "+({none:"不设名义上限",scaled:"上限等比",fixed:"固定上限"})[px.allocation.principal.notional];
+      case "matching":return QuantPrincipal.label(px)+" · 首仓 "+px.allocation.pilot+"%";
       case "all":return (m?.minutes?m.minutes+" 分钟 · ":"")+"全部已启用组件";
       default:return px?QuantDesk.platform(px.context.venue)+" · "+px.context.contract+" · "+px.context.interval+" 秒":"已存参数";
     }

@@ -769,7 +769,7 @@ impl Research {
             let c = super::calibration::online::program(self)?;
             let cfg = c.profile.execution_modules;
             let mut plan = c.plan;
-            plan.strategy.risk.max_notional_usdt = Some(cfg.context.cap);
+            plan.strategy.risk.max_notional_usdt = cfg.sizing()?.cap;
             plan.strategy.leverage = cfg.context.leverage;
             return Ok((plan, cfg.costs.simulation));
         }

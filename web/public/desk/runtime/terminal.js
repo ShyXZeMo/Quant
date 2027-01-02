@@ -189,7 +189,7 @@ const QuantRun=(()=>{
     if(review&&!confirm(t.isolation?
       "请在交易所核对 "+t.symbol+" 的委托、成交和仓位。确认该合约无持仓、挂单和保护委托，并只结束此任务？其他逐仓任务继续运行。":
       "请先在交易所核对委托、成交和仓位。确认交易所已无持仓和挂单，并结束此任务？"))return;
-    if(stop&&t.remote&&!confirm("停止发送新委托并转入待对账。已有仓位和保护单不会自动平仓或撤销，确认停止？"))return;
+    if(stop&&t.remote&&!confirm("暂停发送新委托？已有仓位和保护单不会自动平仓或撤销。可在“监控与迭代”中核验后结束任务。"))return;
     if(!stop&&!review&&(m.job.direct||t?.remote||!t&&m.accounts.length||t&&!m.accounts.some(a=>a.id===t.account_id))){
       QuantLaunch.open(t?.account_id||QuantAccounts.current(),job_id);return;
     }
@@ -240,8 +240,9 @@ const QuantRun=(()=>{
     ui().init({choose,control,refresh,remove,selectProfile,
       selectChart:s=>{m.chartSymbol=s;render();},
       selectCandidate:key=>{m.candidate=key;ui().flow(context());}});
-    $("activity-more").onclick=earlier;
-    $("activity-refresh").onclick=refresh;
+    QuantLedgerHistory.init();
+    $("activity-more").onclick=()=>QuantLedgerHistory.browsing()?QuantLedgerHistory.earlier():earlier();
+    $("activity-refresh").onclick=()=>{QuantLedgerHistory.reload();refresh();};
     $("activity-apply").onclick=()=>{
       m.side=$("activity-side").value;
       m.filterSymbol=$("activity-symbol").value.trim().toUpperCase();

@@ -350,7 +350,7 @@ impl Flow {
         }
         while let Some((requested, total)) = self.releases.pop_front() {
             let Some(a) = &mut self.active else { continue };
-            let n = a.reduction(total)?;
+            let n = a.reduction(d, total)?;
             if n == 0 {
                 continue;
             }

@@ -173,7 +173,7 @@ fn describe(
         "direct":true,"status":"direct","source":run.source,"exchange":run.exchange,
         "symbol":run.symbol,"sample_seconds":run.sample_seconds,
         "timing":s.timing,"evaluation_ms":super::ticks::cadence(run,s),"start":"","end":"",
-        "revision":run.revision,"research_settings":run.research_settings,
+        "revision":run.revision,"strategy_fingerprint":super::report::strategy_fingerprint(&run.profile),"research_settings":run.research_settings,
         "result":{"capital":sim.capital,"leverage":s.leverage,"max_notional_usdt":s.risk.max_notional_usdt,
             "sizing":s.sizing,"position_mode":PositionMode::required(s.hedge).name(),"exchange_block":run.exchange_block(s)}});
     view["runtime"] = json!(run.execution_clock(s));
@@ -191,7 +191,7 @@ fn describe(
             Value::Null
         };
     if run.signal_version.is_some() {
-        view["result"]["sizing"] = json!({"method":"layered"});
+        view["result"]["sizing"] = json!({"method":"layered","principal":run.profile["projection"]["allocation"]["principal"]});
         view["result"]["realtime"] = json!(true);
         view["result"]["venues"] = json!(["gate", "bitget", "okx", "binance"]);
     }

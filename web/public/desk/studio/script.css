@@ -39,6 +39,9 @@
 #script-message[data-tone="error"] {color:var(--red)}
 #script-summary {margin:10px 0;display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px;font-size:12px;color:var(--muted)}
 #script-summary dd {text-align:right;color:var(--ink);font-family:var(--mono);overflow-wrap:anywhere;margin:0}
+#script-jumps:not([hidden]) {display:flex;gap:5px;flex-wrap:wrap;margin:10px 0 16px}
+#script-jumps button {padding:5px 8px;border:1px solid var(--border);border-radius:5px;color:var(--muted);background:#111712;font-size:12px}
+#script-jumps button:is(:hover,:focus-visible) {color:var(--lime);border-color:#71873e}
 #script-params {display:grid;gap:7px}
 #script-params label {display:grid;grid-template-columns:minmax(0,1fr) 46%;align-items:center;font-family:var(--mono);overflow-wrap:anywhere}
 #script-params label input,#script-search {padding:6px 9px;border-radius:5px;border:1px solid var(--border);background:var(--bg);min-height:32px}
